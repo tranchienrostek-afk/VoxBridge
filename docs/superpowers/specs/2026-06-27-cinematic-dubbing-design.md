@@ -397,3 +397,15 @@ This produces immediate value and gives later phases a stable schema.
 ## 9. Approval Gate
 
 This design is ready for user review. Implementation planning should start only after the user approves this direction or chooses a narrower first slice.
+
+## 10. Implementation Approval Checklist
+
+Approve this design for implementation planning only if these decisions are acceptable:
+
+- Strategic direction: keep the current renderer and add the cinematic production layer, instead of replacing the whole pipeline.
+- First slice: start with metadata models, artifact persistence, `drama` mode, segment-to-`DialogueTurn` conversion, and basic QC metrics.
+- Compatibility: current lecture/course dubbing behavior remains unchanged unless cinematic/drama mode is enabled.
+- Deferred scope: diarization, per-character voice casting, multi-take synthesis, lip-sync lanes, and film mix are planned as later phases after the metadata foundation exists.
+- Quality posture: premium drama output requires review/QC gates; the system should not claim fully automatic release-grade dubbing for hero scenes.
+
+Once these are approved, the next artifact should be an implementation plan for Phase 1 with tests first.
