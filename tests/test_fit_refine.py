@@ -37,6 +37,21 @@ async def test_judge_and_refine_failopen_returns_unchanged(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_judge_and_refine_failopen_on_judge_error(monkeypatch):
+    monkeypatch.setattr(ai_director.ai_client, "is_available", lambda: True)
+
+    async def fake_chat_json(system, user):
+        raise RuntimeError("judge unavailable")
+
+    monkeypatch.setattr(ai_director.ai_client, "chat_json", fake_chat_json)
+
+    segments = [{"start": 0, "end": 1, "text": "Hello"}]
+    translations = ["Xin chào"]
+    out = await ai_director.judge_and_refine(segments, translations, "default")
+    assert out == translations
+
+
+@pytest.mark.asyncio
 async def test_retranslate_tighter_failopen_returns_empty(monkeypatch):
     monkeypatch.setattr(ai_director.ai_client, "is_available", lambda: False)
     items = [{"idx": 0, "text": "Hello", "budget": 4}]

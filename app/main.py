@@ -506,26 +506,26 @@ async def run_job(job: Job):
                 cached_trans = _vcache.get_cached_translations(job.download_url, content_for_trans, DOWNLOADS_DIR) if job.use_cache else None
                 if cached_trans and len(cached_trans) == len(segs):
                     job.update("translating", 62, f"♻️ Bản dịch cache: {len(cached_trans)} câu")
-                    return cached_trans, cfg
-
-                trans = await _ai_director.translate_segments_ai(segs, content_for_trans, run_dir=run_dir)
-                if trans is None:
-                    job.update("translating", 58, "AI dịch không khả dụng → Google Translate...")
-                    from deep_translator import GoogleTranslator
-                    loop = asyncio.get_running_loop()
-                    _g = GoogleTranslator(source="en", target="vi")
-                    trans = []
-                    for seg in segs:
-                        try:
-                            t = await loop.run_in_executor(None, _trans_google, _g, seg.get("text", ""))
-                            if content_for_trans == "coding":
-                                t = _apply_glossary(t)
-                        except Exception:
-                            t = ""
-                        trans.append(t or "")
+                    trans = cached_trans
                 else:
-                    job.update("translating", 60, "⚖️ AI kiểm bản dịch trước TTS...")
-                    trans = await _ai_director.guard_and_refine_translations(segs, trans, content_for_trans)
+                    trans = await _ai_director.translate_segments_ai(segs, content_for_trans, run_dir=run_dir)
+                    if trans is None:
+                        job.update("translating", 58, "AI dịch không khả dụng → Google Translate...")
+                        from deep_translator import GoogleTranslator
+                        loop = asyncio.get_running_loop()
+                        _g = GoogleTranslator(source="en", target="vi")
+                        trans = []
+                        for seg in segs:
+                            try:
+                                t = await loop.run_in_executor(None, _trans_google, _g, seg.get("text", ""))
+                                if content_for_trans == "coding":
+                                    t = _apply_glossary(t)
+                            except Exception:
+                                t = ""
+                            trans.append(t or "")
+
+                job.update("translating", 63, "⚖️ AI kiểm bản dịch trước TTS...")
+                trans = await _ai_director.guard_and_refine_translations(segs, trans, content_for_trans)
 
                 if job.use_cache:
                     _vcache.save_translations_cache(job.download_url, content_for_trans, trans, DOWNLOADS_DIR)

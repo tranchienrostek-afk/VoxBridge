@@ -311,7 +311,29 @@ _TECHNICAL_ENGLISH_TERMS = {
     "test",
 }
 
+_ASCII_WORD_RE = re.compile(r"(?<![^\W\d_])[A-Za-z][A-Za-z0-9_+-]*(?![^\W\d_])")
+_DEFAULT_ALLOWED_ENGLISH_TERMS = {"api", "cloud", "server"}
 _COMMON_ALLOWED_ENGLISH = {"caillou"}
+_VI_ASCII_WORDS = {
+    "anh",
+    "ba",
+    "bac",
+    "bo",
+    "chau",
+    "chi",
+    "chu",
+    "co",
+    "con",
+    "di",
+    "em",
+    "me",
+    "minh",
+    "ong",
+    "tao",
+    "thoi",
+    "toi",
+    "tui",
+}
 
 
 def translation_budget(seg: dict, target_rate: float = DEFAULT_TARGET_RATE) -> int:
@@ -328,7 +350,7 @@ def _word_tokens(text: str) -> list[str]:
 
 
 def _latin_words(text: str) -> list[str]:
-    return re.findall(r"\b[A-Za-z][A-Za-z0-9_+-]*\b", text or "")
+    return _ASCII_WORD_RE.findall(text or "")
 
 
 def _is_nearly_same_text(source: str, translation: str) -> bool:
@@ -346,20 +368,33 @@ def _is_nearly_same_text(source: str, translation: str) -> bool:
     return overlap >= 0.8 and len(vi_tokens) >= max(2, int(len(src_tokens) * 0.8))
 
 
-def _allowed_english_words(content_mode: str) -> set[str]:
+def _proper_source_words(source_text: str) -> set[str]:
+    allowed: set[str] = set()
+    for pos, token in enumerate(_latin_words(source_text)):
+        if len(token) <= 1:
+            continue
+        has_internal_cap = any(ch.isupper() for ch in token[1:])
+        if token.isupper() or has_internal_cap or (pos > 0 and token[0].isupper()):
+            allowed.add(token.lower())
+    return allowed
+
+
+def _allowed_english_words(content_mode: str, source_text: str = "") -> set[str]:
     allowed = set(_COMMON_ALLOWED_ENGLISH)
+    allowed.update(_VI_ASCII_WORDS)
+    allowed.update(_proper_source_words(source_text))
+    if content_mode == "default":
+        allowed.update(_DEFAULT_ALLOWED_ENGLISH_TERMS)
     if content_mode == "coding":
         allowed.update(_TECHNICAL_ENGLISH_TERMS)
     return allowed
 
 
-def _has_english_leakage(text: str, content_mode: str) -> bool:
+def _has_english_leakage(text: str, content_mode: str, source_text: str = "") -> bool:
     words = [w.lower() for w in _latin_words(text)]
     if not words:
         return False
-    if content_mode == "coding":
-        return False
-    allowed = _allowed_english_words(content_mode)
+    allowed = _allowed_english_words(content_mode, source_text)
     leaked = [w for w in words if w not in allowed and len(w) > 1]
     return len(leaked) >= 2
 
@@ -393,7 +428,7 @@ def find_translation_quality_issues(
                 "message": "Translation is identical or nearly identical to source English.",
             })
             continue
-        if _has_english_leakage(vi, content_mode):
+        if _has_english_leakage(vi, content_mode, en):
             issues.append({
                 "idx": idx,
                 "code": "english_leakage",
@@ -421,15 +456,21 @@ async def repair_translation_issues(
     if not issues:
         return translations
 
-    flagged = sorted({int(issue["idx"]) for issue in issues if "idx" in issue})
+    def _issue_idx(issue: dict) -> int | None:
+        try:
+            idx = int(issue["idx"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        return idx if idx >= 0 else None
+
+    flagged = sorted({idx for issue in issues if (idx := _issue_idx(issue)) is not None})
     if not flagged:
         return translations
 
     issue_by_idx: dict[int, list[str]] = {}
     for issue in issues:
-        try:
-            idx = int(issue["idx"])
-        except (KeyError, TypeError, ValueError):
+        idx = _issue_idx(issue)
+        if idx is None:
             continue
         issue_by_idx.setdefault(idx, []).append(str(issue.get("code", "quality_issue")))
 
@@ -462,6 +503,8 @@ async def repair_translation_issues(
         return translations
 
     repaired = list(translations)
+    if len(repaired) < len(segments):
+        repaired.extend([""] * (len(segments) - len(repaired)))
     for idx, vi in fixes.items():
         if 0 <= idx < len(repaired) and vi and vi.strip():
             repaired[idx] = vi.strip()
@@ -474,19 +517,24 @@ async def guard_and_refine_translations(
     content_mode: str = "default",
     target_rate: float = DEFAULT_TARGET_RATE,
 ) -> list[str]:
-    if not segments or not translations:
+    if not segments:
         return translations
 
+    ai_available = ai_client.is_available()
     issues = find_translation_quality_issues(segments, translations, content_mode, target_rate)
     repaired = translations
-    if issues and ai_client.is_available():
+    if issues and ai_available:
         repaired = await repair_translation_issues(
             segments, translations, issues, content_mode, target_rate
         )
 
-    if not ai_client.is_available():
+    if not ai_available:
         return repaired
-    return await judge_and_refine(segments, repaired, content_mode, target_rate)
+    try:
+        return await judge_and_refine(segments, repaired, content_mode, target_rate)
+    except Exception as e:
+        print(f"[AI] guard judge fail-open: {e} — giữ bản dịch đã sửa", flush=True)
+        return repaired
 
 
 def _translate_system(content_mode: str) -> str:
@@ -678,7 +726,11 @@ async def judge_and_refine(
     user = "Đánh giá các dòng (EN → VI):\n\n" + "\n".join(
         f"[{ln}] EN: {en}\n     VI: {vi}" for ln, en, vi in pairs
     )
-    verdict = await ai_client.chat_json(_JUDGE_SYSTEM, user)
+    try:
+        verdict = await ai_client.chat_json(_JUDGE_SYSTEM, user)
+    except Exception as e:
+        print(f"[AI] judge_and_refine lỗi judge: {e} — giữ bản dịch cũ", flush=True)
+        return translations
     if not isinstance(verdict, dict):
         return translations
 
@@ -700,12 +752,16 @@ async def judge_and_refine(
         {"idx": k - 1, "text": segments[k - 1].get("text", ""), "budget": _budget(segments[k - 1], target_rate)}
         for k in flagged
     ]
-    fixes = await _retranslate(
-        items,
-        content_mode,
-        "Hãy CẢI THIỆN để đọc thành tiếng TỰ NHIÊN hơn và SÁT NGHĨA EN hơn; "
-        "giữ trong ngân sách từ, đừng dịch word-by-word.",
-    )
+    try:
+        fixes = await _retranslate(
+            items,
+            content_mode,
+            "Hãy CẢI THIỆN để đọc thành tiếng TỰ NHIÊN hơn và SÁT NGHĨA EN hơn; "
+            "giữ trong ngân sách từ, đừng dịch word-by-word.",
+        )
+    except Exception as e:
+        print(f"[AI] judge_and_refine lỗi dịch lại: {e} — giữ bản dịch cũ", flush=True)
+        return translations
 
     if not fixes:
         return translations

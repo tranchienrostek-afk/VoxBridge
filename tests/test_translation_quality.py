@@ -6,7 +6,7 @@ from app import ai_director
 def test_translation_budget_uses_speakable_vietnamese_rate():
     seg = {"start": 0.0, "end": 3.0, "text": "This is a compact sentence"}
 
-    assert ai_director.translation_budget(seg) == 14
+    assert ai_director.translation_budget(seg) == round(3.0 * ai_director.DEFAULT_TARGET_RATE)
     assert ai_director.translation_budget(seg) < 17
 
 
@@ -36,6 +36,15 @@ def test_find_translation_quality_issues_flags_mixed_english_default():
     assert issues[0]["idx"] == 0
 
 
+def test_find_translation_quality_issues_allows_default_common_tech_terms():
+    segments = [{"start": 0.0, "end": 3.0, "text": "Connect the API server through the cloud"}]
+    translations = ["Kết nối API server qua cloud"]
+
+    issues = ai_director.find_translation_quality_issues(segments, translations, "default")
+
+    assert [issue["code"] for issue in issues] == []
+
+
 def test_find_translation_quality_issues_allows_coding_terms():
     segments = [{"start": 0.0, "end": 3.0, "text": "Commit the React Docker API changes"}]
     translations = ["Commit thay đổi React Docker API vào branch chính"]
@@ -43,6 +52,15 @@ def test_find_translation_quality_issues_allows_coding_terms():
     issues = ai_director.find_translation_quality_issues(segments, translations, "coding")
 
     assert issues == []
+
+
+def test_find_translation_quality_issues_flags_nontechnical_english_in_coding():
+    segments = [{"start": 0.0, "end": 3.0, "text": "Click the save button"}]
+    translations = ["Please click save trong app"]
+
+    issues = ai_director.find_translation_quality_issues(segments, translations, "coding")
+
+    assert [issue["code"] for issue in issues] == ["english_leakage"]
 
 
 def test_find_translation_quality_issues_flags_over_budget_text():
@@ -57,6 +75,24 @@ def test_find_translation_quality_issues_flags_over_budget_text():
 def test_find_translation_quality_issues_preserves_good_translation():
     segments = [{"start": 0.0, "end": 2.0, "text": "Good morning, Mom"}]
     translations = ["Chào mẹ buổi sáng"]
+
+    issues = ai_director.find_translation_quality_issues(segments, translations, "drama")
+
+    assert issues == []
+
+
+def test_find_translation_quality_issues_allows_drama_proper_names_from_source():
+    segments = [{"start": 0.0, "end": 2.0, "text": "John and Mary need help"}]
+    translations = ["John và Mary cần giúp đỡ"]
+
+    issues = ai_director.find_translation_quality_issues(segments, translations, "drama")
+
+    assert issues == []
+
+
+def test_find_translation_quality_issues_allows_vietnamese_pronouns_in_drama():
+    segments = [{"start": 0.0, "end": 2.0, "text": "Let's go"}]
+    translations = ["Anh em mình đi thôi"]
 
     issues = ai_director.find_translation_quality_issues(segments, translations, "drama")
 
@@ -91,6 +127,42 @@ async def test_repair_translation_issues_only_sends_flagged_indices(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_repair_translation_issues_ignores_malformed_indices(monkeypatch):
+    async def fake_retranslate(items, content_mode, extra_guidance):
+        raise AssertionError("malformed issues should not call AI")
+
+    monkeypatch.setattr(ai_director, "_retranslate", fake_retranslate)
+
+    segments = [{"start": 0.0, "end": 2.0, "text": "Hello world"}]
+    translations = ["Xin chào"]
+
+    repaired = await ai_director.repair_translation_issues(
+        segments, translations, [{"idx": "not-a-number", "code": "english_leakage"}], "default"
+    )
+
+    assert repaired == translations
+
+
+@pytest.mark.asyncio
+async def test_repair_translation_issues_extends_short_translation_list(monkeypatch):
+    async def fake_retranslate(items, content_mode, extra_guidance):
+        return {1: "Tạm biệt"}
+
+    monkeypatch.setattr(ai_director, "_retranslate", fake_retranslate)
+
+    segments = [
+        {"start": 0.0, "end": 2.0, "text": "Hello world"},
+        {"start": 2.0, "end": 4.0, "text": "Goodbye"},
+    ]
+    translations = ["Xin chào"]
+    issues = ai_director.find_translation_quality_issues(segments, translations, "default")
+
+    repaired = await ai_director.repair_translation_issues(segments, translations, issues, "default")
+
+    assert repaired == ["Xin chào", "Tạm biệt"]
+
+
+@pytest.mark.asyncio
 async def test_repair_translation_issues_failopen_on_ai_error(monkeypatch):
     async def fake_retranslate(items, content_mode, extra_guidance):
         raise RuntimeError("AI unavailable")
@@ -104,6 +176,27 @@ async def test_repair_translation_issues_failopen_on_ai_error(monkeypatch):
     repaired = await ai_director.repair_translation_issues(segments, translations, issues, "default")
 
     assert repaired == translations
+
+
+@pytest.mark.asyncio
+async def test_guard_and_refine_translations_returns_repaired_when_judge_fails(monkeypatch):
+    monkeypatch.setattr(ai_director.ai_client, "is_available", lambda: True)
+
+    async def fake_repair(segments, translations, issues, content_mode, target_rate=ai_director.DEFAULT_TARGET_RATE):
+        return ["Caillou đã tận hưởng kỳ nghỉ hè dài"]
+
+    async def fake_judge(segments, translations, content_mode="default", target_rate=ai_director.DEFAULT_TARGET_RATE, max_flagged=40):
+        raise RuntimeError("judge unavailable")
+
+    monkeypatch.setattr(ai_director, "repair_translation_issues", fake_repair)
+    monkeypatch.setattr(ai_director, "judge_and_refine", fake_judge)
+
+    segments = [{"start": 0.0, "end": 3.0, "text": "Caillou had enjoyed a long summer break"}]
+    translations = ["Caillou had enjoyed a long summer break"]
+
+    refined = await ai_director.guard_and_refine_translations(segments, translations, "default")
+
+    assert refined == ["Caillou đã tận hưởng kỳ nghỉ hè dài"]
 
 
 @pytest.mark.asyncio
@@ -165,4 +258,6 @@ def test_ai_auto_path_uses_translation_guard():
     source = open("app/main.py", "r", encoding="utf-8").read()
 
     assert "guard_and_refine_translations" in source
+    assert "return cached_trans, cfg" not in source
+    assert "trans = cached_trans" in source
     assert "trans = await _ai_director.guard_and_refine_translations(segs, trans, content_for_trans)" in source
