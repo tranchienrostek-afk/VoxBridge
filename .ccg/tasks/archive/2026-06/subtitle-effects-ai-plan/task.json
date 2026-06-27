@@ -1,0 +1,12 @@
+{
+  "id": "subtitle-effects-ai-plan",
+  "title": "Plan AI-assisted subtitle effects configuration for video rendering",
+  "status": "in_progress",
+  "complexity": "L+",
+  "risk": "medium",
+  "domain": "frontend/backend/video-ai",
+  "currentPhase": "completed",
+  "nextAction": "User review of subtitle effects AI plan",
+  "createdAt": "2026-06-27T09:59:03+07:00",
+  "branch": "main"
+}

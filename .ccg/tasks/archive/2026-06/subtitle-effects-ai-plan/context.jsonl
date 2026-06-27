@@ -1,0 +1,11 @@
+{"path":"app/main.py","reason":"FastAPI job creation, form parsing, Job state, SSE/progress, artifact response fields."}
+{"path":"app/dubbing.py","reason":"Main video pipeline, current audio merge, SRT export, future subtitle render insertion point."}
+{"path":"app/ai_director.py","reason":"Existing AI fail-open config and validation pattern to reuse for subtitle AI planning."}
+{"path":"app/cinematic_models.py","reason":"Existing DialogueTurn, EmotionBeat, LipSyncClass, and intensity metadata for content-aware subtitle effects."}
+{"path":"app/static/index.html","reason":"Dashboard controls need a new subtitle effects section."}
+{"path":"app/static/app.js","reason":"Form submission and job progress/result handling need subtitle fields/artifacts."}
+{"path":"app/static/style.css","reason":"New controls need responsive visual styling consistent with existing UI."}
+{"url":"https://github.com/kevinwatt/ffmpeg-mcp-lite","reason":"Small FFmpeg MCP server with subtitle burn-in support."}
+{"url":"https://github.com/KyaniteLabs/mcp-video","reason":"Broader MCP video editing server with subtitles, effects, quality checks, and guardrails."}
+{"url":"https://ffmpeg.org/ffmpeg-filters.html","reason":"Official FFmpeg documentation for libass subtitles/ass filters."}
+{"url":"https://aegisub.org/docs/latest/ass_tags/","reason":"ASS override tags for fade, movement, transform, karaoke, and styling effects."}
