@@ -14,8 +14,10 @@ Translate + cấu hình mặc định.
 from __future__ import annotations
 
 import asyncio
+import re
 from statistics import median
 from typing import Optional
+import unicodedata
 
 from . import ai_client
 from .dub_helpers import (
@@ -24,11 +26,11 @@ from .dub_helpers import (
     translate_text_google,
 )
 
-_VALID_MODES = {"default", "education", "coding", "documentary"}
+_VALID_MODES = {"default", "education", "coding", "documentary", "drama"}
 _VALID_ENGINES = {"vieneu", "edge_tts"}
 
 # Tốc độ đọc tiếng Việt (âm tiết/giây) dùng để ước ngân sách độ dài câu.
-DEFAULT_TARGET_RATE = 5.5
+DEFAULT_TARGET_RATE = 4.8
 
 _TRANSLATE_BATCH = 50
 _TRANSLATE_CONCURRENCY = 4
@@ -280,6 +282,133 @@ _MODE_GUIDANCE = {
 def _budget(seg: dict, target_rate: float) -> int:
     dur = max(0.0, float(seg["end"]) - float(seg["start"]))
     return max(2, round(dur * target_rate))
+
+
+_TECHNICAL_ENGLISH_TERMS = {
+    "agent",
+    "api",
+    "backend",
+    "branch",
+    "build",
+    "class",
+    "claude",
+    "cloud",
+    "code",
+    "commit",
+    "debug",
+    "dependency",
+    "deploy",
+    "docker",
+    "endpoint",
+    "framework",
+    "frontend",
+    "function",
+    "git",
+    "prompt",
+    "react",
+    "repository",
+    "server",
+    "test",
+}
+
+_COMMON_ALLOWED_ENGLISH = {"caillou"}
+
+
+def translation_budget(seg: dict, target_rate: float = DEFAULT_TARGET_RATE) -> int:
+    return _budget(seg, target_rate)
+
+
+def _strip_accents(text: str) -> str:
+    normalized = unicodedata.normalize("NFKD", text or "")
+    return "".join(ch for ch in normalized if not unicodedata.combining(ch))
+
+
+def _word_tokens(text: str) -> list[str]:
+    return re.findall(r"[A-Za-zÀ-ỹ0-9_+-]+", (text or "").lower())
+
+
+def _latin_words(text: str) -> list[str]:
+    return re.findall(r"\b[A-Za-z][A-Za-z0-9_+-]*\b", text or "")
+
+
+def _is_nearly_same_text(source: str, translation: str) -> bool:
+    src = _strip_accents(source).lower().strip()
+    vi = _strip_accents(translation).lower().strip()
+    if not src or not vi:
+        return False
+    if src == vi:
+        return True
+    src_tokens = set(_word_tokens(src))
+    vi_tokens = set(_word_tokens(vi))
+    if not src_tokens or not vi_tokens:
+        return False
+    overlap = len(src_tokens & vi_tokens) / max(1, len(src_tokens))
+    return overlap >= 0.8 and len(vi_tokens) >= max(2, int(len(src_tokens) * 0.8))
+
+
+def _allowed_english_words(content_mode: str) -> set[str]:
+    allowed = set(_COMMON_ALLOWED_ENGLISH)
+    if content_mode == "coding":
+        allowed.update(_TECHNICAL_ENGLISH_TERMS)
+    return allowed
+
+
+def _has_english_leakage(text: str, content_mode: str) -> bool:
+    words = [w.lower() for w in _latin_words(text)]
+    if not words:
+        return False
+    if content_mode == "coding":
+        return False
+    allowed = _allowed_english_words(content_mode)
+    leaked = [w for w in words if w not in allowed and len(w) > 1]
+    return len(leaked) >= 2
+
+
+def find_translation_quality_issues(
+    segments: list[dict],
+    translations: list[str],
+    content_mode: str = "default",
+    target_rate: float = DEFAULT_TARGET_RATE,
+) -> list[dict]:
+    issues: list[dict] = []
+    for idx, seg in enumerate(segments):
+        en = (seg.get("text") or "").strip()
+        vi = (translations[idx] if idx < len(translations) else "") or ""
+        vi = vi.strip()
+        if not en:
+            continue
+        if not vi:
+            issues.append({
+                "idx": idx,
+                "code": "missing_translation",
+                "severity": "blocking",
+                "message": "Speech segment has no Vietnamese translation.",
+            })
+            continue
+        if _is_nearly_same_text(en, vi):
+            issues.append({
+                "idx": idx,
+                "code": "english_unchanged",
+                "severity": "blocking",
+                "message": "Translation is identical or nearly identical to source English.",
+            })
+            continue
+        if _has_english_leakage(vi, content_mode):
+            issues.append({
+                "idx": idx,
+                "code": "english_leakage",
+                "severity": "warning",
+                "message": "Translation contains accidental English leakage.",
+            })
+        budget = translation_budget(seg, target_rate)
+        if _words(vi) > budget:
+            issues.append({
+                "idx": idx,
+                "code": "over_budget",
+                "severity": "warning",
+                "message": f"Translation has {_words(vi)} words, above budget {budget}.",
+            })
+    return issues
 
 
 def _translate_system(content_mode: str) -> str:
