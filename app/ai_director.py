@@ -84,7 +84,7 @@ _DIRECTOR_SYSTEM = (
     "bộ tham số TỐI ƯU để giọng Việt khớp nhịp giọng Anh và nghe tự nhiên.\n"
     "Chỉ trả về JSON đúng schema sau (không thêm chữ nào ngoài JSON):\n"
     "{\n"
-    '  "content_mode": "default|education|coding|documentary",\n'
+    '  "content_mode": "default|education|coding|documentary|drama",\n'
     '  "tts_engine": "vieneu|edge_tts",   // vieneu: tự nhiên, chọn được giọng; edge_tts: nhanh, 1 giọng nữ\n'
     '  "voice": "<tên giọng trong danh sách, hoặc null cho mặc định>",\n'
     '  "clone_voice": false,              // true để clone âm sắc người nói gốc (chỉ vieneu)\n'
@@ -100,7 +100,7 @@ _DIRECTOR_SYSTEM = (
     '  "reasoning": "1-2 câu tiếng Việt giải thích lựa chọn"\n'
     "}\n"
     "Gợi ý: nội dung lập trình→content_mode=coding; bài giảng→education; "
-    "phim/kể chuyện→documentary giọng nam trầm. Nhịp nói nhanh (words_per_sec cao) "
+    "phim tài liệu/kể chuyện→documentary; phim thoại/kịch→drama. Nhịp nói nhanh (words_per_sec cao) "
     "→ tăng max_tempo. Giọng đều đều → tăng emphasis_strength."
 )
 
@@ -466,6 +466,27 @@ async def repair_translation_issues(
         if 0 <= idx < len(repaired) and vi and vi.strip():
             repaired[idx] = vi.strip()
     return repaired
+
+
+async def guard_and_refine_translations(
+    segments: list[dict],
+    translations: list[str],
+    content_mode: str = "default",
+    target_rate: float = DEFAULT_TARGET_RATE,
+) -> list[str]:
+    if not segments or not translations:
+        return translations
+
+    issues = find_translation_quality_issues(segments, translations, content_mode, target_rate)
+    repaired = translations
+    if issues and ai_client.is_available():
+        repaired = await repair_translation_issues(
+            segments, translations, issues, content_mode, target_rate
+        )
+
+    if not ai_client.is_available():
+        return repaired
+    return await judge_and_refine(segments, repaired, content_mode, target_rate)
 
 
 def _translate_system(content_mode: str) -> str:
