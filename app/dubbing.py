@@ -1,0 +1,540 @@
+"""
+Vietnamese Video Dubbing Engine (Web version).
+Refactored to use shared helpers from app.dub_helpers.
+Includes: VieNeu TTS (edge_tts fallback), word-level segmentation,
+anti-drift overlay, sidechain ducking.
+"""
+import dataclasses
+import os
+import subprocess
+import asyncio
+import threading
+from typing import Optional, Callable, Tuple
+
+from pydub import AudioSegment
+from app.dub_helpers import (
+    _vieneu_worker_count,
+    build_segments_from_words,
+    merge_short_segments,
+    overlay_segments,
+    split_long_segments,
+    synthesize_and_fit,
+    transcribe_audio,
+    translate_text_google,
+    warm_vieneu_pool,
+    force_thread_pool,
+    prepare_clone_reference,
+    set_clone_voice,
+    set_preset_voice,
+    write_bilingual_srt,
+    DUBBED_SAMPLE_RATE,
+    MAX_TEMPO,
+    SIDECHAIN_FILTER,
+)
+from app.run_context import create_run_dir, cleanup_run_dir
+from app import prosody
+
+
+async def synthesize_tts_parallel(
+    segments: list[dict],
+    translations: list[str],
+    ffmpeg_exe: str,
+    work_dir: str,
+    progress_callback: Optional[Callable] = None,
+    engine: str = "vieneu",
+    auto_translate: bool = False,
+    prosody_ctx: Optional["prosody.ProsodyContext"] = None,
+    max_tempo: float = MAX_TEMPO,
+    only_indices: Optional[set] = None,
+) -> list:
+    """Synthesize TTS for all segments, returning a list aligned by index of
+    ``(start_ms, dur, path, onset_ms, fit)`` or ``None``.
+
+    When *auto_translate* is True the translations list is ignored; instead,
+    each segment is translated via Google Translate in a streaming fashion so
+    TTS starts on the first line without waiting for all translations.
+
+    When *only_indices* is given, ONLY those segment indices are (re)synthesized
+    — the rest come back as ``None`` so the caller can splice them over a prior
+    full result. Cached ``temp_vi_{idx}.wav`` files for the targeted indices are
+    deleted first, forcing a fresh voicing of the updated translation (used by
+    the fit-refine loop). Ignored in *auto_translate* mode.
+    """
+    n = len(segments)
+    if n == 0:
+        return []
+
+    workers = _vieneu_worker_count()
+    # Outer semaphore: caps how many coroutines are inside TTS+stretch at
+    # once. Sized at 2× workers so the ONNX engines stay fed (one batch
+    # running, one batch queued) without GIL-contention spikes from 50+
+    # simultaneous submissions.
+    tts_sem = asyncio.Semaphore(workers * 2)
+    # Inner semaphore: limits concurrent ffmpeg stretch processes only.
+    stretch_sem = asyncio.Semaphore(max(4, workers))
+    completed_count = 0
+
+    async def emit(stage, pct, msg):
+        if progress_callback:
+            await progress_callback(stage, pct, msg)
+
+    if auto_translate:
+        # Translate all sequentially first (proven ~60s, no rate-limiting),
+        # then fire all TTS in parallel with the already-warm pool (~17s).
+        from deep_translator import GoogleTranslator
+        loop = asyncio.get_running_loop()
+        translator = GoogleTranslator(source="en", target="vi")
+        translations_auto: list[str] = []
+        for i, seg in enumerate(segments):
+            try:
+                vi_text = await loop.run_in_executor(
+                    None, translate_text_google, translator, seg["text"]
+                )
+            except Exception:
+                vi_text = ""
+            translations_auto.append(vi_text or "")
+        translations = translations_auto
+
+        async def synth_one_auto(i, seg):
+            nonlocal completed_count
+            vi_text = translations[i] if i < len(translations) else ""
+            async with tts_sem:
+                res = await synthesize_and_fit(i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem, engine, prosody_ctx, max_tempo)
+            completed_count += 1
+            pct = int(56 + (completed_count / n) * 29)
+            if completed_count % 10 == 0 or completed_count == n:
+                await emit("translating", pct, f"Đã xử lý {completed_count}/{n} phân đoạn")
+            return res
+
+        tasks = [asyncio.create_task(synth_one_auto(i, seg)) for i, seg in enumerate(segments)]
+        return list(await asyncio.gather(*tasks))
+
+    else:
+        # Translations are already known — fire all TTS tasks immediately.
+        if only_indices is None:
+            targets = list(range(n))
+        else:
+            targets = [i for i in range(n) if i in only_indices]
+            # Force re-voicing: drop cached temp wavs so the updated (shorter)
+            # translation actually gets synthesized instead of reused.
+            for i in targets:
+                for p in (
+                    os.path.join(work_dir, f"temp_vi_{i}.wav"),
+                    os.path.join(work_dir, f"temp_vi_{i}_conv.wav"),
+                ):
+                    try:
+                        if os.path.exists(p):
+                            os.remove(p)
+                    except Exception:
+                        pass
+        denom = max(1, len(targets))
+
+        async def synth_one_known(i):
+            nonlocal completed_count
+            seg = segments[i]
+            vi_text = translations[i] if i < len(translations) else ""
+            async with tts_sem:
+                res = await synthesize_and_fit(i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem, engine, prosody_ctx, max_tempo)
+            completed_count += 1
+            pct = int(56 + (completed_count / denom) * 29)
+            if completed_count % 10 == 0 or completed_count == denom:
+                await emit("translating", pct, f"Đã xử lý {completed_count}/{denom} phân đoạn")
+            return i, res
+
+        tasks = [asyncio.create_task(synth_one_known(i)) for i in targets]
+        done = await asyncio.gather(*tasks)
+        out: list = [None] * n
+        for i, res in done:
+            out[i] = res
+        return out
+
+
+async def _refine_fit_loop(
+    results: list,
+    segments: list[dict],
+    translations: list[str],
+    *,
+    refine_cb: Callable,
+    ffmpeg_exe: str,
+    work_dir: str,
+    progress_callback: Optional[Callable],
+    engine: str,
+    prosody_ctx,
+    max_tempo: float,
+    target_rate: float = 5.5,
+    max_rounds: int = 2,
+) -> list:
+    """Vòng lặp fit: dịch lại NGẮN HƠN + re-TTS các câu bị nén quá trần tempo.
+
+    Mỗi vòng: lọc câu ``fit.exceeded_cap`` → ``refine_cb`` trả bản ngắn hơn →
+    re-TTS chỉ tập con đó (``only_indices``) → ghép đè vào *results*. Dừng khi
+    không còn câu tràn, refine_cb rỗng/ lỗi, hoặc hết ``max_rounds``. *translations*
+    bị sửa tại chỗ cho các idx được tinh chỉnh.
+    """
+    async def emit(stage, pct, msg):
+        if progress_callback:
+            await progress_callback(stage, pct, msg)
+
+    def _overflow_indices(res_list):
+        return [
+            i for i, r in enumerate(res_list)
+            if r and len(r) > 4 and isinstance(r[4], dict) and r[4].get("exceeded_cap")
+        ]
+
+    for round_i in range(1, max_rounds + 1):
+        overflow = _overflow_indices(results)
+        if not overflow:
+            break
+        await emit("translating", 84,
+                   f"🔁 Fit vòng {round_i}/{max_rounds}: {len(overflow)} câu nén gấp → dịch lại")
+
+        items = []
+        for i in overflow:
+            seg = segments[i]
+            dur_s = max(0.0, float(seg["end"]) - float(seg["start"]))
+            # Ngân sách siết chặt hơn để bản mới khớp ở tempo ≤ trần.
+            tighter = max(2, int(dur_s * target_rate * 0.85))
+            items.append({
+                "idx": i,
+                "text": seg.get("text", ""),
+                "current": translations[i] if i < len(translations) else "",
+                "budget": tighter,
+            })
+
+        try:
+            fixes = await refine_cb(items)  # {idx(0-based): vi}
+        except Exception as e:
+            print(f"[AI] refine_cb lỗi: {e} — dừng fit loop", flush=True)
+            break
+        if not fixes:
+            break
+
+        changed = []
+        for idx, vi in fixes.items():
+            if 0 <= idx < len(translations) and vi and vi.strip():
+                translations[idx] = vi.strip()
+                changed.append(idx)
+        if not changed:
+            break
+
+        re_results = await synthesize_tts_parallel(
+            segments, translations, ffmpeg_exe, work_dir,
+            progress_callback=progress_callback, engine=engine,
+            prosody_ctx=prosody_ctx, max_tempo=max_tempo,
+            only_indices=set(changed),
+        )
+        for i in changed:
+            if i < len(re_results) and re_results[i] is not None:
+                results[i] = re_results[i]
+
+    remaining = len(_overflow_indices(results))
+    await emit("translating", 85, f"✅ Fit xong: còn {remaining} câu vẫn hơi gấp (chấp nhận được)")
+    return results
+
+
+async def dub_video(
+    video_path: str,
+    output_path: str,
+    ffmpeg_exe: str = "ffmpeg",
+    whisper_model: str = "small",
+    progress_callback: Optional[Callable] = None,
+    translations: Optional[list[str]] = None,
+    wait_translation_cb: Optional[Callable] = None,
+    pre_synthesized_results: Optional[list] = None,
+    tts_engine: str = "vieneu",
+    work_dir: Optional[str] = None,
+    emphasis_strength: Optional[float] = None,
+    clone_voice: bool = False,
+    voice: Optional[str] = None,
+    content_mode: str = "default",
+    ai_director_cb: Optional[Callable] = None,
+    prosody_overrides: Optional[dict] = None,
+    max_tempo: Optional[float] = None,
+    refine_cb: Optional[Callable] = None,
+) -> bool:
+    """
+    Full dubbing pipeline: extract audio → transcribe → translate → TTS → merge.
+
+    Args:
+        video_path: Path to source .mp4
+        output_path: Path for output _vi.mp4
+        ffmpeg_exe: Path to ffmpeg binary
+        whisper_model: Whisper model name (tiny/base/small)
+        progress_callback: async callable(stage, percent, msg, meta)
+        translations: Pre-computed translations (None = auto or manual flow).
+        wait_translation_cb: async callable returning translations list (manual flow).
+
+    Returns:
+        True on success, False on failure
+    """
+    # Use caller-provided run directory, or create a new one.
+    _owns_work_dir = False
+    if work_dir is None:
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        work_dir = create_run_dir(base)
+        _owns_work_dir = True
+    temp_audio = os.path.join(work_dir, "temp_original_audio.wav")
+    temp_dubbed = os.path.join(work_dir, "temp_vietnamese_audio.wav")
+
+    ffmpeg_dir = os.path.dirname(os.path.abspath(ffmpeg_exe))
+    if ffmpeg_dir and os.path.isdir(ffmpeg_dir):
+        current_path = os.environ.get("PATH", "")
+        if ffmpeg_dir not in current_path.split(os.pathsep):
+            os.environ["PATH"] = ffmpeg_dir + os.pathsep + current_path
+
+    async def emit(stage, pct, msg, meta=None):
+        if progress_callback:
+            if meta:
+                try:
+                    await progress_callback(stage, pct, msg, meta)
+                    return
+                except TypeError:
+                    pass
+            await progress_callback(stage, pct, msg)
+
+    try:
+        # ─── Stage 1: Extract audio ───
+        await emit("transcribing", 42, "Đang trích xuất âm thanh từ video...")
+        cmd_extract = [
+            ffmpeg_exe, "-i", video_path,
+            "-vn", "-acodec", "pcm_s16le", "-ar", str(DUBBED_SAMPLE_RATE), "-ac", "1",
+            "-y", temp_audio,
+        ]
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(
+            None, lambda: subprocess.run(cmd_extract, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        )
+
+        if not os.path.exists(temp_audio):
+            await emit("error", 42, "Không thể trích xuất âm thanh từ video.")
+            return False
+
+        # Pre-warm VieNeu pool while transcription runs (hides ~80s ONNX build).
+        if clone_voice or voice:
+            force_thread_pool()
+        _warm_thread = threading.Thread(target=warm_vieneu_pool, daemon=True, name="vieneu-warm")
+        _warm_thread.start()
+
+        # ─── Stage 2: Transcription (or subtitle bypass) ───
+        import re
+        video_id = None
+        if video_path:
+            match = re.search(r"\[([^\]]+)\]\.\w+$", os.path.basename(video_path))
+            if match:
+                video_id = match.group(1)
+
+        from app.dub_helpers import find_subtitle_file, parse_subtitle_file
+        sub_file = find_subtitle_file(os.path.dirname(video_path), video_id=video_id)
+        segments = []
+
+        if sub_file:
+            await emit("transcribing", 45, f"Tìm thấy phụ đề tiếng Anh: {os.path.basename(sub_file)}. Đang phân tích...")
+            segments = parse_subtitle_file(sub_file)
+
+        if segments:
+            await emit(
+                "transcribing",
+                55,
+                f"Đã tải {len(segments)} phân đoạn từ phụ đề tiếng Anh (bỏ qua nhận diện giọng nói).",
+            )
+        else:
+            await emit("transcribing", 45, f"Không tìm thấy phụ đề, đang nhận diện giọng nói ({whisper_model}) bằng faster-whisper...")
+            result = await loop.run_in_executor(None, transcribe_audio, temp_audio, whisper_model)
+            segments = build_segments_from_words(result)
+            await emit(
+                "transcribing",
+                55,
+                f"Đã xây dựng {len(segments)} phân đoạn từ phiên âm.",
+            )
+
+        segments = split_long_segments(segments, max_ms=12_000)
+        segments = merge_short_segments(segments)
+        await emit("transcribing", 55, "Cap nhat so phan doan.", {"segment_total": len(segments)})
+
+        # ─── AI Director branch (hoàn toàn tự động) ───
+        auto_translate = False
+        _effective_max_tempo = max_tempo if max_tempo is not None else MAX_TEMPO
+        if ai_director_cb is not None:
+            await emit("translating", 56, "🤖 AI Director đang phân tích transcript và chọn cấu hình...")
+            try:
+                translations, ai_cfg = await ai_director_cb(segments)
+            except Exception as _ai_err:
+                print(f"[AI] ai_director_cb lỗi: {_ai_err} — dùng mặc định", flush=True)
+                translations, ai_cfg = None, {}
+            # Áp cấu hình AI lên biến cục bộ (fail-open: field thiếu → giữ mặc định)
+            if ai_cfg:
+                if ai_cfg.get("tts_engine"):
+                    tts_engine = ai_cfg["tts_engine"]
+                if ai_cfg.get("voice") is not None:
+                    voice = ai_cfg["voice"]
+                if "clone_voice" in ai_cfg:
+                    clone_voice = bool(ai_cfg["clone_voice"])
+                if "emphasis_strength" in ai_cfg:
+                    emphasis_strength = float(ai_cfg["emphasis_strength"])
+                if "max_tempo" in ai_cfg:
+                    _effective_max_tempo = float(ai_cfg["max_tempo"])
+                if "content_mode" in ai_cfg:
+                    content_mode = ai_cfg["content_mode"]
+                if "prosody" in ai_cfg:
+                    prosody_overrides = ai_cfg["prosody"]
+                reasoning = ai_cfg.get("reasoning", "")
+                if reasoning:
+                    await emit("translating", 57, f"🤖 AI chọn: {reasoning}")
+            # Nếu AI không trả về translations → fallback Google Translate
+            if not translations:
+                auto_translate = True
+                translations = []
+        else:
+            # ─── Manual translation pause ───
+            if translations is None:
+                await emit(
+                    "awaiting_translation",
+                    55,
+                    "Chờ bản dịch tiếng Việt...",
+                    {
+                        "segment_total": len(segments),
+                        "segments": [{"idx": i + 1, "text": s["text"]} for i, s in enumerate(segments)],
+                        "temp_audio": temp_audio,
+                    },
+                )
+                if wait_translation_cb:
+                    translations = await wait_translation_cb()
+
+                if not translations:
+                    return False  # Missing translation
+
+            # Detect auto-translate mode: sentinel value [] or explicit flag.
+            if translations == [] or translations == ["__auto__"]:
+                auto_translate = True
+                translations = []
+
+        # ─── Stage 3: TTS (parallel) ───
+        sound = AudioSegment.from_wav(temp_audio)
+        dubbed_audio = AudioSegment.silent(duration=len(sound), frame_rate=DUBBED_SAMPLE_RATE)
+
+        if pre_synthesized_results is not None:
+            await emit("translating", 85, "Sử dụng giọng nói đã tổng hợp sẵn...")
+            results = pre_synthesized_results
+        else:
+            # Áp giọng: clone (cần audio) ưu tiên trên preset.
+            if clone_voice and tts_engine == "vieneu":
+                await loop.run_in_executor(None, _warm_thread.join)
+                ref_path = await loop.run_in_executor(
+                    None, prepare_clone_reference, temp_audio, segments, work_dir
+                )
+                if ref_path:
+                    await loop.run_in_executor(None, set_clone_voice, ref_path)
+            elif voice and tts_engine == "vieneu":
+                await loop.run_in_executor(None, _warm_thread.join)
+                await loop.run_in_executor(None, set_preset_voice, voice)
+
+            # Prosody matching: âm VI bám cường độ + nhịp của âm EN gốc (bỏ qua cao độ).
+            prosody_cfg = prosody.ProsodyConfig.from_env()
+            if emphasis_strength is not None:
+                prosody_cfg = dataclasses.replace(prosody_cfg, emphasis_strength=float(emphasis_strength))
+            if prosody_overrides:
+                _safe_overrides = {
+                    k: v for k, v in prosody_overrides.items()
+                    if hasattr(prosody_cfg, k)
+                }
+                if _safe_overrides:
+                    prosody_cfg = dataclasses.replace(prosody_cfg, **_safe_overrides)
+            prosody_ctx = prosody.build_context(temp_audio, segments, prosody_cfg)
+            await emit("translating", 56, "Đang tổng hợp giọng nói song song...")
+            results = await synthesize_tts_parallel(
+                segments, translations, ffmpeg_exe, work_dir,
+                progress_callback=progress_callback,
+                engine=tts_engine,
+                auto_translate=auto_translate,
+                prosody_ctx=prosody_ctx,
+                max_tempo=_effective_max_tempo,
+            )
+
+            # ─── Fit loop: dịch lại + re-TTS các câu nén quá trần (≤2 vòng) ───
+            # Cần biết bản dịch cuối (không chạy ở chế độ auto_translate vì TTS
+            # tự dịch streaming, không có list cố định để sửa).
+            if refine_cb is not None and not auto_translate and translations:
+                results = await _refine_fit_loop(
+                    results, segments, translations,
+                    refine_cb=refine_cb,
+                    ffmpeg_exe=ffmpeg_exe, work_dir=work_dir,
+                    progress_callback=progress_callback,
+                    engine=tts_engine, prosody_ctx=prosody_ctx,
+                    max_tempo=_effective_max_tempo,
+                )
+
+        # ─── Stage 4: Overlay (anti-drift) ───
+        await emit("dubbing", 86, "Đang ghép âm thanh tiếng Việt vào timeline...")
+        await emit(
+            "translating",
+            85,
+            "Hoan tat xu ly phan doan.",
+            {"segment_done": len(results), "segment_total": len(segments)},
+        )
+
+        # res là 3-tuple cũ hoặc 4-tuple (kèm en_onset_ms); overlay_segments chấp nhận cả hai.
+        valid_results = [res for res in results if res and res[2] and os.path.exists(res[2])]
+        valid_results.sort(key=lambda x: x[0])
+
+        dubbed_audio, count, overlap_shifts = overlay_segments(dubbed_audio, valid_results)
+        await emit("dubbing", 90, f"Đã ghép {count} phân đoạn. Dịch chuyển {overlap_shifts} đoạn tránh chồng chéo.")
+
+        dubbed_audio.export(temp_dubbed, format="wav")
+
+        # ─── Stage 5: Merge audio + video (sidechain ducking) ───
+        await emit("merging", 92, "Đang ghép âm thanh tiếng Việt và nhạc nền vào video (sidechain ducking ~45%)...")
+        cmd_merge = [
+            ffmpeg_exe, "-i", video_path, "-i", temp_dubbed,
+            "-filter_complex", SIDECHAIN_FILTER,
+            "-map", "0:v", "-map", "[a]",
+            "-c:v", "copy",
+            "-y", output_path,
+        ]
+        await loop.run_in_executor(
+            None, lambda: subprocess.run(cmd_merge, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        )
+
+        for f in [temp_audio, temp_dubbed]:
+            if os.path.exists(f):
+                try:
+                    os.remove(f)
+                except Exception:
+                    pass
+
+        if os.path.exists(output_path):
+            # Xuất phụ đề song ngữ EN+VI cạnh video output
+            srt_path = output_path.rsplit(".", 1)[0] + ".srt"
+            try:
+                # Cần translations cuối cùng (kể cả auto-translate): lấy từ results
+                _final_trans = translations if translations else []
+                write_bilingual_srt(srt_path, segments, _final_trans)
+            except Exception as _e:
+                print(f"[WARN] write_bilingual_srt: {_e}", flush=True)
+                srt_path = None
+            await emit(
+                "done", 100,
+                f"Hoàn thành! Video: {os.path.basename(output_path)}",
+                {"srt_file": os.path.basename(srt_path) if srt_path else None},
+            )
+            if _owns_work_dir:
+                cleanup_run_dir(work_dir)
+            return True
+        else:
+            await emit("error", 95, "Ghép video thất bại.")
+            if _owns_work_dir:
+                print(f"[WARN] Giữ lại run directory để debug: {work_dir}", flush=True)
+            return False
+
+    except Exception as e:
+        import traceback
+        tb = traceback.format_exc()
+        try:
+            with open(os.path.join(work_dir, "dub_error.log"), "w", encoding="utf-8") as f:
+                f.write(tb)
+        except Exception:
+            pass
+        print(("[DUB ERROR] " + tb).encode("ascii", "replace").decode("ascii"), flush=True)
+        await emit("error", 0, f"Lỗi không mong đợi: {str(e) or repr(e)}")
+        if _owns_work_dir:
+            print(f"[WARN] Giữ lại run directory để debug: {work_dir}", flush=True)
+        return False

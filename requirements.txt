@@ -1,0 +1,16 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+openai-whisper
+faster-whisper
+edge-tts
+pydub
+deep-translator
+websocket-client
+sse-starlette
+yt-dlp
+python-multipart
+vieneu
+onnxruntime
+soundfile
+openai>=1.40
+python-dotenv>=1.0

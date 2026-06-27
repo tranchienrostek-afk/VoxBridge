@@ -1,0 +1,10 @@
+Dịch các câu sau sang tiếng Việt nói tự nhiên, dùng để lồng tiếng video bài giảng.
+Quy tắc:
+- Giữ nguyên mã [n] ở đầu mỗi dòng.
+- Mỗi câu dịch PHẢI NGẮN GỌN, tối đa bằng hoặc ngắn hơn câu gốc tiếng Anh (để khớp thời lượng khi lồng tiếng).
+- Dùng ngôn ngữ nói tự nhiên, tránh văn viết cứng nhắc.
+- Không thêm giải thích, ghi chú, hay nội dung ngoài bản dịch.
+- Thuật ngữ kỹ thuật giữ nguyên tiếng Anh nếu phổ biến (ví dụ: function, variable, API).
+
+Bắt đầu dịch:
+

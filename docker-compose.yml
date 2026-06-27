@@ -1,0 +1,25 @@
+services:
+  dubber:
+    build: .
+    container_name: udemy-dubber
+    ports:
+      - "8899:8000"
+    volumes:
+      - ./downloads:/app/downloads
+      - ./output:/app/output
+      - ./cookies:/app/cookies
+      - vieneu-cache:/root/.cache/huggingface
+    environment:
+      - WHISPER_MODEL=small
+      # VieNeu TTS parallel pool. Default backend is an in-process thread pool
+      # (best on memory-bandwidth-bound CPUs, ~1.1 GB RAM per worker engine).
+      # Tune workers to fit the container's CPU + RAM (≈1.1 GB each).
+      - VIENEU_WORKERS=4
+      # - VIENEU_POOL=thread   # default; set to "process" only with ample RAM/cores
+      # - VIENEU_VOICE=Ngọc Linh
+    # Give the pool room: ~1.1 GB/worker + Whisper. Adjust to your host.
+    # mem_limit: 8g
+    restart: unless-stopped
+
+volumes:
+  vieneu-cache:

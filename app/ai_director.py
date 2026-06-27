@@ -1,0 +1,424 @@
+"""
+AI Director + AI Translate cho chế độ "AI tự động".
+
+- ``decide_config``: đọc transcript + danh sách giọng + metric nhịp nói → trả
+  JSON cấu hình toàn pipeline (giọng, chế độ, engine, emphasis, max_tempo,
+  prosody DSP). Validate + clamp server-side.
+- ``translate_segments_ai``: dịch từng câu EN→VI theo **ngân sách âm tiết** suy
+  từ thời lượng slot, để bản dịch không dài hơn chỗ trống ⇒ không bị nén gấp.
+
+Mọi hàm fail-open: AI hỏng → trả None / dict rỗng; caller tự lùi về Google
+Translate + cấu hình mặc định.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from statistics import median
+from typing import Optional
+
+from . import ai_client
+from .dub_helpers import (
+    apply_tech_glossary,
+    parse_numbered_lines,
+    translate_text_google,
+)
+
+_VALID_MODES = {"default", "education", "coding", "documentary"}
+_VALID_ENGINES = {"vieneu", "edge_tts"}
+
+# Tốc độ đọc tiếng Việt (âm tiết/giây) dùng để ước ngân sách độ dài câu.
+DEFAULT_TARGET_RATE = 5.5
+
+_TRANSLATE_BATCH = 50
+_TRANSLATE_CONCURRENCY = 4
+
+
+# ---------------------------------------------------------------------------
+# Metrics
+# ---------------------------------------------------------------------------
+
+def _words(text: str) -> int:
+    return len((text or "").split())
+
+
+def compute_metrics(segments: list[dict]) -> dict:
+    """Suy các thống kê nhịp nói từ timestamp + text để feed cho AI Director."""
+    n = len(segments)
+    if n == 0:
+        return {"segment_count": 0, "total_speech_s": 0.0, "words_per_sec": 0.0,
+                "avg_segment_s": 0.0, "median_segment_s": 0.0, "total_words": 0}
+    durs = [max(0.0, float(s["end"]) - float(s["start"])) for s in segments]
+    total_speech = sum(durs) or 1e-6
+    total_words = sum(_words(s.get("text", "")) for s in segments)
+    return {
+        "segment_count": n,
+        "total_speech_s": round(total_speech, 1),
+        "words_per_sec": round(total_words / total_speech, 2),
+        "avg_segment_s": round(sum(durs) / n, 2),
+        "median_segment_s": round(float(median(durs)), 2),
+        "total_words": total_words,
+    }
+
+
+def _sample_transcript(segments: list[dict], head: int = 25, mid: int = 10) -> str:
+    """Lấy mẫu transcript (đầu + giữa) để AI phán đoán chủ đề/văn phong."""
+    texts = [s.get("text", "").strip() for s in segments if s.get("text", "").strip()]
+    if len(texts) <= head + mid:
+        return "\n".join(texts)
+    start = texts[:head]
+    mid_start = max(head, len(texts) // 2 - mid // 2)
+    middle = texts[mid_start: mid_start + mid]
+    return "\n".join(start + ["..."] + middle)
+
+
+# ---------------------------------------------------------------------------
+# AI Director — chọn cấu hình
+# ---------------------------------------------------------------------------
+
+_DIRECTOR_SYSTEM = (
+    "Bạn là đạo diễn lồng tiếng AI cho video tiếng Anh sang tiếng Việt. "
+    "Dựa trên transcript, thống kê nhịp nói và danh sách giọng có sẵn, hãy chọn "
+    "bộ tham số TỐI ƯU để giọng Việt khớp nhịp giọng Anh và nghe tự nhiên.\n"
+    "Chỉ trả về JSON đúng schema sau (không thêm chữ nào ngoài JSON):\n"
+    "{\n"
+    '  "content_mode": "default|education|coding|documentary",\n'
+    '  "tts_engine": "vieneu|edge_tts",   // vieneu: tự nhiên, chọn được giọng; edge_tts: nhanh, 1 giọng nữ\n'
+    '  "voice": "<tên giọng trong danh sách, hoặc null cho mặc định>",\n'
+    '  "clone_voice": false,              // true để clone âm sắc người nói gốc (chỉ vieneu)\n'
+    '  "emphasis_strength": 0.0-1.0,      // nhấn nhá đỉnh năng lượng; 0.5 mặc định\n'
+    '  "max_tempo": 1.1-1.6,              // trần tăng tốc giọng Việt để khớp slot; nói nhanh→cao hơn\n'
+    '  "prosody": {\n'
+    '    "energy_strength": 0.0-1.0,      // bám động lực nội-câu của giọng Anh; 0.55 mặc định\n'
+    '    "loud_strength": 0.0-1.0,        // bám độ to tương đối giữa các câu; 0.6 mặc định\n'
+    '    "max_gain_db": 0.0-12.0,         // trần khuếch đại độ to; 6.0 mặc định\n'
+    '    "onset_cap_ms": 0.0-500.0,       // trần dịch theo thời điểm bắt đầu nói; 250 mặc định\n'
+    '    "align_onset": true\n'
+    "  },\n"
+    '  "reasoning": "1-2 câu tiếng Việt giải thích lựa chọn"\n'
+    "}\n"
+    "Gợi ý: nội dung lập trình→content_mode=coding; bài giảng→education; "
+    "phim/kể chuyện→documentary giọng nam trầm. Nhịp nói nhanh (words_per_sec cao) "
+    "→ tăng max_tempo. Giọng đều đều → tăng emphasis_strength."
+)
+
+
+def _clamp(v, lo, hi, default):
+    try:
+        return max(lo, min(hi, float(v)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _validate_config(raw: dict, voice_names: set[str]) -> dict:
+    """Lọc + clamp output của AI về schema an toàn. Field thiếu → bỏ (caller giữ default)."""
+    cfg: dict = {}
+    if not isinstance(raw, dict):
+        return cfg
+
+    mode = raw.get("content_mode")
+    if mode in _VALID_MODES:
+        cfg["content_mode"] = mode
+
+    engine = raw.get("tts_engine")
+    if engine in _VALID_ENGINES:
+        cfg["tts_engine"] = engine
+
+    voice = raw.get("voice")
+    if isinstance(voice, str) and voice in voice_names:
+        cfg["voice"] = voice
+    else:
+        cfg["voice"] = None  # rõ ràng: không khớp → giọng mặc định
+
+    if isinstance(raw.get("clone_voice"), bool):
+        cfg["clone_voice"] = raw["clone_voice"]
+
+    if raw.get("emphasis_strength") is not None:
+        cfg["emphasis_strength"] = _clamp(raw["emphasis_strength"], 0.0, 1.0, 0.5)
+
+    if raw.get("max_tempo") is not None:
+        cfg["max_tempo"] = _clamp(raw["max_tempo"], 1.1, 1.6, 1.5)
+
+    prosody_raw = raw.get("prosody")
+    if isinstance(prosody_raw, dict):
+        p: dict = {}
+        if prosody_raw.get("energy_strength") is not None:
+            p["energy_strength"] = _clamp(prosody_raw["energy_strength"], 0.0, 1.0, 0.55)
+        if prosody_raw.get("loud_strength") is not None:
+            p["loud_strength"] = _clamp(prosody_raw["loud_strength"], 0.0, 1.0, 0.6)
+        if prosody_raw.get("max_gain_db") is not None:
+            p["max_gain_db"] = _clamp(prosody_raw["max_gain_db"], 0.0, 12.0, 6.0)
+        if prosody_raw.get("onset_cap_ms") is not None:
+            p["onset_cap_ms"] = _clamp(prosody_raw["onset_cap_ms"], 0.0, 500.0, 250.0)
+        if isinstance(prosody_raw.get("align_onset"), bool):
+            p["align_onset"] = prosody_raw["align_onset"]
+        if p:
+            cfg["prosody"] = p
+
+    if isinstance(raw.get("reasoning"), str):
+        cfg["reasoning"] = raw["reasoning"].strip()[:300]
+
+    return cfg
+
+
+async def decide_config(segments: list[dict], voices: list[dict], metrics: dict) -> dict:
+    """Hỏi AI Director chọn cấu hình. Trả dict đã validate (rỗng nếu AI không khả dụng)."""
+    if not ai_client.is_available() or not segments:
+        return {}
+
+    voice_lines = "\n".join(
+        f"- {v['name']} ({v.get('gender', '?')}): {v.get('description', '')}".rstrip()
+        for v in voices
+    ) or "- (không có giọng preset; dùng mặc định)"
+
+    user = (
+        f"THỐNG KÊ NHỊP NÓI:\n"
+        f"- Số phân đoạn: {metrics.get('segment_count')}\n"
+        f"- Tổng thời lượng nói: {metrics.get('total_speech_s')} giây\n"
+        f"- Tốc độ nói: {metrics.get('words_per_sec')} từ/giây\n"
+        f"- Độ dài câu trung bình: {metrics.get('avg_segment_s')} giây (median {metrics.get('median_segment_s')})\n\n"
+        f"GIỌNG CÓ SẴN:\n{voice_lines}\n\n"
+        f"MẪU TRANSCRIPT:\n{_sample_transcript(segments)}\n\n"
+        f"Hãy trả JSON cấu hình tối ưu."
+    )
+
+    raw = await ai_client.chat_json(_DIRECTOR_SYSTEM, user)
+    if raw is None:
+        return {}
+    voice_names = {v["name"] for v in voices}
+    return _validate_config(raw, voice_names)
+
+
+# ---------------------------------------------------------------------------
+# AI Translate — dịch theo ngân sách âm tiết
+# ---------------------------------------------------------------------------
+
+_MODE_GUIDANCE = {
+    "default": "Dùng ngôn ngữ nói tự nhiên, tránh văn viết cứng nhắc. Thuật ngữ phổ biến giữ tiếng Anh (API, server, cloud).",
+    "education": "Văn phong giảng dạy: rõ ràng, trực tiếp, dễ hiểu. Chú thích ngắn thuật ngữ chuyên ngành khi cần.",
+    "coding": "GIỮ NGUYÊN tiếng Anh các thuật ngữ kỹ thuật (function, variable, class, commit, branch, merge, deploy, build, test, debug, API, endpoint, framework, repository, dependency, agent, prompt, Claude Code...) và tên công nghệ (React, Docker, Git...).",
+    "documentary": "Văn phong thuyết minh phim tài liệu: truyền cảm, giàu hình ảnh, câu chủ động. Giữ nguyên tên riêng, địa danh.",
+}
+
+
+def _budget(seg: dict, target_rate: float) -> int:
+    dur = max(0.0, float(seg["end"]) - float(seg["start"]))
+    return max(2, round(dur * target_rate))
+
+
+def _translate_system(content_mode: str) -> str:
+    guidance = _MODE_GUIDANCE.get(content_mode, _MODE_GUIDANCE["default"])
+    return (
+        "Bạn là dịch giả lồng tiếng Anh→Việt chuyên nghiệp. Dịch để ĐỌC THÀNH TIẾNG "
+        "khớp thời lượng video.\nQuy tắc BẮT BUỘC:\n"
+        "- Giữ nguyên mã [n] ở đầu mỗi dòng.\n"
+        "- Mỗi câu KHÔNG vượt quá số từ tối đa ghi trong ngoặc (≤K từ) — ưu tiên ngắn gọn, "
+        "súc tích, có thể lược bỏ từ thừa miễn giữ đúng nghĩa.\n"
+        "- Tiếng Việt nói tự nhiên, trôi chảy khi đọc lên.\n"
+        f"- {guidance}\n"
+        "- Chỉ in ra các dòng '[n] bản dịch', tuyệt đối không thêm giải thích hay ghi chú."
+    )
+
+
+async def _translate_batch(batch: list[tuple[int, dict]], content_mode: str,
+                           target_rate: float) -> dict[int, str]:
+    """Dịch 1 batch (list (1-based idx, segment)) → {idx: vi}. Lỗi → {} (caller fallback)."""
+    lines = [
+        f"[{idx}] (≤{_budget(seg, target_rate)} từ) {seg.get('text', '').strip()}"
+        for idx, seg in batch
+    ]
+    user = "Dịch các dòng sau:\n\n" + "\n".join(lines)
+    text = await ai_client.chat_text(_translate_system(content_mode), user)
+    if not text:
+        return {}
+    return parse_numbered_lines(text)
+
+
+async def translate_segments_ai(
+    segments: list[dict],
+    content_mode: str = "default",
+    target_rate: float = DEFAULT_TARGET_RATE,
+) -> Optional[list[str]]:
+    """Dịch toàn bộ segment qua AI theo ngân sách độ dài.
+
+    Trả list cùng độ dài ``segments``; câu nào AI thiếu → fallback Google
+    Translate cho riêng câu đó. Trả ``None`` nếu AI hoàn toàn không khả dụng
+    (caller dùng đường dịch khác).
+    """
+    n = len(segments)
+    if n == 0:
+        return []
+    if not ai_client.is_available():
+        return None
+
+    # Chia batch (1-based index để khớp parse_numbered_lines / phần còn lại của pipeline).
+    batches: list[list[tuple[int, dict]]] = []
+    for start in range(0, n, _TRANSLATE_BATCH):
+        chunk = [(i + 1, segments[i]) for i in range(start, min(start + _TRANSLATE_BATCH, n))]
+        batches.append(chunk)
+
+    sem = asyncio.Semaphore(_TRANSLATE_CONCURRENCY)
+
+    async def run(batch):
+        async with sem:
+            try:
+                return await _translate_batch(batch, content_mode, target_rate)
+            except Exception:
+                return {}
+
+    parsed_list = await asyncio.gather(*(run(b) for b in batches))
+    merged: dict[int, str] = {}
+    for d in parsed_list:
+        merged.update(d)
+
+    if not merged:
+        return None  # AI không trả gì hữu ích → để caller fallback toàn bộ
+
+    # Ráp kết quả; câu thiếu → Google Translate riêng lẻ.
+    from deep_translator import GoogleTranslator
+    loop = asyncio.get_running_loop()
+    translator = GoogleTranslator(source="en", target="vi")
+
+    result: list[str] = []
+    for i in range(1, n + 1):
+        vi = merged.get(i, "").strip()
+        if not vi:
+            try:
+                vi = await loop.run_in_executor(
+                    None, translate_text_google, translator, segments[i - 1].get("text", "")
+                ) or ""
+            except Exception:
+                vi = ""
+        if content_mode == "coding" and vi:
+            vi = apply_tech_glossary(vi)
+        result.append(vi)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Vòng lặp đánh giá–tinh chỉnh: dịch lại tập con (fit / giám khảo)
+# ---------------------------------------------------------------------------
+
+async def _retranslate(items: list[dict], content_mode: str, extra_guidance: str) -> dict[int, str]:
+    """Dịch lại một TẬP CON câu, trả ``{idx: vi}`` (idx 0-based theo caller).
+
+    ``items``: list ``{"idx": int, "text": en, "budget": <số từ tối đa>}``.
+    Đánh số cục bộ 1-based cho prompt rồi map ngược về ``idx`` gốc. Fail-open:
+    AI tắt / rỗng / parse hỏng → ``{}`` (caller giữ bản cũ).
+    """
+    if not items or not ai_client.is_available():
+        return {}
+
+    local_to_idx: dict[int, int] = {}
+    lines: list[str] = []
+    for local_n, it in enumerate(items, start=1):
+        local_to_idx[local_n] = it["idx"]
+        budget = max(2, int(it.get("budget", 6)))
+        lines.append(f"[{local_n}] (≤{budget} từ) {(it.get('text') or '').strip()}")
+
+    system = _translate_system(content_mode) + "\n" + extra_guidance
+    user = "Dịch lại các dòng sau:\n\n" + "\n".join(lines)
+    text = await ai_client.chat_text(system, user)
+    if not text:
+        return {}
+
+    parsed = parse_numbered_lines(text)  # {local_n: vi}
+    out: dict[int, str] = {}
+    for local_n, vi in parsed.items():
+        idx = local_to_idx.get(local_n)
+        if idx is None or not (vi or "").strip():
+            continue
+        v = vi.strip()
+        if content_mode == "coding":
+            v = apply_tech_glossary(v)
+        out[idx] = v
+    return out
+
+
+async def retranslate_tighter(items: list[dict], content_mode: str = "default") -> dict[int, str]:
+    """Dịch lại NGẮN HƠN các câu bị tràn slot (đọc gấp). Dùng cho vòng lặp fit.
+
+    ``items``: list ``{"idx","text","budget"}`` (budget đã siết chặt hơn).
+    """
+    return await _retranslate(
+        items,
+        content_mode,
+        "QUAN TRỌNG: các câu này ở vòng trước DÀI QUÁ slot nên đọc bị gấp. "
+        "Hãy rút NGẮN HƠN NỮA: giữ đúng ý chính, lược từ thừa, vẫn nói tự nhiên.",
+    )
+
+
+_JUDGE_SYSTEM = (
+    "Bạn là biên tập viên lồng tiếng Anh→Việt khó tính. Cho danh sách (EN → VI hiện tại), "
+    "hãy chỉ ra các dòng VI CHƯA ĐẠT: đọc lên không tự nhiên, sai/lệch nghĩa so với EN, "
+    "hoặc lủng củng. Chỉ trả JSON đúng dạng:\n"
+    '{"flagged": [{"n": <số dòng>, "reason": "<lý do ngắn>"}]}\n'
+    "Nếu tất cả đều ổn → {\"flagged\": []}. Tuyệt đối không in gì ngoài JSON."
+)
+
+
+async def judge_and_refine(
+    segments: list[dict],
+    translations: list[str],
+    content_mode: str = "default",
+    target_rate: float = DEFAULT_TARGET_RATE,
+    max_flagged: int = 40,
+) -> list[str]:
+    """Một lượt LLM 'giám khảo' độ tự nhiên + sát nghĩa, dịch lại các câu kém.
+
+    Text-only (không cần audio) ⇒ ở luồng AI auto chạy song song với tải video.
+    Trả về list mới (bất biến). Fail-open: AI tắt / lỗi / không flag → trả
+    ``translations`` nguyên trạng.
+    """
+    n = len(segments)
+    if n == 0 or not ai_client.is_available():
+        return translations
+
+    pairs: list[tuple[int, str, str]] = []
+    for i in range(n):
+        vi = (translations[i] if i < len(translations) else "") or ""
+        en = (segments[i].get("text", "") or "").strip()
+        if en and vi.strip():
+            pairs.append((i + 1, en, vi.strip()))
+    if not pairs:
+        return translations
+
+    user = "Đánh giá các dòng (EN → VI):\n\n" + "\n".join(
+        f"[{ln}] EN: {en}\n     VI: {vi}" for ln, en, vi in pairs
+    )
+    verdict = await ai_client.chat_json(_JUDGE_SYSTEM, user)
+    if not isinstance(verdict, dict):
+        return translations
+
+    flagged: list[int] = []
+    for item in (verdict.get("flagged") or []):
+        if not isinstance(item, dict):
+            continue
+        try:
+            k = int(item.get("n"))
+        except (TypeError, ValueError):
+            continue
+        if 1 <= k <= n and k not in flagged:
+            flagged.append(k)
+    if not flagged:
+        return translations
+    flagged = flagged[:max_flagged]
+
+    items = [
+        {"idx": k - 1, "text": segments[k - 1].get("text", ""), "budget": _budget(segments[k - 1], target_rate)}
+        for k in flagged
+    ]
+    fixes = await _retranslate(
+        items,
+        content_mode,
+        "Hãy CẢI THIỆN để đọc thành tiếng TỰ NHIÊN hơn và SÁT NGHĨA EN hơn; "
+        "giữ trong ngân sách từ, đừng dịch word-by-word.",
+    )
+
+    if not fixes:
+        return translations
+    refined = list(translations)
+    for idx, vi in fixes.items():
+        if 0 <= idx < len(refined):
+            refined[idx] = vi
+    return refined

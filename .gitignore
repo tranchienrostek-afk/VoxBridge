@@ -1,0 +1,45 @@
+# ─── Secrets (NEVER commit) ───
+.env
+.env.*
+!.env.example
+cookies/
+*.cookies.txt
+cookies.txt
+
+# ─── Python ───
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+venv/
+.venv/
+
+# ─── Generated media & runtime artifacts ───
+downloads/
+output/
+temp_runs/
+temp_videos/
+test_sub/
+test_job*/
+vieneu-cache/
+*.wav
+*.mp3
+*.mp4
+*.stretched.wav
+
+# ─── Large bundled binaries (Windows) ───
+ffmpeg.exe
+ffprobe.exe
+
+# ─── OS / editor ───
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.udemy-browser-profile/
+.ccg/
+.vibe/
+.notebook/
+_run_*.py

@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Công cụ tự động tải và dịch video Udemy sang tiếng Việt với AI">
+    <title>Udemy Video Dubber – Dịch Video AI</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/style.css?v=ai-auto-2">
+</head>
+<body>
+    <!-- Animated Background -->
+    <div class="bg-animation">
+        <div class="bg-orb bg-orb-1"></div>
+        <div class="bg-orb bg-orb-2"></div>
+        <div class="bg-orb bg-orb-3"></div>
+    </div>
+
+    <div class="container">
+        <!-- Header -->
+        <header class="header">
+            <div class="logo">
+                <span class="logo-icon">🎬</span>
+                <h1>Video Dubber</h1>
+            </div>
+            <p class="tagline">Dịch video Udemy &amp; YouTube sang tiếng Việt bằng AI — VieNeu TTS + dịch tay qua Claude</p>
+        </header>
+
+        <!-- Input Form Card -->
+        <div class="card card-form" id="formCard">
+            <div class="card-glow"></div>
+            <h2 class="card-title">
+                <span class="card-icon">🔗</span>
+                Nhập link bài học
+            </h2>
+            
+            <form id="dubForm" enctype="multipart/form-data">
+                <div class="input-group">
+                    <label for="urlInput">URL bài học Udemy hoặc link YouTube</label>
+                    <div class="input-wrapper">
+                        <span class="input-icon">🌐</span>
+                        <input
+                            type="url"
+                            id="urlInput"
+                            name="url"
+                            placeholder="https://fpt.udemy.com/course/.../lecture/...  hoặc  https://youtube.com/watch?v=..."
+                            required
+                            autocomplete="url"
+                        >
+                    </div>
+                </div>
+
+                <div class="input-group">
+                    <div class="cookie-panel" id="cookiePanel">
+                        <div class="cookie-panel-header">
+                            <div>
+                                <div class="cookie-title">Phiên đăng nhập FPT Udemy</div>
+                                <div class="cookie-subtitle">Chỉ cần cho link <strong>Udemy</strong>. Link YouTube không cần cookies. Tạo cookies.txt từ tab Udemy đã đăng nhập trong Edge helper.</div>
+                            </div>
+                            <div class="cookie-actions">
+                                <button type="button" class="btn-ghost" id="cookieCheckBtn">Kiểm tra</button>
+                                <button type="button" class="btn-ghost" id="cookieLaunchBtn">Mở Edge helper</button>
+                                <button type="button" class="btn-secondary" id="cookieExportBtn">Tạo cookies.txt</button>
+                            </div>
+                        </div>
+                        <div class="cookie-status" id="cookieStatus" role="status" aria-live="polite">
+                            Chưa kiểm tra phiên đăng nhập.
+                        </div>
+                    </div>
+                </div>
+
+                <div class="input-group">
+                    <label for="cookiesInput">
+                        Cookies File 
+                        <span class="label-hint">(fallback nếu không tạo được tự động)</span>
+                    </label>
+                    <div class="file-upload" id="fileUploadArea">
+                        <input type="file" id="cookiesInput" name="cookies" accept=".txt" hidden>
+                        <div class="file-upload-content">
+                            <span class="file-icon">📄</span>
+                            <span class="file-text" id="fileText">Kéo thả hoặc click để chọn cookies.txt</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- AI Auto checkbox -->
+                <div class="ai-auto-box" id="aiAutoBox">
+                    <div class="checkbox-group">
+                        <input type="checkbox" id="aiAutoCheck" name="ai_auto" value="on">
+                        <label for="aiAutoCheck">🤖 AI tự động cấu hình &amp; dịch (Azure OpenAI)</label>
+                    </div>
+                    <div class="checkbox-hint">
+                        Bật = AI phân tích transcript, tự chọn giọng + chế độ + prosody + dịch theo ngân sách thời lượng. Tắt = cấu hình thủ công bên dưới.
+                    </div>
+                </div>
+
+                <!-- Info box hiện khi AI auto bật (ẩn mặc định) -->
+                <div class="ai-active-info hidden" id="aiActiveInfo">
+                    ✅ AI sẽ tự lo toàn bộ: phân tích nội dung, chọn giọng, dịch theo ngân sách thời lượng, chỉnh prosody. Không cần thao tác thêm sau khi bấm bắt đầu.
+                </div>
+
+                <!-- Manual controls (ẩn khi AI auto bật) -->
+                <div id="manualControls">
+
+                <!-- TTS Engine selection -->
+                <div class="input-group">
+                    <label for="ttsEngineSelect">Giọng đọc lồng tiếng (TTS)</label>
+                    <div class="select-wrapper">
+                        <select id="ttsEngineSelect" name="tts_engine">
+                            <option value="vieneu" selected>VieNeu Local TTS (Local AI - Tự nhiên, Chọn được giọng)</option>
+                            <option value="edge_tts">Microsoft Edge TTS (Cloud - Cực nhanh, Giọng cố định)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Auto-translate checkbox -->
+                <div class="checkbox-group">
+                    <input type="checkbox" id="autoTranslateCheck" name="auto_translate" value="on">
+                    <label for="autoTranslateCheck">Tự động dịch bằng Google Translate</label>
+                </div>
+                <div class="checkbox-hint">
+                    Không chọn = pipeline sẽ dừng sau transcribe để bạn dịch tay qua Claude (chất lượng cao hơn).
+                </div>
+
+                <!-- Emphasis strength slider -->
+                <div class="input-group">
+                    <label for="emphasisRange">Độ nhấn nhá trọng tâm: <span id="emphasisLabel">50%</span></label>
+                    <input type="range" id="emphasisRange" name="emphasis_strength"
+                           min="0" max="1" step="0.05" value="0.5"
+                           style="width:100%;accent-color:var(--accent,#7c3aed)">
+                    <div class="checkbox-hint">0% = tắt boost đỉnh; 50% = mặc định; 100% = nhấn mạnh tối đa (+4 dB).</div>
+                </div>
+
+                <!-- Clone voice checkbox -->
+                <div class="checkbox-group">
+                    <input type="checkbox" id="cloneVoiceCheck" name="clone_voice" value="on">
+                    <label for="cloneVoiceCheck">Clone giọng người nói gốc (thử nghiệm, chỉ VieNeu, ~12s zero-shot)</label>
+                </div>
+                <div class="checkbox-hint">
+                    Tắt = dùng giọng preset. Bật = âm sắc ngả theo người nói gốc; chất lượng phụ thuộc vào độ sạch của mẫu.
+                </div>
+
+                <!-- Voice preset selection (VieNeu only) -->
+                <div class="input-group" id="voiceSelectGroup">
+                    <label for="voiceSelect">Giọng VieNeu</label>
+                    <div class="select-wrapper">
+                        <select id="voiceSelect" name="voice">
+                            <option value="">-- Giọng mặc định --</option>
+                            <!-- Options populated dynamically from /api/voices -->
+                        </select>
+                    </div>
+                    <div class="checkbox-hint">Chỉ áp dụng khi dùng VieNeu. Giọng nam phù hợp thuyết minh phim.</div>
+                </div>
+
+                <!-- Content mode selection -->
+                <div class="input-group">
+                    <label for="contentModeSelect">Chế độ nội dung</label>
+                    <div class="select-wrapper">
+                        <select id="contentModeSelect" name="content_mode">
+                            <option value="default">Mặc định (tổng quát)</option>
+                            <option value="education">Giáo dục (bài giảng học thuật)</option>
+                            <option value="coding">Lập trình (giữ nguyên thuật ngữ kỹ thuật)</option>
+                            <option value="documentary">Thuyết minh phim (văn phong kể chuyện)</option>
+                        </select>
+                    </div>
+                    <div class="checkbox-hint">Coding mode tự sửa lỗi Google Translate cho jargon kỹ thuật.</div>
+                </div>
+
+                </div><!-- end #manualControls -->
+
+                <button type="submit" class="btn-primary" id="submitBtn">
+                    <span class="btn-icon">🚀</span>
+                    <span class="btn-text">Bắt đầu Dịch Video</span>
+                    <div class="btn-shine"></div>
+                </button>
+            </form>
+        </div>
+
+        <!-- Progress Card (hidden by default) -->
+        <div class="card card-progress hidden" id="progressCard">
+            <div class="card-glow"></div>
+            <h2 class="card-title">
+                <span class="card-icon">⚡</span>
+                Đang xử lý
+            </h2>
+
+            <!-- Stage Pipeline -->
+            <div class="pipeline">
+                <div class="pipeline-stage" data-stage="downloading">
+                    <div class="stage-dot"></div>
+                    <div class="stage-label">⬇️ Tải video</div>
+                </div>
+                <div class="pipeline-connector"></div>
+                <div class="pipeline-stage" data-stage="transcribing">
+                    <div class="stage-dot"></div>
+                    <div class="stage-label">🎙 Nhận diện</div>
+                </div>
+                <div class="pipeline-connector"></div>
+                <div class="pipeline-stage" data-stage="awaiting_translation">
+                    <div class="stage-dot"></div>
+                    <div class="stage-label">📝 Dịch tay</div>
+                </div>
+                <div class="pipeline-connector"></div>
+                <div class="pipeline-stage" data-stage="translating">
+                    <div class="stage-dot"></div>
+                    <div class="stage-label">🔊 TTS</div>
+                </div>
+                <div class="pipeline-connector"></div>
+                <div class="pipeline-stage" data-stage="dubbing">
+                    <div class="stage-dot"></div>
+                    <div class="stage-label">🎬 Ghép audio</div>
+                </div>
+                <div class="pipeline-connector"></div>
+                <div class="pipeline-stage" data-stage="merging">
+                    <div class="stage-dot"></div>
+                    <div class="stage-label">🎞 Merge</div>
+                </div>
+                <div class="pipeline-connector"></div>
+                <div class="pipeline-stage" data-stage="done">
+                    <div class="stage-dot"></div>
+                    <div class="stage-label">✅ Xong</div>
+                </div>
+            </div>
+
+            <!-- Progress Bar -->
+            <div class="progress-container">
+                <div class="progress-bar">
+                    <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+                </div>
+                <div class="progress-info">
+                    <span class="progress-percent" id="progressPercent">0%</span>
+                    <span class="progress-message" id="progressMessage">Đang chờ...</span>
+                </div>
+                <div class="progress-stats" id="progressStats">
+                    <span>Đã chạy: <strong id="elapsedTime">0 giây</strong></span>
+                    <span>Ước tính: <strong id="etaTime">Đang ước tính...</strong></span>
+                </div>
+            </div>
+
+            <!-- Translation Panel (shown during awaiting_translation) -->
+            <div class="translation-panel hidden" id="translationPanel">
+                <div class="translation-panel-title">📝 Bước dịch thủ công</div>
+
+                <div class="translation-section">
+                    <div class="translation-section-header">
+                        <span class="translation-section-label">Transcript tiếng Anh</span>
+                        <button class="btn-copy" id="copyTranscriptBtn" type="button">📋 Copy</button>
+                    </div>
+                    <div class="transcript-display" id="transcriptDisplay"></div>
+                </div>
+
+                <div class="prompt-hint">
+                    💡 <strong>Cách dịch:</strong> Copy transcript EN ở trên → mở 
+                    <a href="https://claude.ai" target="_blank">Claude</a> →
+                    dán prompt sau trước:<br>
+                    <em>"Dịch sang tiếng Việt nói tự nhiên để lồng tiếng, giữ [n], ngắn gọn ≤ câu gốc, không giải thích."</em><br>
+                    → dán transcript EN → copy kết quả dán vào ô dưới.
+                </div>
+
+                <div class="translation-section">
+                    <div class="translation-section-header">
+                        <span class="translation-section-label">Bản dịch tiếng Việt</span>
+                    </div>
+                    <textarea
+                        class="translation-textarea"
+                        id="translationTextarea"
+                        placeholder="[1] Câu dịch tiếng Việt đầu tiên&#10;[2] Câu dịch thứ hai&#10;..."
+                    ></textarea>
+                </div>
+
+                <div class="translation-actions">
+                    <button class="btn-primary" id="submitTranslationBtn" type="button">
+                        <span class="btn-icon">▶️</span>
+                        <span class="btn-text">Tiếp tục lồng tiếng</span>
+                        <div class="btn-shine"></div>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Live Terminal -->
+            <div class="terminal">
+                <div class="terminal-header">
+                    <div class="terminal-dots">
+                        <span class="dot red"></span>
+                        <span class="dot yellow"></span>
+                        <span class="dot green"></span>
+                    </div>
+                    <span class="terminal-title">Live Log</span>
+                </div>
+                <div class="terminal-body" id="terminalBody">
+                    <div class="terminal-line">
+                        <span class="terminal-time">--:--:--</span>
+                        <span class="terminal-text">Đang chờ kết nối...</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Result Card (hidden by default) -->
+        <div class="card card-result hidden" id="resultCard">
+            <div class="card-glow card-glow-success"></div>
+            <h2 class="card-title">
+                <span class="card-icon">🎉</span>
+                Video đã sẵn sàng!
+            </h2>
+            
+            <div class="video-preview">
+                <video id="videoPlayer" controls preload="metadata">
+                    <source id="videoSource" type="video/mp4">
+                    Trình duyệt không hỗ trợ video.
+                </video>
+            </div>
+
+            <div class="result-actions">
+                <a id="downloadLink" class="btn-primary btn-download" href="#" download>
+                    <span class="btn-icon">💾</span>
+                    <span class="btn-text">Tải Video</span>
+                    <div class="btn-shine"></div>
+                </a>
+                <a id="srtDownloadLink" class="btn-secondary hidden" href="#" download>
+                    <span class="btn-icon">📄</span>
+                    <span class="btn-text">Tải phụ đề song ngữ (.srt)</span>
+                </a>
+                <button class="btn-secondary" id="newJobBtn">
+                    <span class="btn-icon">➕</span>
+                    <span class="btn-text">Dịch video mới</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Error Card (hidden by default) -->
+        <div class="card card-error hidden" id="errorCard">
+            <div class="card-glow card-glow-error"></div>
+            <h2 class="card-title">
+                <span class="card-icon">❌</span>
+                Có lỗi xảy ra
+            </h2>
+            <p class="error-message" id="errorMessage"></p>
+            <button class="btn-secondary" id="retryBtn">
+                <span class="btn-icon">🔄</span>
+                <span class="btn-text">Thử lại</span>
+            </button>
+        </div>
+
+        <!-- Footer -->
+        <footer class="footer">
+            <p>Powered by Whisper AI · VieNeu TTS · FastAPI</p>
+        </footer>
+    </div>
+
+    <script src="/static/app.js?v=ai-auto-2"></script>
+</body>
+</html>

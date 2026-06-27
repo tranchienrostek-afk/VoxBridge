@@ -1,0 +1,67 @@
+    def __init__(
+        self,
+        checkpoint_path: str = _V3_REPO,
+        onnx_repo: Optional[str] = None,
+        codec_repo: str = _CODEC_REPO,
+        onnx_dir: Optional[str] = None,
+        codec_dir: Optional[str] = None,
+        hf_token: Optional[str] = None,
+        threads: int = 0,
+        **_kw,
+    ):
+        import onnxruntime as ort
+
+        self._lock = threading.RLock()
+        self.device = _Dev()
+        repo = onnx_repo or checkpoint_path
+
+        # ── Fetch artifacts ────────────────────────────────────────────────
+        if onnx_dir:
+            vd = Path(onnx_dir)
+            npz_path = vd / "vieneu_v3_heads.npz"
+        else:
+            vd = self._fetch(repo, _V3_FILES, hf_token)          # cached .../onnx/
+            npz_path = vd / "vieneu_v3_heads.npz"
+        cd = Path(codec_dir) if codec_dir else self._fetch(codec_repo, _CODEC_FILES, hf_token)
+
+        cfg_path = self._fetch_file(repo, "config.json", hf_token, onnx_dir, "config.json")
+        tok_path = self._fetch_file(repo, "tokenizer.json", hf_token, onnx_dir, "tokenizer.json")
+
+        # ── Config (token ids etc.) ────────────────────────────────────────
+        c = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        self.n_vq = int(c["n_vq"])
+        self.hidden = int(c["hidden_size"])
+        self.L = int(c["num_hidden_layers"])
+        self.audio_pad = int(c["audio_pad_token_id"])
+        self.tps = int(c["text_prompt_start_token_id"])
+        self.tpe = int(c["text_prompt_end_token_id"])
+        self.sgs = int(c["speech_generation_start_token_id"])
+        self.eos_speech = int(c["speech_generation_end_token_id"])
+        self.ref_slot = int(c["audio_ref_slot_token_id"])
+        self.emotion_0 = int(c["emotion_0_token_id"])
+        self.emotion_4 = int(c["emotion_4_token_id"])
+        self.text_vocab = int(c["text_vocab_size"])
+
+        # ── Tied embeddings/heads (numpy) ──────────────────────────────────
+        z = np.load(npz_path)
+        self.text_emb = z["text_emb"].astype(np.float32)            # (Vt, H)
+        self.audio_emb = z["audio_emb"].astype(np.float32)          # (n_vq, Va, H)
+
+        # ── Tokenizer (tokenizers lib, torch-free) ─────────────────────────
+        from tokenizers import Tokenizer
+        self.tokenizer = Tokenizer.from_file(str(tok_path))
+
+        # ── ONNX sessions ──────────────────────────────────────────────────
+        so = ort.SessionOptions()
+        if threads and threads > 0:
+            so.intra_op_num_threads = threads
+        prov = ["CPUExecutionProvider"]
+        self.sess_pre = ort.InferenceSession(str(vd / "vieneu_prefill.onnx"), so, providers=prov)
+        self.sess_dec = ort.InferenceSession(str(vd / "vieneu_decode_step.onnx"), so, providers=prov)
+        self.sess_ac = ort.InferenceSession(str(vd / "vieneu_acoustic_cached.onnx"), so, providers=prov)
+        self.sess_codec_dec = ort.InferenceSession(
+            str(cd / "moss_audio_tokenizer_decode_full.onnx"), so, providers=prov)
+        self._codec_enc_path = str(cd / "moss_audio_tokenizer_encode.onnx")
+        self._sess_codec_enc = None  # lazy (only for cloning)
+        self.nH_loc = int(c.get("local_num_attention_heads", 8))
+        self.hd_loc = self.hidden // self.nH_loc
