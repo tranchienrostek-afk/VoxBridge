@@ -411,6 +411,63 @@ def find_translation_quality_issues(
     return issues
 
 
+async def repair_translation_issues(
+    segments: list[dict],
+    translations: list[str],
+    issues: list[dict],
+    content_mode: str = "default",
+    target_rate: float = DEFAULT_TARGET_RATE,
+) -> list[str]:
+    if not issues:
+        return translations
+
+    flagged = sorted({int(issue["idx"]) for issue in issues if "idx" in issue})
+    if not flagged:
+        return translations
+
+    issue_by_idx: dict[int, list[str]] = {}
+    for issue in issues:
+        try:
+            idx = int(issue["idx"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        issue_by_idx.setdefault(idx, []).append(str(issue.get("code", "quality_issue")))
+
+    items = []
+    for idx in flagged:
+        if idx < 0 or idx >= len(segments):
+            continue
+        items.append({
+            "idx": idx,
+            "text": segments[idx].get("text", ""),
+            "current": translations[idx] if idx < len(translations) else "",
+            "budget": translation_budget(segments[idx], target_rate),
+            "reason": ",".join(issue_by_idx.get(idx, [])),
+        })
+    if not items:
+        return translations
+
+    try:
+        fixes = await _retranslate(
+            items,
+            content_mode,
+            "Sửa các câu bị đánh dấu trước khi TTS: không để lẫn tiếng Anh ngoài thuật ngữ hợp lệ, "
+            "không giữ nguyên câu EN, rút gọn để đọc vừa slot, vẫn tự nhiên và đúng nghĩa.",
+        )
+    except Exception as e:
+        print(f"[AI] repair_translation_issues lỗi: {e} — giữ bản dịch cũ", flush=True)
+        return translations
+
+    if not fixes:
+        return translations
+
+    repaired = list(translations)
+    for idx, vi in fixes.items():
+        if 0 <= idx < len(repaired) and vi and vi.strip():
+            repaired[idx] = vi.strip()
+    return repaired
+
+
 def _translate_system(content_mode: str) -> str:
     guidance = _MODE_GUIDANCE.get(content_mode, _MODE_GUIDANCE["default"])
     if content_mode == "drama" and _relationship_memory_cache:
