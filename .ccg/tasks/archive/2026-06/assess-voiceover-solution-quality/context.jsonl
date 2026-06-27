@@ -1,0 +1,11 @@
+{"path":"validation/Yêu cầu ban đầu.md","reason":"Initial reference and open-source baseline context"}
+{"path":"validation/Các tiêu chí đánh giá.md","reason":"Stated quality evaluation principles, including MOS/MUSHRA/ABX and technical metrics"}
+{"path":"validation/reports/Caillou Goes Back to School ｜ Caillou's New Adventures ｜ Season 3： Episode 3 [1Fe1ooiTnfI]_vi.json","reason":"Current concrete quality report"}
+{"path":"validation/reports/Caillou Goes Back to School ｜ Caillou's New Adventures ｜ Season 3： Episode 3 [1Fe1ooiTnfI]_vi.html","reason":"Human-readable cue timeline exposing mixed/identical EN-VI text"}
+{"path":"validation/benchmark/comparison.md","reason":"A/B comparison against VideoLingo"}
+{"path":"validation/run_quality_report.py","reason":"Release gate logic"}
+{"path":"app/quality_metrics.py","reason":"Metric generation logic"}
+{"path":"app/dubbing.py","reason":"cue_timeline and audio stem preservation logic"}
+{"path":"app/qc.py","reason":"Current QC gate coverage"}
+{"path":"tests/test_quality_metrics.py","reason":"Existing metric and gate tests"}
+
