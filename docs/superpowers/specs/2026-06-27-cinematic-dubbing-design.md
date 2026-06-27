@@ -4,6 +4,17 @@
 **Date:** 2026-06-27  
 **Goal:** Design the most natural English-to-Vietnamese dubbing system for TV drama and film-grade dialogue, compare it with the current repo, and define precise improvements to evolve the current system.
 
+## 0. Objective Traceability
+
+| User requirement | Evidence in this spec |
+| --- | --- |
+| Propose the strongest solution for English-to-Vietnamese TV-drama dubbing | Sections 1, 2, and 3 define the cinematic target, success gates, and full production architecture. |
+| Think beyond ordinary translation quality | Sections 3.2-3.8 move quality from segment translation to scene, character, performance, lip-sync, mix, and QC. |
+| Compare with the current solution | Section 4 separates current strengths from TV-drama blockers. |
+| Improve the current solution precisely | Section 5 maps improvements to current modules and new modules. |
+| Keep the solution grounded in the existing repo | Sections 1.1, 4, 5, and 6 keep the current rendering engine and define an incremental first slice. |
+| Treat this as film-industry grade, not course-video grade | Sections 2, 3.7, 3.8, and 7 define release gates, cinematic mix, review workflow, and risks. |
+
 ## 1. North Star
 
 The target is not "translate video audio." The target is a Vietnamese drama dub that feels performed, cast, mixed, and reviewed like a professional localization release.
