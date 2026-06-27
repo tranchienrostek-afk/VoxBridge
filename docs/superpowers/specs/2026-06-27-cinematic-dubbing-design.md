@@ -10,6 +10,21 @@ The target is not "translate video audio." The target is a Vietnamese drama dub 
 
 For film and TV, quality is judged at the level of scene, character, relationship, performance, lip timing, and final mix. The current repo already has a strong segment-level rendering engine. The correct strategy is to keep that engine and add a cinematic planning, adaptation, casting, timing, mix, and QC layer around it.
 
+## 1.1 Strategic Options Considered
+
+Three paths were considered:
+
+1. **Improve the current segment pipeline only.**  
+   This is fastest: better prompts, better TTS parameters, and stricter fit-refine rules. It would improve lecture and YouTube output, but it cannot solve character identity, pronoun continuity, overlapping drama dialogue, lip-sync by shot, or film mix. It is not enough for TV drama.
+
+2. **Replace everything with end-to-end speech-to-speech dubbing.**  
+   This can be expressive, but it is harder to control, audit, adapt culturally, and review line by line. For premium Vietnamese drama, black-box speech translation is risky because the product needs stable character voices, Vietnamese relationship language, legal review, editability, and human approval.
+
+3. **Keep the current renderer and add a cinematic production layer.**  
+   This is the recommended path. The repo already has useful primitives: subtitle/ASR ingest, duration-budgeted translation, VieNeu/edge_tts synthesis, prosody matching, fit-refine, overlay, and merge. The missing value is upstream and downstream: scene/character planning before TTS, and mix/QC/review after TTS.
+
+Recommendation: choose option 3. It gives the most leverage because it preserves working code while changing the quality unit from anonymous segment to character performance inside a scene.
+
 ## 2. Success Criteria
 
 A release-quality episode must satisfy these gates:
