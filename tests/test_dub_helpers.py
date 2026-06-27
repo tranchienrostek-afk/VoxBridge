@@ -182,3 +182,103 @@ async def test_synthesize_tts_parallel_non_auto_does_not_touch_translations_out(
 
     # translations_out không được thay đổi trong path non-auto
     assert translations_out == []
+
+
+# ---- Tests: worker fallback về giọng đã ghim khi codes=None (bug 1-giọng) ----
+
+import numpy as np
+
+
+def _make_fake_codes():
+    return np.zeros((1, 256), dtype=np.float32)
+
+
+def test_thread_worker_falls_back_to_pinned_codes_when_codes_none(monkeypatch, tmp_path):
+    """Chế độ 1 giọng gửi codes=None → worker phải dùng _T_CODES/_T_TOK đã ghim."""
+    pinned_codes = _make_fake_codes()
+    pinned_token = 42
+
+    monkeypatch.setattr(dub_helpers, "_T_CODES", pinned_codes)
+    monkeypatch.setattr(dub_helpers, "_T_TOK", pinned_token)
+
+    received = {}
+
+    def mock_engine_synth(engine, codes, token, out_path, text, voice_directive):
+        received["codes"] = codes
+        received["token"] = token
+        return (out_path, True)
+
+    monkeypatch.setattr(dub_helpers, "_engine_synth", mock_engine_synth)
+
+    mock_engine = MagicMock()
+    mock_queue = MagicMock()
+    mock_queue.get.return_value = mock_engine
+    monkeypatch.setattr(dub_helpers, "_T_QUEUE", mock_queue)
+
+    out_path = str(tmp_path / "out.wav")
+    result = dub_helpers._vieneu_thread_synth((out_path, "xin chào", None, None, None))
+
+    assert result == (out_path, True)
+    assert received["codes"] is pinned_codes
+    assert received["token"] == pinned_token
+
+
+def test_thread_worker_uses_provided_codes_when_not_none(monkeypatch, tmp_path):
+    """Multi-voice gửi codes thật → worker KHÔNG override bằng giọng ghim."""
+    pinned_codes = _make_fake_codes()
+    directive_codes = _make_fake_codes() + 1.0
+    directive_token = 99
+
+    monkeypatch.setattr(dub_helpers, "_T_CODES", pinned_codes)
+    monkeypatch.setattr(dub_helpers, "_T_TOK", 0)
+
+    received = {}
+
+    def mock_engine_synth(engine, codes, token, out_path, text, voice_directive):
+        received["codes"] = codes
+        received["token"] = token
+        return (out_path, True)
+
+    monkeypatch.setattr(dub_helpers, "_engine_synth", mock_engine_synth)
+
+    mock_engine = MagicMock()
+    mock_queue = MagicMock()
+    mock_queue.get.return_value = mock_engine
+    monkeypatch.setattr(dub_helpers, "_T_QUEUE", mock_queue)
+
+    out_path = str(tmp_path / "out.wav")
+    result = dub_helpers._vieneu_thread_synth(
+        (out_path, "xin chào", directive_codes, directive_token, None)
+    )
+
+    assert result == (out_path, True)
+    assert received["codes"] is directive_codes
+    assert received["token"] == directive_token
+
+
+def test_proc_worker_falls_back_to_pinned_codes_when_codes_none(monkeypatch, tmp_path):
+    """Process pool: codes=None → dùng _W_CODES/_W_TOK đã ghim."""
+    import app.dub_helpers as dh
+
+    pinned_codes = _make_fake_codes()
+    pinned_token = 7
+
+    monkeypatch.setattr(dh, "_W_CODES", pinned_codes)
+    monkeypatch.setattr(dh, "_W_TOK", pinned_token)
+    monkeypatch.setattr(dh, "_W_ENGINE", MagicMock())
+
+    received = {}
+
+    def mock_engine_synth(engine, codes, token, out_path, text, voice_directive):
+        received["codes"] = codes
+        received["token"] = token
+        return (out_path, True)
+
+    monkeypatch.setattr(dh, "_engine_synth", mock_engine_synth)
+
+    out_path = str(tmp_path / "out.wav")
+    result = dh._vieneu_proc_synth((out_path, "xin chào", None, None, None))
+
+    assert result == (out_path, True)
+    assert received["codes"] is pinned_codes
+    assert received["token"] == pinned_token

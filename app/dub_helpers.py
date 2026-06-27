@@ -451,6 +451,11 @@ def _vieneu_proc_synth(args) -> Tuple[str, bool]:
         out_path, text = args
         codes, token = _W_CODES, _W_TOK
         voice_directive = None
+    # Không có directive (chế độ 1 giọng) → caller gửi codes=None. Neo về giọng
+    # đã ghim của worker, KHÔNG để ref_codes=None (engine sample giọng ngẫu nhiên
+    # mỗi câu → "đổi giọng liên tục"). Sentinel là codes (token có thể None hợp lệ).
+    if codes is None:
+        codes, token = _W_CODES, _W_TOK
     try:
         return _engine_synth(_W_ENGINE, codes, token, out_path, text, voice_directive)
     except Exception as e:  # pragma: no cover - defensive
@@ -474,6 +479,9 @@ def _vieneu_thread_synth(args) -> Tuple[str, bool]:
         out_path, text = args
         codes, token = _T_CODES, _T_TOK
         voice_directive = None
+    # Không có directive (chế độ 1 giọng) → codes=None → neo về giọng đã ghim.
+    if codes is None:
+        codes, token = _T_CODES, _T_TOK
     engine = _T_QUEUE.get()
     try:
         return _engine_synth(engine, codes, token, out_path, text, voice_directive)
