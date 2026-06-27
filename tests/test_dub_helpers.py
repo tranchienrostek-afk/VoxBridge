@@ -1,0 +1,184 @@
+import pytest
+import os
+import asyncio
+from unittest.mock import MagicMock, AsyncMock
+from app.voice_models import VoiceDirective
+from app import dub_helpers
+
+def test_get_voice_slug():
+    assert dub_helpers.get_voice_slug("Ngọc Lan") == "ngoc_lan"
+    assert dub_helpers.get_voice_slug("Gia Bảo") == "gia_bao"
+    assert dub_helpers.get_voice_slug("Đức Trí") == "duc_tri"
+    assert dub_helpers.get_voice_slug(None) == "default"
+    assert dub_helpers.get_voice_slug("") == "default"
+
+
+def test_resolve_voice_codes(monkeypatch):
+    called = []
+    def mock_load_preset(name):
+        called.append(name)
+        return (name or "Ngọc Linh", b"dummy_codes", b"dummy_token")
+
+    monkeypatch.setattr(dub_helpers, "_load_preset_voice", mock_load_preset)
+    
+    # Reset cache to be clean
+    dub_helpers._VOICE_CODES_CACHE.clear()
+    
+    codes, token = dub_helpers.resolve_voice_codes("Gia Bảo")
+    assert codes == b"dummy_codes"
+    assert token == b"dummy_token"
+    assert called == ["Gia Bảo"]
+
+    # Call again, should load from cache (called should not grow)
+    codes2, token2 = dub_helpers.resolve_voice_codes("Gia Bảo")
+    assert codes2 == b"dummy_codes"
+    assert called == ["Gia Bảo"]
+
+
+@pytest.mark.asyncio
+async def test_synthesize_tts_with_directive(monkeypatch):
+    # Mock pool and submit
+    mock_pool = MagicMock()
+    mock_pool.submit = MagicMock()
+    
+    # Mock pool's future response
+    mock_future = asyncio.Future()
+    mock_future.set_result(("out.wav", True))
+    mock_pool.submit.return_value = mock_future
+    
+    monkeypatch.setattr(dub_helpers, "_get_vieneu_pool", lambda: mock_pool)
+    
+    # Mock resolve_voice_codes
+    monkeypatch.setattr(dub_helpers, "resolve_voice_codes", lambda name: (b"custom_codes", b"custom_token"))
+    
+    # Mock set_preset_voice to verify it's NOT called
+    mock_set_preset = MagicMock()
+    monkeypatch.setattr(dub_helpers, "set_preset_voice", mock_set_preset)
+    
+    directive = VoiceDirective(turn_idx=0, voice_name="Gia Bảo")
+    ok = await dub_helpers.synthesize_tts(
+        text="Xin chào",
+        outfile="out.wav",
+        engine="vieneu",
+        voice_directive=directive
+    )
+    
+    assert ok is True
+    # Verify pool.submit was called with custom codes and token
+    mock_pool.submit.assert_called_once_with("out.wav", "Xin chào", b"custom_codes", b"custom_token")
+    # Verify global voice preset was NOT changed (no race condition)
+    mock_set_preset.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_synthesize_and_fit_filename(monkeypatch, tmp_path):
+    work_dir = str(tmp_path)
+    
+    # Mock synthesize_tts to just return True (we don't want to run ONNX)
+    async def mock_synth(text, outfile, engine, voice_directive):
+        # Create empty file so it exists
+        with open(outfile, "wb") as f:
+            f.write(b"dummy wav data")
+        return True
+        
+    monkeypatch.setattr(dub_helpers, "synthesize_tts", mock_synth)
+    
+    from app import prosody
+    monkeypatch.setattr(
+        prosody,
+        "_stretch_then_prosody",
+        lambda temp_path, orig_dur, ffmpeg_exe, max_tempo, rate, segment, ctx: (
+            temp_path,
+            orig_dur,
+            0.0,
+            1.0,
+            1.0,
+        ),
+    )
+    
+    directive = VoiceDirective(turn_idx=5, voice_name="Gia Bảo")
+    segment = {"start": 0.0, "end": 2.0, "text": "Hello world"}
+    
+    res = await dub_helpers.synthesize_and_fit(
+        idx=5,
+        segment=segment,
+        translated_text="Xin chào thế giới",
+        ffmpeg_exe="ffmpeg",
+        work_dir=work_dir,
+        stretch_sem=asyncio.Semaphore(1),
+        engine="vieneu",
+        prosody_ctx=None,
+        voice_directive=directive
+    )
+    
+    assert res is not None
+    start_ms, orig_dur_ms, wav_path, en_onset, fit = res
+    assert start_ms == 0
+    assert orig_dur_ms == 2000
+    
+    # Filename should contain index and voice slug
+    expected_slug = "gia_bao"
+    assert f"temp_vi_5_{expected_slug}" in wav_path
+
+
+@pytest.mark.asyncio
+async def test_synthesize_tts_parallel_auto_translate_populates_translations_out(monkeypatch):
+    """translations_out list phải được điền VI text khi auto_translate=True."""
+    from app import dubbing
+
+    def mock_translate(translator, text):
+        return f"VI:{text}"
+
+    monkeypatch.setattr(dubbing, "translate_text_google", mock_translate)
+
+    async def mock_synth_and_fit(idx, seg, vi_text, ffmpeg_exe, work_dir,
+                                  stretch_sem, engine, prosody_ctx, max_tempo,
+                                  voice_directive=None):
+        return (int(seg["start"] * 1000), 500, None, 0,
+                {"required_tempo": 1.0, "applied_tempo": 1.0,
+                 "exceeded_cap": False, "overflow_ms": 0})
+
+    monkeypatch.setattr(dubbing, "synthesize_and_fit", mock_synth_and_fit)
+
+    segments = [
+        {"start": 0.0, "end": 1.0, "text": "Hello"},
+        {"start": 1.0, "end": 2.0, "text": "World"},
+    ]
+    translations_out: list = []
+    await dubbing.synthesize_tts_parallel(
+        segments=segments,
+        translations=[],
+        ffmpeg_exe="ffmpeg",
+        work_dir="/tmp",
+        auto_translate=True,
+        translations_out=translations_out,
+    )
+
+    assert translations_out == ["VI:Hello", "VI:World"]
+
+
+@pytest.mark.asyncio
+async def test_synthesize_tts_parallel_non_auto_does_not_touch_translations_out(monkeypatch):
+    """translations_out không bị thay đổi khi auto_translate=False."""
+    from app import dubbing
+
+    async def mock_synth_and_fit(idx, seg, vi_text, ffmpeg_exe, work_dir,
+                                  stretch_sem, engine, prosody_ctx, max_tempo,
+                                  voice_directive=None):
+        return (0, 500, None, 0, None)
+
+    monkeypatch.setattr(dubbing, "synthesize_and_fit", mock_synth_and_fit)
+
+    segments = [{"start": 0.0, "end": 1.0, "text": "Hello"}]
+    translations_out: list = []
+    await dubbing.synthesize_tts_parallel(
+        segments=segments,
+        translations=["Xin chào"],
+        ffmpeg_exe="ffmpeg",
+        work_dir="/tmp",
+        auto_translate=False,
+        translations_out=translations_out,
+    )
+
+    # translations_out không được thay đổi trong path non-auto
+    assert translations_out == []

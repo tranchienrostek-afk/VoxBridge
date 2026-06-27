@@ -105,6 +105,7 @@ class Job:
         voice_cast_mode: str = "off",
         voice_cast_strictness: str = "balanced",
         voice_fallback: str = "Ngọc Linh",
+        use_cache: bool = False,
     ):
         self.id = job_id
         self.download_url = url
@@ -120,6 +121,7 @@ class Job:
         self.voice: Optional[str] = voice
         self.content_mode: str = content_mode
         self.ai_auto: bool = ai_auto
+        self.use_cache: bool = use_cache
         self.subtitle_options = subtitle_options
         self.subtitle_filename: Optional[str] = None
         self.subtitle_ass_filename: Optional[str] = None
@@ -380,8 +382,8 @@ async def run_job(job: Job):
         os.makedirs(job_download_dir, exist_ok=True)
 
         # ── Download helper: check cache first, save on success ──────────────
-        async def _do_download(cb=None) -> Optional[str]:
-            cached = _vcache.get_cached_video(job.download_url, DOWNLOADS_DIR)
+        async def _download_with_cache(cb=None) -> Optional[str]:
+            cached = _vcache.get_cached_video(job.download_url, DOWNLOADS_DIR) if job.use_cache else None
             if cached:
                 job.update("downloading", 40, f"♻️ Video cache: {os.path.basename(cached)}")
                 return cached
@@ -391,54 +393,57 @@ async def run_job(job: Job):
                 output_dir=job_download_dir, ffmpeg_path=FFMPEG_EXE,
                 progress_callback=cb or progress_cb,
             )
-            if path:
+            if path and job.use_cache:
                 _vcache.save_video_cache(job.download_url, path, DOWNLOADS_DIR)
             return path
 
         # Callback dùng để lưu Whisper segments từ nhánh sequential
         async def _on_segments_ready(segs: list) -> None:
-            _vcache.save_segments_cache(job.download_url, segs, DOWNLOADS_DIR)
+            if job.use_cache:
+                _vcache.save_segments_cache(job.download_url, segs, DOWNLOADS_DIR)
 
         # Scan for existing downloads of the same video/lecture to rescue/resume
-        import glob
-        import re
-        video_id = None
-        if is_youtube_url(job.download_url):
-            from urllib.parse import urlparse, parse_qs
-            parsed = urlparse(job.download_url)
-            v_list = parse_qs(parsed.query).get("v")
-            if v_list:
-                video_id = v_list[0]
-        else:
-            match = re.search(r"/lecture/(\d+)", job.download_url)
-            if match:
-                video_id = match.group(1)
+        if job.use_cache:
+            import glob
+            import re
+            video_id = None
+            if is_youtube_url(job.download_url):
+                from urllib.parse import urlparse, parse_qs
+                parsed = urlparse(job.download_url)
+                v_list = parse_qs(parsed.query).get("v")
+                if v_list:
+                    video_id = v_list[0]
+            else:
+                match = re.search(r"/lecture/(\d+)", job.download_url)
+                if match:
+                    video_id = match.group(1)
 
-        if video_id:
-            matching_dirs = []
-            for other_dir in os.listdir(DOWNLOADS_DIR):
-                other_path = os.path.join(DOWNLOADS_DIR, other_dir)
-                if not os.path.isdir(other_path) or other_dir == job.id:
-                    continue
-                if any(f"[{video_id}]" in f and f.endswith(".en.vtt") for f in os.listdir(other_path)):
-                    matching_dirs.append(other_path)
-            
-            if matching_dirs:
-                matching_dirs.sort(key=lambda p: len(os.listdir(p)), reverse=True)
-                best_path = matching_dirs[0]
-                print(f"[RESCUE] Best matching data found in {best_path}. Copying to {job_download_dir}...", flush=True)
-                import shutil
-                for item in os.listdir(best_path):
-                    s = os.path.join(best_path, item)
-                    d = os.path.join(job_download_dir, item)
-                    if os.path.isfile(s) and not os.path.exists(d) and (f"[{video_id}]" in item or video_id in item):
-                        try:
-                            shutil.copy2(s, d)
-                        except Exception as e:
-                            print(f"[RESCUE ERROR] Failed to copy {s} -> {d}: {e}", flush=True)
+            if video_id:
+                matching_dirs = []
+                for other_dir in os.listdir(DOWNLOADS_DIR):
+                    other_path = os.path.join(DOWNLOADS_DIR, other_dir)
+                    if not os.path.isdir(other_path) or other_dir == job.id:
+                        continue
+                    if any(f"[{video_id}]" in f and f.endswith(".en.vtt") for f in os.listdir(other_path)):
+                        matching_dirs.append(other_path)
+                
+                if matching_dirs:
+                    matching_dirs.sort(key=lambda p: len(os.listdir(p)), reverse=True)
+                    best_path = matching_dirs[0]
+                    print(f"[RESCUE] Best matching data found in {best_path}. Copying to {job_download_dir}...", flush=True)
+                    import shutil
+                    loop = asyncio.get_running_loop()
+                    for item in os.listdir(best_path):
+                        s = os.path.join(best_path, item)
+                        d = os.path.join(job_download_dir, item)
+                        if os.path.isfile(s) and not os.path.exists(d) and (f"[{video_id}]" in item or video_id in item):
+                            try:
+                                await loop.run_in_executor(None, shutil.copy2, s, d)
+                            except Exception as e:
+                                print(f"[RESCUE ERROR] Failed to copy {s} -> {d}: {e}", flush=True)
 
         # Check segment cache first — skips both VTT download and Whisper
-        segments = _vcache.get_cached_segments(job.download_url, DOWNLOADS_DIR) or []
+        segments = _vcache.get_cached_segments(job.download_url, DOWNLOADS_DIR) if job.use_cache else []
         sub_file = None
 
         if segments:
@@ -462,7 +467,8 @@ async def run_job(job: Job):
                 if segments:
                     segments = split_long_segments(segments, max_ms=12_000)
                     segments = merge_short_segments(segments)
-                    _vcache.save_segments_cache(job.download_url, segments, DOWNLOADS_DIR)
+                    if job.use_cache:
+                        _vcache.save_segments_cache(job.download_url, segments, DOWNLOADS_DIR)
 
         if job.ai_auto:
             # ─── AI Auto v2: suy luận AI chạy SONG SONG với tải video ───
@@ -497,12 +503,12 @@ async def run_job(job: Job):
                     job.update("translating", 57, f"🤖 AI chọn: {cfg['reasoning']}")
 
                 # Kiểm tra cache bản dịch — nếu hit thì bỏ qua AI translate (~10-20 phút)
-                cached_trans = _vcache.get_cached_translations(job.download_url, content_for_trans, DOWNLOADS_DIR)
+                cached_trans = _vcache.get_cached_translations(job.download_url, content_for_trans, DOWNLOADS_DIR) if job.use_cache else None
                 if cached_trans and len(cached_trans) == len(segs):
                     job.update("translating", 62, f"♻️ Bản dịch cache: {len(cached_trans)} câu")
                     return cached_trans, cfg
 
-                trans = await _ai_director.translate_segments_ai(segs, content_for_trans)
+                trans = await _ai_director.translate_segments_ai(segs, content_for_trans, run_dir=run_dir)
                 if trans is None:
                     job.update("translating", 58, "AI dịch không khả dụng → Google Translate...")
                     from deep_translator import GoogleTranslator
@@ -521,7 +527,8 @@ async def run_job(job: Job):
                     job.update("translating", 60, "⚖️ AI giám khảo độ tự nhiên bản dịch...")
                     trans = await _ai_director.judge_and_refine(segs, trans, content_for_trans)
 
-                _vcache.save_translations_cache(job.download_url, content_for_trans, trans, DOWNLOADS_DIR)
+                if job.use_cache:
+                    _vcache.save_translations_cache(job.download_url, content_for_trans, trans, DOWNLOADS_DIR)
                 return trans, cfg
 
             if segments:
@@ -530,7 +537,7 @@ async def run_job(job: Job):
                 job.update("downloading", 5, "🤖 AI Auto: tải video + phân tích song song...")
 
                 async def _bg_download_ai():
-                    return await _do_download(progress_cb)
+                    return await _download_with_cache(progress_cb)
 
                 async def _bg_warm():
                     # Pool VieNeu là singleton có lock ⇒ warm sớm an toàn; giấu ~80s
@@ -592,7 +599,7 @@ async def run_job(job: Job):
             else:
                 # ── Không có phụ đề/cache: cần audio→Whisper nên không overlap được ──
                 job.update("downloading", 5, "🤖 AI Auto: thiếu phụ đề → tải trước rồi suy luận sau nhận diện...")
-                video_path = await _do_download()
+                video_path = await _download_with_cache()
                 if not video_path:
                     job.update("error", 40, "Tải video thất bại.")
                     job.error = "Download failed"
@@ -631,7 +638,7 @@ async def run_job(job: Job):
                 print(f"[BG DOWNLOAD {job.id}] {stage} | {pct}% | {msg}", flush=True)
             
             async def bg_download():
-                return await _do_download(bg_download_cb)
+                return await _download_with_cache(bg_download_cb)
             download_task = asyncio.create_task(bg_download())
 
             # Get translations (check cache first)
@@ -639,13 +646,14 @@ async def run_job(job: Job):
             # về lý thuyết không bị job ai_auto chạm tới (vì `if job.ai_auto:` đứng
             # đầu), nhưng phòng khi control flow đổi → tự dịch thay vì treo job.
             if job.auto_translate or job.ai_auto:
-                cached_t = _vcache.get_cached_translations(job.download_url, job.content_mode, DOWNLOADS_DIR)
+                cached_t = _vcache.get_cached_translations(job.download_url, job.content_mode, DOWNLOADS_DIR) if job.use_cache else None
                 if cached_t and len(cached_t) == len(segments):
                     job.update("translating", 52, f"♻️ Bản dịch cache: {len(cached_t)} câu")
                     translations = cached_t
                 else:
                     translations = await translate_segments_concurrently(segments, job, 45, 10)
-                    _vcache.save_translations_cache(job.download_url, job.content_mode, translations, DOWNLOADS_DIR)
+                    if job.use_cache:
+                        _vcache.save_translations_cache(job.download_url, job.content_mode, translations, DOWNLOADS_DIR)
                 job.transcript_vi = translations
             else:
                 # Manual translation: await user submission
@@ -723,7 +731,7 @@ async def run_job(job: Job):
         else:
             # ─── Fallback: Traditional Sequential Flow ───
             job.update("downloading", 5, "Không có sẵn phụ đề. Đang tải video (tuần tự)...")
-            video_path = await _do_download()
+            video_path = await _download_with_cache()
 
             if not video_path:
                 job.update("error", 40, "Tải video thất bại. Kiểm tra lại link và cookies.")
@@ -741,13 +749,14 @@ async def run_job(job: Job):
                 # nhánh song song bên trên).
                 if job.auto_translate or job.ai_auto:
                     segments_meta = job.transcript_en or []
-                    cached_t = _vcache.get_cached_translations(job.url, job.content_mode, DOWNLOADS_DIR)
+                    cached_t = _vcache.get_cached_translations(job.url, job.content_mode, DOWNLOADS_DIR) if job.use_cache else None
                     if cached_t and len(cached_t) == len(segments_meta):
                         job.update("translating", 57, f"♻️ Bản dịch cache: {len(cached_t)} câu")
                         translations = cached_t
                     else:
                         translations = await translate_segments_concurrently(segments_meta, job, 55, 10)
-                        _vcache.save_translations_cache(job.url, job.content_mode, translations, DOWNLOADS_DIR)
+                        if job.use_cache:
+                            _vcache.save_translations_cache(job.url, job.content_mode, translations, DOWNLOADS_DIR)
                     job.transcript_vi = translations
                     return translations
                 else:
@@ -873,6 +882,7 @@ async def create_job(
     voice_cast_mode: Optional[str] = Form(None),
     voice_cast_strictness: Optional[str] = Form(None),
     voice_fallback: Optional[str] = Form(None),
+    use_cache: Optional[str] = Form(None),
 ):
     """Create a new dubbing job."""
     if not url or not url.strip():
@@ -982,6 +992,7 @@ async def create_job(
         voice_cast_mode=chosen_cast_mode,
         voice_cast_strictness=chosen_strictness,
         voice_fallback=fb_voice,
+        use_cache=use_cache in ("on", "true", "1", True),
     )
     jobs[job_id] = job
 

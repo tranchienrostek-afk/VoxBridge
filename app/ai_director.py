@@ -193,11 +193,87 @@ async def decide_config(segments: list[dict], voices: list[dict], metrics: dict)
 # AI Translate — dịch theo ngân sách âm tiết
 # ---------------------------------------------------------------------------
 
+_relationship_memory_cache = ""
+
+def audit_transcript(segments: list[dict]) -> dict:
+    """Kiểm tra tính sạch và đầy đủ của transcript đầu vào.
+    
+    Findings có thể có mức độ cảnh báo hoặc lỗi.
+    Trả về dict: {"clean": bool, "findings": list[str]}
+    """
+    findings = []
+    if not segments:
+        findings.append("Transcript rỗng hoặc không có phân đoạn nào.")
+        return {"clean": False, "findings": findings}
+        
+    blank_count = 0
+    total_len = len(segments)
+    for i, seg in enumerate(segments):
+        txt = (seg.get("text") or "").strip()
+        if not txt:
+            blank_count += 1
+            
+    if blank_count > 0:
+        findings.append(f"Có {blank_count}/{total_len} phân đoạn rỗng không chứa ký tự.")
+        
+    # Check if more than 30% are blank -> not clean
+    if blank_count / total_len > 0.3:
+        clean = False
+    else:
+        clean = len(findings) == 0
+        
+    return {"clean": clean, "findings": findings}
+
+
+async def extract_relationship_memory(segments: list[dict], run_dir: Optional[str] = None) -> str:
+    """Trích xuất mối quan hệ nhân vật và cách xưng hô cho drama từ casting artifacts."""
+    from app.artifacts import load_artifact
+    if not ai_client.is_available():
+        return ""
+        
+    characters = []
+    if run_dir:
+        characters = load_artifact(run_dir, "character_inference") or []
+        
+    char_list_str = ""
+    if characters:
+        char_list_str = "DANH SÁCH NHÂN VẬT THOẠI:\n"
+        for c in characters:
+            char_list_str += f"- {c.get('character_id')}: {c.get('description', '')} (Gender: {c.get('gender', '?')})\n"
+            
+    dialogue_sample = _sample_transcript(segments, head=40, mid=20)
+    
+    system_prompt = (
+        "Bạn là biên kịch và chuyên gia Việt hóa phim truyền hình/kịch.\n"
+        "Nhiệm vụ của bạn là đọc danh sách nhân vật thoại và một đoạn thoại mẫu, "
+        "sau đó xác định các cặp nhân vật tương tác chính, mối quan hệ giữa họ, "
+        "và đề xuất CÁCH XƯNG HÔ TIẾNG VIỆT tự nhiên, nhất quán nhất (ví dụ: anh-em, tôi-cô, mày-tao, bố-con, cháu-ông).\n"
+        "Chỉ liệt kê các mối quan hệ dưới dạng danh sách ngắn gọn, ví dụ:\n"
+        "- Nhân vật A -> Nhân vật B: gọi là 'anh', xưng 'em'\n"
+        "- Nhân vật B -> Nhân vật A: gọi là 'em', xưng 'anh'\n"
+        "Không giải thích dài dòng."
+    )
+    
+    user_prompt = (
+        f"{char_list_str}\n"
+        f"MẪU THOẠI TRONG PHIM:\n{dialogue_sample}\n\n"
+        "Hãy xác định và xuất ra bảng quy tắc xưng hô xưng-gọi phù hợp cho tiếng Việt."
+    )
+    
+    try:
+        memory = await ai_client.chat_text(system_prompt, user_prompt)
+        return (memory or "").strip()
+    except Exception as e:
+        print(f"[WARN] extract_relationship_memory error: {e}", flush=True)
+        return ""
+
+
 _MODE_GUIDANCE = {
     "default": "Dùng ngôn ngữ nói tự nhiên, tránh văn viết cứng nhắc. Thuật ngữ phổ biến giữ tiếng Anh (API, server, cloud).",
     "education": "Văn phong giảng dạy: rõ ràng, trực tiếp, dễ hiểu. Chú thích ngắn thuật ngữ chuyên ngành khi cần.",
     "coding": "GIỮ NGUYÊN tiếng Anh các thuật ngữ kỹ thuật (function, variable, class, commit, branch, merge, deploy, build, test, debug, API, endpoint, framework, repository, dependency, agent, prompt, Claude Code...) và tên công nghệ (React, Docker, Git...).",
     "documentary": "Văn phong thuyết minh phim tài liệu: truyền cảm, giàu hình ảnh, câu chủ động. Giữ nguyên tên riêng, địa danh.",
+    "drama": "Thoại phim/truyền hình: tiếng Việt nói TỰ NHIÊN như người đang diễn, đúng cảm xúc của câu (giận/sợ/mỉa mai/thân mật...). Giữ ĐẠI TỪ XƯNG HÔ nhất quán theo quan hệ nhân vật (tôi/anh/em/ông/bà/mày/tao...). Ngắn gọn để khớp khẩu hình. Giữ nguyên tên riêng. Tránh văn dịch cứng, ưu tiên khẩu ngữ đời thường.",
 }
 
 
@@ -208,6 +284,8 @@ def _budget(seg: dict, target_rate: float) -> int:
 
 def _translate_system(content_mode: str) -> str:
     guidance = _MODE_GUIDANCE.get(content_mode, _MODE_GUIDANCE["default"])
+    if content_mode == "drama" and _relationship_memory_cache:
+        guidance += f"\nQuy tắc xưng hô bắt buộc giữa các nhân vật:\n{_relationship_memory_cache}"
     return (
         "Bạn là dịch giả lồng tiếng Anh→Việt chuyên nghiệp. Dịch để ĐỌC THÀNH TIẾNG "
         "khớp thời lượng video.\nQuy tắc BẮT BUỘC:\n"
@@ -238,6 +316,7 @@ async def translate_segments_ai(
     segments: list[dict],
     content_mode: str = "default",
     target_rate: float = DEFAULT_TARGET_RATE,
+    run_dir: Optional[str] = None,
 ) -> Optional[list[str]]:
     """Dịch toàn bộ segment qua AI theo ngân sách độ dài.
 
@@ -245,6 +324,12 @@ async def translate_segments_ai(
     Translate cho riêng câu đó. Trả ``None`` nếu AI hoàn toàn không khả dụng
     (caller dùng đường dịch khác).
     """
+    global _relationship_memory_cache
+    if content_mode == "drama" and ai_client.is_available():
+        _relationship_memory_cache = await extract_relationship_memory(segments, run_dir)
+    else:
+        _relationship_memory_cache = ""
+
     n = len(segments)
     if n == 0:
         return []

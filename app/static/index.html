@@ -101,6 +101,12 @@
                     ✅ AI sẽ tự lo toàn bộ: phân tích nội dung, chọn giọng, dịch theo ngân sách thời lượng, chỉnh prosody. Không cần thao tác thêm sau khi bấm bắt đầu.
                 </div>
 
+                <!-- Cache checkbox -->
+                <div class="checkbox-group" style="margin-bottom: 15px;">
+                    <input type="checkbox" id="useCacheCheck" name="use_cache" value="on">
+                    <label for="useCacheCheck">♻️ Sử dụng lại dữ liệu đã tải/dịch (Cache)</label>
+                </div>
+
                 <!-- Manual controls (ẩn khi AI auto bật) -->
                 <div id="manualControls">
 
@@ -163,12 +169,177 @@
                             <option value="education">Giáo dục (bài giảng học thuật)</option>
                             <option value="coding">Lập trình (giữ nguyên thuật ngữ kỹ thuật)</option>
                             <option value="documentary">Thuyết minh phim (văn phong kể chuyện)</option>
+                            <option value="drama">Phim truyện / Thoại nhân vật (thử nghiệm điện ảnh)</option>
                         </select>
                     </div>
                     <div class="checkbox-hint">Coding mode tự sửa lỗi Google Translate cho jargon kỹ thuật.</div>
                 </div>
 
+                <!-- Drama Multi-voice Casting Section -->
+                <div class="input-group" id="dramaCastingGroup" style="display:none; border: 1px solid #374151; padding: 15px; border-radius: 8px; margin-top: 15px; background: rgba(31, 41, 55, 0.4);">
+                    <div style="font-weight: bold; margin-bottom: 10px; color: #10b981; display: flex; align-items: center; gap: 8px;">
+                        <span>🎭</span> Lồng tiếng đa nhân vật (Drama Multi-voice)
+                    </div>
+                    
+                    <div class="checkbox-group" style="margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
+                        <input type="checkbox" id="multiVoiceCastCheckbox" name="multi_voice_cast">
+                        <label for="multiVoiceCastCheckbox" style="margin: 0; cursor: pointer;">Bật lồng tiếng đa nhân vật bằng AI</label>
+                    </div>
+
+                    <div id="dramaCastingSubOptions" style="display:none; margin-left: 20px; flex-direction: column; gap: 10px;">
+                        <div class="input-group" style="margin-bottom: 10px; width: 100%;">
+                            <label for="voiceCastModeSelect">Chế độ phân vai</label>
+                            <div class="select-wrapper">
+                                <select id="voiceCastModeSelect" name="voice_cast_mode">
+                                    <option value="auto" selected>Tự động (Auto)</option>
+                                    <option value="review">Kiểm duyệt trước khi nói (Review)</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="input-group" style="margin-bottom: 10px; width: 100%;">
+                            <label for="voiceCastStrictnessSelect">Độ biểu cảm</label>
+                            <div class="select-wrapper">
+                                <select id="voiceCastStrictnessSelect" name="voice_cast_strictness">
+                                    <option value="conservative">An toàn (Conservative)</option>
+                                    <option value="balanced" selected>Cân bằng (Balanced)</option>
+                                    <option value="expressive">Biểu cảm mạnh (Expressive)</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="input-group" style="width: 100%;">
+                            <label for="voiceFallbackSelect">Giọng dự phòng (Fallback)</label>
+                            <div class="select-wrapper">
+                                <select id="voiceFallbackSelect" name="voice_fallback">
+                                    <!-- Populated dynamically -->
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 </div><!-- end #manualControls -->
+
+                <!-- ── Subtitle Effects Section ─────────────────────────── -->
+                <details class="subtitle-section" id="subtitleSection">
+                    <summary class="subtitle-summary">
+                        <span class="subtitle-summary-icon">🎞</span>
+                        Phụ đề đẹp (ASS/styled subtitles)
+                        <span class="subtitle-badge" id="subtitleBadge">Tắt</span>
+                    </summary>
+
+                    <div class="subtitle-body">
+                        <!-- Mode -->
+                        <div class="input-group">
+                            <label for="subtitleModeSelect">Chế độ phụ đề</label>
+                            <div class="select-wrapper">
+                                <select id="subtitleModeSelect" name="subtitle_mode">
+                                    <option value="off" selected>Tắt (không xuất phụ đề)</option>
+                                    <option value="file_only">Chỉ xuất file .srt &amp; .ass</option>
+                                    <option value="burn_in">Burn-in vào video (re-encode, chậm hơn)</option>
+                                </select>
+                            </div>
+                            <div class="checkbox-hint" id="burnInWarning" style="display:none;color:#f59e0b;">
+                                ⚠️ Burn-in sẽ re-encode video (chậm hơn ~2-3x) và phụ đề sẽ không tắt được trong player.
+                            </div>
+                        </div>
+
+                        <!-- Style preset -->
+                        <div class="input-group sub-controls hidden" id="subControls">
+                            <label for="subtitleStyleSelect">Style preset</label>
+                            <div class="select-wrapper">
+                                <select id="subtitleStyleSelect" name="subtitle_style">
+                                    <option value="education" selected>Education (bài giảng, rõ ràng)</option>
+                                    <option value="clean">Clean (tối giản)</option>
+                                    <option value="cinematic">Cinematic (phim ảnh)</option>
+                                    <option value="coding">Coding (mono, kỹ thuật)</option>
+                                    <option value="dramatic">Dramatic (phim thoại)</option>
+                                    <option value="whisper">Whisper (nhẹ, thì thầm)</option>
+                                    <option value="shout">Shout (to, nhấn mạnh)</option>
+                                    <option value="karaoke">Karaoke</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <!-- Effect preset -->
+                        <div class="input-group sub-controls hidden">
+                            <label for="subtitleEffectSelect">Hiệu ứng chuyển động</label>
+                            <div class="select-wrapper">
+                                <select id="subtitleEffectSelect" name="subtitle_effect">
+                                    <option value="fade" selected>Fade (nhẹ nhàng, mặc định)</option>
+                                    <option value="none">Không có hiệu ứng</option>
+                                    <option value="soft_pop">Soft Pop (phồng nhẹ)</option>
+                                    <option value="emphasis_pulse">Emphasis Pulse (nhấn màu)</option>
+                                    <option value="glow_pulse">Glow Pulse (sáng mờ)</option>
+                                    <option value="tiny_slide">Tiny Slide (trượt nhẹ)</option>
+                                    <option value="typewriter">Typewriter (xấp xỉ)</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <!-- Position + Intensity -->
+                        <div class="subtitle-row sub-controls hidden">
+                            <div class="input-group" style="flex:1">
+                                <label for="subtitlePositionSelect">Vị trí</label>
+                                <div class="select-wrapper">
+                                    <select id="subtitlePositionSelect" name="subtitle_position">
+                                        <option value="bottom" selected>Dưới (mặc định)</option>
+                                        <option value="top">Trên</option>
+                                        <option value="middle">Giữa</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="input-group" style="flex:1">
+                                <label for="subtitleIntensitySelect">Cường độ hiệu ứng</label>
+                                <div class="select-wrapper">
+                                    <select id="subtitleIntensitySelect" name="subtitle_intensity">
+                                        <option value="subtle" selected>Subtle (nhẹ, khuyến nghị)</option>
+                                        <option value="medium">Medium (vừa)</option>
+                                        <option value="vivid">Vivid (mạnh)</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Font size -->
+                        <div class="input-group sub-controls hidden">
+                            <label for="subtitleFontSizeRange">Cỡ chữ: <span id="subtitleFontSizeLabel">48</span>px</label>
+                            <input type="range" id="subtitleFontSizeRange" name="subtitle_font_size"
+                                   min="24" max="96" step="2" value="48"
+                                   style="width:100%;accent-color:var(--accent,#7c3aed)">
+                        </div>
+
+                        <!-- Colors -->
+                        <div class="subtitle-row sub-controls hidden">
+                            <div class="input-group" style="flex:1">
+                                <label for="subtitlePrimaryColor">Màu chính</label>
+                                <input type="color" id="subtitlePrimaryColor" name="subtitle_primary_color" value="#FFFFFF" style="width:100%;height:38px;border-radius:8px;border:1px solid #333;background:none;cursor:pointer;">
+                            </div>
+                            <div class="input-group" style="flex:1">
+                                <label for="subtitleEmphasisColor">Màu nhấn</label>
+                                <input type="color" id="subtitleEmphasisColor" name="subtitle_emphasis_color" value="#FFDD00" style="width:100%;height:38px;border-radius:8px;border:1px solid #333;background:none;cursor:pointer;">
+                            </div>
+                            <div class="input-group" style="flex:1">
+                                <label for="subtitleOutlineColor">Viền</label>
+                                <input type="color" id="subtitleOutlineColor" name="subtitle_outline_color" value="#000000" style="width:100%;height:38px;border-radius:8px;border:1px solid #333;background:none;cursor:pointer;">
+                            </div>
+                        </div>
+
+                        <!-- Options -->
+                        <div class="sub-controls hidden" style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
+                            <div class="checkbox-group">
+                                <input type="checkbox" id="subtitleAiDirectorCheck" name="subtitle_ai_director" value="on">
+                                <label for="subtitleAiDirectorCheck">🤖 AI Subtitle Director (tự chọn hiệu ứng theo nội dung)</label>
+                            </div>
+                            <div class="checkbox-group">
+                                <input type="checkbox" id="subtitleShowEnglishCheck" name="subtitle_show_english" value="on" checked>
+                                <label for="subtitleShowEnglishCheck">Hiển thị dòng tiếng Anh nhỏ bên dưới</label>
+                            </div>
+                        </div>
+                    </div>
+                </details>
+                <!-- ── End Subtitle Section ─────────────────────────────── -->
 
                 <button type="submit" class="btn-primary" id="submitBtn">
                     <span class="btn-icon">🚀</span>
@@ -181,118 +352,192 @@
         <!-- Progress Card (hidden by default) -->
         <div class="card card-progress hidden" id="progressCard">
             <div class="card-glow"></div>
-            <h2 class="card-title">
+            <h2 class="card-title" style="margin-bottom: 20px;">
                 <span class="card-icon">⚡</span>
                 Đang xử lý
             </h2>
 
-            <!-- Stage Pipeline -->
-            <div class="pipeline">
-                <div class="pipeline-stage" data-stage="downloading">
-                    <div class="stage-dot"></div>
-                    <div class="stage-label">⬇️ Tải video</div>
-                </div>
-                <div class="pipeline-connector"></div>
-                <div class="pipeline-stage" data-stage="transcribing">
-                    <div class="stage-dot"></div>
-                    <div class="stage-label">🎙 Nhận diện</div>
-                </div>
-                <div class="pipeline-connector"></div>
-                <div class="pipeline-stage" data-stage="awaiting_translation">
-                    <div class="stage-dot"></div>
-                    <div class="stage-label">📝 Dịch tay</div>
-                </div>
-                <div class="pipeline-connector"></div>
-                <div class="pipeline-stage" data-stage="translating">
-                    <div class="stage-dot"></div>
-                    <div class="stage-label">🔊 TTS</div>
-                </div>
-                <div class="pipeline-connector"></div>
-                <div class="pipeline-stage" data-stage="dubbing">
-                    <div class="stage-dot"></div>
-                    <div class="stage-label">🎬 Ghép audio</div>
-                </div>
-                <div class="pipeline-connector"></div>
-                <div class="pipeline-stage" data-stage="merging">
-                    <div class="stage-dot"></div>
-                    <div class="stage-label">🎞 Merge</div>
-                </div>
-                <div class="pipeline-connector"></div>
-                <div class="pipeline-stage" data-stage="done">
-                    <div class="stage-dot"></div>
-                    <div class="stage-label">✅ Xong</div>
-                </div>
-            </div>
-
-            <!-- Progress Bar -->
-            <div class="progress-container">
-                <div class="progress-bar">
-                    <div class="progress-fill" id="progressFill" style="width: 0%"></div>
-                </div>
-                <div class="progress-info">
-                    <span class="progress-percent" id="progressPercent">0%</span>
-                    <span class="progress-message" id="progressMessage">Đang chờ...</span>
-                </div>
-                <div class="progress-stats" id="progressStats">
-                    <span>Đã chạy: <strong id="elapsedTime">0 giây</strong></span>
-                    <span>Ước tính: <strong id="etaTime">Đang ước tính...</strong></span>
-                </div>
-            </div>
-
-            <!-- Translation Panel (shown during awaiting_translation) -->
-            <div class="translation-panel hidden" id="translationPanel">
-                <div class="translation-panel-title">📝 Bước dịch thủ công</div>
-
-                <div class="translation-section">
-                    <div class="translation-section-header">
-                        <span class="translation-section-label">Transcript tiếng Anh</span>
-                        <button class="btn-copy" id="copyTranscriptBtn" type="button">📋 Copy</button>
+            <div class="progress-grid">
+                <!-- Left Column: Logs & Casting Status -->
+                <div class="progress-left" style="display: flex; flex-direction: column; gap: 20px;">
+                    <!-- Dynamic Voice Casting Status Card -->
+                    <div class="casting-status-card hidden" id="castingStatusCard" style="border: 1px solid #10b981; padding: 15px; border-radius: 8px; background: rgba(16, 185, 129, 0.1); backdrop-filter: blur(10px);">
+                        <div class="casting-status-title" style="font-weight: bold; margin-bottom: 10px; color: #10b981; display: flex; align-items: center; gap: 8px;">
+                            <span>🎭</span> Phân vai tự động từ AI (Voice Cast)
+                        </div>
+                        <div class="casting-summary" id="castingSummaryText" style="font-size: 13px; color: #9ca3af; margin-bottom: 12px; font-style: italic;"></div>
+                        
+                        <div style="overflow-x: auto;">
+                            <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 13px;">
+                                <thead>
+                                    <tr style="border-bottom: 1px solid #374151; color: #9ca3af;">
+                                        <th style="padding: 6px 10px;">Nhân vật</th>
+                                        <th style="padding: 6px 10px;">Đặc trưng</th>
+                                        <th style="padding: 6px 10px;">Giọng lồng tiếng</th>
+                                        <th style="padding: 6px 10px; text-align: right;">Khớp</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="castingStatusTableBody">
+                                    <!-- Populated dynamically -->
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
-                    <div class="transcript-display" id="transcriptDisplay"></div>
-                </div>
 
-                <div class="prompt-hint">
-                    💡 <strong>Cách dịch:</strong> Copy transcript EN ở trên → mở 
-                    <a href="https://claude.ai" target="_blank">Claude</a> →
-                    dán prompt sau trước:<br>
-                    <em>"Dịch sang tiếng Việt nói tự nhiên để lồng tiếng, giữ [n], ngắn gọn ≤ câu gốc, không giải thích."</em><br>
-                    → dán transcript EN → copy kết quả dán vào ô dưới.
-                </div>
-
-                <div class="translation-section">
-                    <div class="translation-section-header">
-                        <span class="translation-section-label">Bản dịch tiếng Việt</span>
+                    <!-- Live Terminal -->
+                    <div class="terminal" style="margin: 0; flex: 1; display: flex; flex-direction: column; min-height: 250px;">
+                        <div class="terminal-header">
+                            <div class="terminal-dots">
+                                <span class="dot red"></span>
+                                <span class="dot yellow"></span>
+                                <span class="dot green"></span>
+                            </div>
+                            <span class="terminal-title">Live Log</span>
+                        </div>
+                        <div class="terminal-body" id="terminalBody" style="flex: 1; overflow-y: auto;">
+                            <div class="terminal-line">
+                                <span class="terminal-time">--:--:--</span>
+                                <span class="terminal-text">Đang chờ kết nối...</span>
+                            </div>
+                        </div>
                     </div>
-                    <textarea
-                        class="translation-textarea"
-                        id="translationTextarea"
-                        placeholder="[1] Câu dịch tiếng Việt đầu tiên&#10;[2] Câu dịch thứ hai&#10;..."
-                    ></textarea>
                 </div>
 
-                <div class="translation-actions">
-                    <button class="btn-primary" id="submitTranslationBtn" type="button">
-                        <span class="btn-icon">▶️</span>
-                        <span class="btn-text">Tiếp tục lồng tiếng</span>
-                        <div class="btn-shine"></div>
-                    </button>
-                </div>
-            </div>
-
-            <!-- Live Terminal -->
-            <div class="terminal">
-                <div class="terminal-header">
-                    <div class="terminal-dots">
-                        <span class="dot red"></span>
-                        <span class="dot yellow"></span>
-                        <span class="dot green"></span>
+                <!-- Right Column: Pipeline Status & Action Panels -->
+                <div class="progress-right" style="display: flex; flex-direction: column; gap: 20px;">
+                    <!-- Stage Pipeline -->
+                    <div class="pipeline">
+                        <div class="pipeline-stage" data-stage="downloading">
+                            <div class="stage-dot"></div>
+                            <div class="stage-label">⬇️ Tải video</div>
+                        </div>
+                        <div class="pipeline-connector"></div>
+                        <div class="pipeline-stage" data-stage="transcribing">
+                            <div class="stage-dot"></div>
+                            <div class="stage-label">🎙 Nhận diện</div>
+                        </div>
+                        <div class="pipeline-connector"></div>
+                        <div class="pipeline-stage" data-stage="awaiting_translation">
+                            <div class="stage-dot"></div>
+                            <div class="stage-label">📝 Dịch tay</div>
+                        </div>
+                        <div class="pipeline-connector"></div>
+                        <div class="pipeline-stage" data-stage="translating">
+                            <div class="stage-dot"></div>
+                            <div class="stage-label">🔊 TTS</div>
+                        </div>
+                        <div class="pipeline-connector"></div>
+                        <div class="pipeline-stage" data-stage="dubbing">
+                            <div class="stage-dot"></div>
+                            <div class="stage-label">🎬 Ghép audio</div>
+                        </div>
+                        <div class="pipeline-connector"></div>
+                        <div class="pipeline-stage" data-stage="merging">
+                            <div class="stage-dot"></div>
+                            <div class="stage-label">🎞 Merge</div>
+                        </div>
+                        <div class="pipeline-connector"></div>
+                        <div class="pipeline-stage" data-stage="rendering_subtitles">
+                            <div class="stage-dot"></div>
+                            <div class="stage-label">🔤 Phụ đề</div>
+                        </div>
+                        <div class="pipeline-connector"></div>
+                        <div class="pipeline-stage" data-stage="done">
+                            <div class="stage-dot"></div>
+                            <div class="stage-label">✅ Xong</div>
+                        </div>
                     </div>
-                    <span class="terminal-title">Live Log</span>
-                </div>
-                <div class="terminal-body" id="terminalBody">
-                    <div class="terminal-line">
-                        <span class="terminal-time">--:--:--</span>
-                        <span class="terminal-text">Đang chờ kết nối...</span>
+
+                    <!-- Progress Bar -->
+                    <div class="progress-container" style="margin: 0;">
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+                        </div>
+                        <div class="progress-info">
+                            <span class="progress-percent" id="progressPercent">0%</span>
+                            <span class="progress-message" id="progressMessage">Đang chờ...</span>
+                        </div>
+                        <div class="progress-stats" id="progressStats">
+                            <span>Đã chạy: <strong id="elapsedTime">0 giây</strong></span>
+                            <span>Ước tính: <strong id="etaTime">Đang ước tính...</strong></span>
+                        </div>
+                    </div>
+
+                    <!-- Translation Panel (shown during awaiting_translation) -->
+                    <div class="translation-panel hidden" id="translationPanel" style="margin: 0;">
+                        <div class="translation-panel-title">📝 Bước dịch thủ công</div>
+
+                        <div class="translation-section">
+                            <div class="translation-section-header">
+                                <span class="translation-section-label">Transcript tiếng Anh</span>
+                                <button class="btn-copy" id="copyTranscriptBtn" type="button">📋 Copy</button>
+                            </div>
+                            <div class="transcript-display" id="transcriptDisplay"></div>
+                        </div>
+
+                        <div class="prompt-hint">
+                            💡 <strong>Cách dịch:</strong> Copy transcript EN ở trên → mở 
+                            <a href="https://claude.ai" target="_blank">Claude</a> →
+                            dán prompt sau trước:<br>
+                            <em>"Dịch sang tiếng Việt nói tự nhiên để lồng tiếng, giữ [n], ngắn gọn ≤ câu gốc, không giải thích."</em><br>
+                            → dán transcript EN → copy kết quả dán vào ô dưới.
+                        </div>
+
+                        <div class="translation-section">
+                            <div class="translation-section-header">
+                                <span class="translation-section-label">Bản dịch tiếng Việt</span>
+                            </div>
+                            <textarea
+                                class="translation-textarea"
+                                id="translationTextarea"
+                                placeholder="[1] Câu dịch tiếng Việt đầu tiên&#10;[2] Câu dịch thứ hai&#10;..."
+                            ></textarea>
+                        </div>
+
+                        <div class="translation-actions">
+                            <button class="btn-primary" id="submitTranslationBtn" type="button">
+                                <span class="btn-icon">▶️</span>
+                                <span class="btn-text">Tiếp tục lồng tiếng</span>
+                                <div class="btn-shine"></div>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Voice Cast Review Panel (shown during awaiting_cast_review) -->
+                    <div class="translation-panel hidden" id="voiceCastPanel" style="margin: 0; border-color: #10b981;">
+                        <div class="translation-panel-title" style="color: #10b981; display: flex; align-items: center; gap: 8px;">
+                            <span>🎭</span> Kiểm duyệt phân vai &amp; giọng nói
+                        </div>
+                        
+                        <div class="translation-section">
+                            <div class="translation-section-header">
+                                <span class="translation-section-label">Danh sách nhân vật phát hiện được</span>
+                            </div>
+                            <div style="overflow-x: auto; margin-top: 10px;">
+                                <table class="cast-table" style="width: 100%; border-collapse: collapse; text-align: left;">
+                                    <thead>
+                                        <tr style="border-bottom: 2px solid #374151; color: #9ca3af; font-size: 14px;">
+                                            <th style="padding: 10px; font-weight: 500;">Mã NV</th>
+                                            <th style="padding: 10px; font-weight: 500;">Tên nhân vật</th>
+                                            <th style="padding: 10px; font-weight: 500;">Đặc trưng</th>
+                                            <th style="padding: 10px; font-weight: 500;">Giọng lồng tiếng</th>
+                                            <th style="padding: 10px; font-weight: 500; text-align: right;">Độ tin cậy</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="voiceCastTableBody" style="font-size: 14px;">
+                                        <!-- Populated dynamically -->
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <div class="translation-actions" style="margin-top: 15px;">
+                            <button class="btn-primary" id="submitVoiceCastBtn" type="button" style="background: linear-gradient(135deg, #10b981 0%, #059669 100%); box-shadow: 0 4px 15px rgba(16, 185, 129, 0.3);">
+                                <span class="btn-icon">▶️</span>
+                                <span class="btn-text">Xác nhận &amp; Tiếp tục</span>
+                                <div class="btn-shine"></div>
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -321,7 +566,15 @@
                 </a>
                 <a id="srtDownloadLink" class="btn-secondary hidden" href="#" download>
                     <span class="btn-icon">📄</span>
-                    <span class="btn-text">Tải phụ đề song ngữ (.srt)</span>
+                    <span class="btn-text">Tải phụ đề tiếng Việt (.srt)</span>
+                </a>
+                <a id="assDownloadLink" class="btn-secondary hidden" href="#" download>
+                    <span class="btn-icon">🎞</span>
+                    <span class="btn-text">Tải phụ đề styled (.ass)</span>
+                </a>
+                <a id="styledVideoDownloadLink" class="btn-secondary hidden" href="#" download>
+                    <span class="btn-icon">🎬</span>
+                    <span class="btn-text">Tải video có burn-in phụ đề</span>
                 </a>
                 <button class="btn-secondary" id="newJobBtn">
                     <span class="btn-icon">➕</span>

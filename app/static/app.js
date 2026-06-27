@@ -53,7 +53,9 @@ const newJobBtn = $('newJobBtn');
 const retryBtn = $('retryBtn');
 const errorMessage = $('errorMessage');
 
-const STAGES = ['downloading', 'transcribing', 'awaiting_translation', 'translating', 'dubbing', 'merging', 'done'];
+const STAGES = ['downloading', 'transcribing', 'awaiting_translation', 'translating', 'analyzing_characters', 'casting_voices', 'awaiting_cast_review', 'dubbing', 'merging', 'rendering_subtitles', 'done'];
+
+let gVoices = [];
 
 // Slider live-update label
 if (emphasisRange && emphasisLabel) {
@@ -69,19 +71,63 @@ async function loadVoices() {
         const res = await fetch('/api/voices');
         if (!res.ok) return;
         const data = await res.json();
-        const voices = data.voices || [];
-        voices.forEach(v => {
+        gVoices = data.voices || [];
+        gVoices.forEach(v => {
             const opt = document.createElement('option');
             opt.value = v.name;
             const gender = v.gender === 'nam' ? '♂' : '♀';
             opt.textContent = `${gender} ${v.name}${v.description ? ' — ' + v.description : ''}${v.is_default ? ' (mặc định)' : ''}`;
-            voiceSelect.appendChild(opt);
+            voiceSelect.appendChild(opt.cloneNode(true));
+            
+            const optFallback = opt.cloneNode(true);
+            if (v.name === 'Ngọc Linh') {
+                optFallback.selected = true;
+            }
+            const fallbackSelect = $('voiceFallbackSelect');
+            if (fallbackSelect) {
+                fallbackSelect.appendChild(optFallback);
+            }
         });
     } catch (e) {
         // fail-open: voice selector stays empty
     }
 }
 loadVoices();
+
+// ── Subtitle Section ───────────────────────────────────────────────────────
+const subtitleModeSelect = $('subtitleModeSelect');
+const subtitleBadge = $('subtitleBadge');
+const burnInWarning = $('burnInWarning');
+const subControls = document.querySelectorAll('.sub-controls');
+const subtitleFontSizeRange = $('subtitleFontSizeRange');
+const subtitleFontSizeLabel = $('subtitleFontSizeLabel');
+const assDownloadLink = $('assDownloadLink');
+const styledVideoDownloadLink = $('styledVideoDownloadLink');
+
+function updateSubtitleMode() {
+    if (!subtitleModeSelect) return;
+    const mode = subtitleModeSelect.value;
+    const isOff = mode === 'off';
+    const isBurnIn = mode === 'burn_in';
+
+    subControls.forEach(el => el.classList.toggle('hidden', isOff));
+    if (burnInWarning) burnInWarning.style.display = isBurnIn ? '' : 'none';
+    if (subtitleBadge) {
+        subtitleBadge.textContent = isOff ? 'Tắt' : (isBurnIn ? 'Burn-in' : 'File only');
+        subtitleBadge.style.background = isOff ? '' : (isBurnIn ? '#f59e0b' : '#6366f1');
+    }
+}
+
+if (subtitleModeSelect) {
+    subtitleModeSelect.addEventListener('change', updateSubtitleMode);
+    updateSubtitleMode();
+}
+
+if (subtitleFontSizeRange && subtitleFontSizeLabel) {
+    subtitleFontSizeRange.addEventListener('input', () => {
+        subtitleFontSizeLabel.textContent = subtitleFontSizeRange.value;
+    });
+}
 
 // AI Auto checkbox: ẩn/hiện manual controls
 const aiActiveInfo = $('aiActiveInfo');
@@ -110,6 +156,33 @@ if (ttsEngineSelect && voiceSelect) {
     };
     ttsEngineSelect.addEventListener('change', updateVoiceDisabled);
     updateVoiceDisabled();
+}
+
+// Drama Casting visibility
+function updateDramaCastingVisibility() {
+    const contentMode = contentModeSelect ? contentModeSelect.value : 'default';
+    const ttsEngine = ttsEngineSelect ? ttsEngineSelect.value : 'vieneu';
+    const isDrama = contentMode === 'drama';
+    const isVieNeu = ttsEngine === 'vieneu';
+    const showCasting = isDrama && isVieNeu;
+
+    const group = $('dramaCastingGroup');
+    if (group) {
+        group.style.display = showCasting ? 'block' : 'none';
+    }
+}
+if (contentModeSelect) {
+    contentModeSelect.addEventListener('change', updateDramaCastingVisibility);
+}
+if (ttsEngineSelect) {
+    ttsEngineSelect.addEventListener('change', updateDramaCastingVisibility);
+}
+const multiVoiceCastCheckbox = $('multiVoiceCastCheckbox');
+const dramaCastingSubOptions = $('dramaCastingSubOptions');
+if (multiVoiceCastCheckbox && dramaCastingSubOptions) {
+    multiVoiceCastCheckbox.addEventListener('change', () => {
+        dramaCastingSubOptions.style.display = multiVoiceCastCheckbox.checked ? 'flex' : 'none';
+    });
 }
 
 let currentCookieRef = null;
@@ -284,6 +357,12 @@ dubForm.addEventListener('submit', async (e) => {
         formData.append('ai_auto', 'on');
     }
 
+    // Cache checkbox
+    const useCacheCheck = $('useCacheCheck');
+    if (useCacheCheck && useCacheCheck.checked) {
+        formData.append('use_cache', 'on');
+    }
+
     // Auto-translate checkbox
     if (autoTranslateCheck.checked) {
         formData.append('auto_translate', 'on');
@@ -313,6 +392,39 @@ dubForm.addEventListener('submit', async (e) => {
     if (contentModeSelect && contentModeSelect.value) {
         formData.append('content_mode', contentModeSelect.value);
     }
+
+    // Drama casting fields
+    const multiVoiceCast = $('multiVoiceCastCheckbox');
+    if (multiVoiceCast && multiVoiceCast.checked) {
+        formData.append('multi_voice_cast', 'on');
+    }
+    const voiceCastMode = $('voiceCastModeSelect');
+    if (voiceCastMode) {
+        formData.append('voice_cast_mode', voiceCastMode.value);
+    }
+    const voiceCastStrictness = $('voiceCastStrictnessSelect');
+    if (voiceCastStrictness) {
+        formData.append('voice_cast_strictness', voiceCastStrictness.value);
+    }
+    const voiceFallback = $('voiceFallbackSelect');
+    if (voiceFallback) {
+        formData.append('voice_fallback', voiceFallback.value);
+    }
+
+    // Subtitle fields
+    const subFields = [
+        'subtitle_mode', 'subtitle_effect', 'subtitle_style',
+        'subtitle_position', 'subtitle_intensity', 'subtitle_font_size',
+        'subtitle_primary_color', 'subtitle_emphasis_color', 'subtitle_outline_color',
+    ];
+    subFields.forEach(name => {
+        const el = document.querySelector(`[name="${name}"]`);
+        if (el && el.value) formData.append(name, el.value);
+    });
+    const subAiCheck = $('subtitleAiDirectorCheck');
+    if (subAiCheck && subAiCheck.checked) formData.append('subtitle_ai_director', 'on');
+    const subEnCheck = $('subtitleShowEnglishCheck');
+    if (subEnCheck && subEnCheck.checked) formData.append('subtitle_show_english', 'on');
 
     submitBtn.disabled = true;
     submitBtn.classList.add('loading');
@@ -397,6 +509,19 @@ function updateProgress(data) {
     // Show translation panel when awaiting_translation (chỉ cho non-AI jobs).
     if (status === 'awaiting_translation' && data.transcript_en && !data.ai_auto) {
         showTranslationPanel(data.transcript_en);
+    }
+
+    // Show voice cast review panel when awaiting_cast_review
+    if (status === 'awaiting_cast_review' && data.voice_cast) {
+        showVoiceCastPanel(data.voice_cast, data.voices || []);
+    }
+
+    // Render casting status card on the left side
+    if (data.voice_cast) {
+        updateCastingStatusCard(data.voice_cast);
+    } else {
+        const castingCard = $('castingStatusCard');
+        if (castingCard) castingCard.classList.add('hidden');
     }
 }
 
@@ -524,6 +649,9 @@ submitTranslationBtn.addEventListener('click', async () => {
 // ─── Screen management ───
 
 function showProgress() {
+    const container = document.querySelector('.container');
+    if (container) container.classList.add('wide-container');
+
     formCard.classList.add('hidden');
     progressCard.classList.remove('hidden');
     resultCard.classList.add('hidden');
@@ -531,6 +659,14 @@ function showProgress() {
 
     translationPanel.classList.add('hidden');
     translationTextarea.value = '';
+
+    const voiceCastPanel = $('voiceCastPanel');
+    if (voiceCastPanel) voiceCastPanel.classList.add('hidden');
+    const tableBody = $('voiceCastTableBody');
+    if (tableBody) tableBody.innerHTML = '';
+    
+    const castingCard = $('castingStatusCard');
+    if (castingCard) castingCard.classList.add('hidden');
 
     terminalBody.innerHTML = '';
     addTerminalLine(new Date().toLocaleTimeString('vi-VN'), 'Kết nối thành công. Bắt đầu xử lý...');
@@ -547,6 +683,9 @@ function showProgress() {
 }
 
 function showResult(data) {
+    const container = document.querySelector('.container');
+    if (container) container.classList.remove('wide-container');
+
     progressCard.classList.add('hidden');
     resultCard.classList.remove('hidden');
 
@@ -568,10 +707,37 @@ function showResult(data) {
                 srtDownloadLink.classList.add('hidden');
             }
         }
+
+        // Show .ass download link
+        if (assDownloadLink) {
+            if (data.subtitle_ass_file) {
+                const assUrl = `/api/downloads/${encodeURIComponent(data.subtitle_ass_file)}`;
+                assDownloadLink.href = assUrl;
+                assDownloadLink.download = data.subtitle_ass_file;
+                assDownloadLink.classList.remove('hidden');
+            } else {
+                assDownloadLink.classList.add('hidden');
+            }
+        }
+
+        // Show styled video (burn-in) download link
+        if (styledVideoDownloadLink) {
+            if (data.subtitle_styled_video_file) {
+                const styledUrl = `/api/downloads/${encodeURIComponent(data.subtitle_styled_video_file)}`;
+                styledVideoDownloadLink.href = styledUrl;
+                styledVideoDownloadLink.download = data.subtitle_styled_video_file;
+                styledVideoDownloadLink.classList.remove('hidden');
+            } else {
+                styledVideoDownloadLink.classList.add('hidden');
+            }
+        }
     }
 }
 
 function showError(msg) {
+    const container = document.querySelector('.container');
+    if (container) container.classList.remove('wide-container');
+
     formCard.classList.add('hidden');
     progressCard.classList.add('hidden');
     resultCard.classList.add('hidden');
@@ -580,6 +746,9 @@ function showError(msg) {
 }
 
 function resetToForm() {
+    const container = document.querySelector('.container');
+    if (container) container.classList.remove('wide-container');
+
     formCard.classList.remove('hidden');
     progressCard.classList.add('hidden');
     resultCard.classList.add('hidden');
@@ -607,3 +776,183 @@ urlInput.addEventListener('focus', async () => {
 });
 
 checkCookieStatus();
+
+// ─── Drama Voice Cast Review Panel ───
+
+function showVoiceCastPanel(voiceCast, voices) {
+    const tableBody = $('voiceCastTableBody');
+    if (!tableBody) return;
+    tableBody.innerHTML = '';
+
+    const entries = voiceCast.entries || [];
+    entries.forEach(entry => {
+        const row = document.createElement('tr');
+        row.style.borderBottom = '1px solid #374151';
+        row.style.height = '48px';
+
+        // Code/ID
+        const tdId = document.createElement('td');
+        tdId.style.padding = '10px';
+        tdId.textContent = entry.character_id;
+        row.appendChild(tdId);
+
+        // Name
+        const tdName = document.createElement('td');
+        tdName.style.padding = '10px';
+        tdName.innerHTML = `<strong>${escapeHtml(entry.name || entry.character_id)}</strong>`;
+        row.appendChild(tdName);
+
+        // Gender & Age
+        const tdGender = document.createElement('td');
+        tdGender.style.padding = '10px';
+        tdGender.textContent = `${entry.gender === 'male' ? 'Nam' : 'Nữ'} / ${entry.age === 'child' ? 'Trẻ con' : (entry.age === 'elderly' ? 'Người già' : 'Người lớn')}`;
+        row.appendChild(tdGender);
+
+        // Voice selection dropdown
+        const tdVoice = document.createElement('td');
+        tdVoice.style.padding = '10px';
+        const select = document.createElement('select');
+        select.className = 'cast-voice-select';
+        select.dataset.characterId = entry.character_id;
+        select.style.background = '#1f2937';
+        select.style.border = '1px solid #4b5563';
+        select.style.borderRadius = '4px';
+        select.style.color = '#fff';
+        select.style.padding = '4px 8px';
+
+        // Add voices to the dropdown
+        const activeVoices = voices.length ? voices : gVoices;
+        activeVoices.forEach(v => {
+            const opt = document.createElement('option');
+            opt.value = v.name;
+            const gender = v.gender === 'nam' ? '♂' : '♀';
+            opt.textContent = `${gender} ${v.name}${v.description ? ' — ' + v.description : ''}`;
+            if (v.name === entry.voice_name) {
+                opt.selected = true;
+            }
+            select.appendChild(opt);
+        });
+        tdVoice.appendChild(select);
+        row.appendChild(tdVoice);
+
+        // Confidence
+        const tdConf = document.createElement('td');
+        tdConf.style.padding = '10px';
+        tdConf.style.textAlign = 'right';
+        const confPercent = Math.round((entry.confidence || 1.0) * 100);
+        tdConf.textContent = `${confPercent}%`;
+        row.appendChild(tdConf);
+
+        tableBody.appendChild(row);
+    });
+
+    $('voiceCastPanel').classList.remove('hidden');
+}
+
+const submitVoiceCastBtn = $('submitVoiceCastBtn');
+if (submitVoiceCastBtn) {
+    submitVoiceCastBtn.addEventListener('click', async () => {
+        if (!currentJobId) return;
+
+        const selects = document.querySelectorAll('.cast-voice-select');
+        const overrides = {};
+        selects.forEach(sel => {
+            const charId = sel.dataset.characterId;
+            const voiceVal = sel.value;
+            overrides[charId] = voiceVal;
+        });
+
+        submitVoiceCastBtn.disabled = true;
+        submitVoiceCastBtn.querySelector('.btn-text').textContent = 'Đang gửi...';
+
+        try {
+            const response = await fetch(`/api/jobs/${currentJobId}/voice-cast`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ overrides }),
+            });
+
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(result.detail || 'Lỗi gửi phân vai');
+            }
+
+            addTerminalLine(
+                new Date().toLocaleTimeString('vi-VN'),
+                `✅ Đã cập nhật giọng nói. Tiếp tục pipeline...`,
+                'success'
+            );
+
+            // Hide voice cast panel
+            $('voiceCastPanel').classList.add('hidden');
+        } catch (err) {
+            addTerminalLine(new Date().toLocaleTimeString('vi-VN'), `❌ ${err.message}`, 'error');
+        } finally {
+            submitVoiceCastBtn.disabled = false;
+            submitVoiceCastBtn.querySelector('.btn-text').textContent = 'Xác nhận & Tiếp tục';
+        }
+    });
+}
+
+function updateCastingStatusCard(voiceCast) {
+    const card = $('castingStatusCard');
+    const summaryText = $('castingSummaryText');
+    const tableBody = $('castingStatusTableBody');
+    if (!card || !tableBody) return;
+
+    const entries = voiceCast.entries || [];
+    if (entries.length === 0) {
+        card.classList.add('hidden');
+        return;
+    }
+
+    summaryText.textContent = voiceCast.summary || '';
+    tableBody.innerHTML = '';
+
+    entries.forEach(entry => {
+        const row = document.createElement('tr');
+        row.style.borderBottom = '1px solid #1f2937';
+
+        // Character Name & ID
+        const tdChar = document.createElement('td');
+        tdChar.style.padding = '8px 10px';
+        tdChar.innerHTML = `<strong>${escapeHtml(entry.name || entry.character_id)}</strong><br><small style="color: #6868a0; font-size: 11px;">${escapeHtml(entry.character_id)}</small>`;
+        row.appendChild(tdChar);
+
+        // Features (Gender & Age)
+        const tdFeatures = document.createElement('td');
+        tdFeatures.style.padding = '8px 10px';
+        
+        let gender = 'Chưa rõ';
+        if (entry.gender === 'male') gender = 'Nam';
+        else if (entry.gender === 'female') gender = 'Nữ';
+        
+        let age = 'Chưa rõ';
+        const aVal = entry.age || entry.age_range;
+        if (aVal === 'young' || aVal === 'child') age = 'Trẻ';
+        else if (aVal === 'adult') age = 'Lớn';
+        else if (aVal === 'mature' || aVal === 'elderly') age = 'Già';
+
+        tdFeatures.textContent = `${gender} / ${age}`;
+        row.appendChild(tdFeatures);
+
+        // Voice Name
+        const tdVoice = document.createElement('td');
+        tdVoice.style.padding = '8px 10px';
+        tdVoice.innerHTML = `<span style="color: #10b981; font-weight: 500;">🔊 ${escapeHtml(entry.voice_name)}</span>`;
+        row.appendChild(tdVoice);
+
+        // Match reasons and score
+        const tdMatch = document.createElement('td');
+        tdMatch.style.padding = '8px 10px';
+        tdMatch.style.textAlign = 'right';
+        const score = entry.match_score ? Math.round(entry.match_score) : 100;
+        const reasons = (entry.match_reasons || []).join(', ');
+        tdMatch.innerHTML = `<strong style="color: #a78bfa;">${score}</strong><br><small style="color: #6868a0; font-size: 11px;" title="${escapeHtml(reasons)}">${escapeHtml(reasons || 'Fallback / Ghì đè')}</small>`;
+        row.appendChild(tdMatch);
+
+        tableBody.appendChild(row);
+    });
+
+    card.classList.remove('hidden');
+}

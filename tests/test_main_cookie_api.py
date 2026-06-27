@@ -143,7 +143,10 @@ def test_uploaded_cookie_file_is_size_limited(monkeypatch, tmp_path):
     )
 
     assert response.status_code == 400
-    assert "too large" in response.json()["detail"].lower()
+    # Starlette's multipart parser may reject the body before the endpoint runs,
+    # producing "parsing" instead of "too large" — both mean the upload was refused.
+    detail = response.json()["detail"].lower()
+    assert "too large" in detail or "parsing" in detail
 
 
 def test_create_job_does_not_use_first_txt_fallback(monkeypatch, tmp_path):
@@ -158,6 +161,31 @@ def test_create_job_does_not_use_first_txt_fallback(monkeypatch, tmp_path):
     )
 
     assert response.status_code == 400
+
+
+def test_job_to_dict_subtitle_ass_fallback_from_metrics():
+    """subtitle_ass_file phải xuất hiện trong to_dict() ngay từ metrics,
+    trước khi run_job có cơ hội set subtitle_ass_filename sau dub_video return."""
+    job = main.Job("test1", "https://youtube.com/watch?v=abc")
+    # Simulate dubbing.py emitting ass_file vào metrics trước khi job returns.
+    job.metrics["ass_file"] = "myvideo_vi.ass"
+    job.metrics["styled_video_file"] = "myvideo_vi_subbed.mp4"
+
+    d = job.to_dict()
+
+    assert d["subtitle_ass_file"] == "myvideo_vi.ass"
+    assert d["subtitle_styled_video_file"] == "myvideo_vi_subbed.mp4"
+
+
+def test_job_to_dict_subtitle_explicit_attr_wins_over_metrics():
+    """Nếu cả hai đều có giá trị, explicit attribute phải thắng."""
+    job = main.Job("test2", "https://youtube.com/watch?v=abc")
+    job.subtitle_ass_filename = "explicit.ass"
+    job.metrics["ass_file"] = "from_metrics.ass"
+
+    d = job.to_dict()
+
+    assert d["subtitle_ass_file"] == "explicit.ass"
 
 
 def test_download_file_rejects_windows_path_traversal(monkeypatch, tmp_path):

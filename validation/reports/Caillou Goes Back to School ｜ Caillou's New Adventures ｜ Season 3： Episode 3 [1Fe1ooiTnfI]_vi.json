@@ -1,0 +1,85 @@
+{
+  "job_id": "Caillou Goes Back to School ｜ Caillou's New Adventures ｜ Season 3： Episode 3 [1Fe1ooiTnfI]_vi",
+  "release_decision": "PASS",
+  "gates": {
+    "loudness": {
+      "status": "PASS",
+      "value": "-24.60 LUFS",
+      "target": "[-25.0, -19.0] LUFS"
+    },
+    "true_peak": {
+      "status": "PASS",
+      "value": "-5.90 dBTP",
+      "target": "<= -1.0 dBTP"
+    },
+    "clipping": {
+      "status": "PASS",
+      "value": "0 samples",
+      "target": "0 samples"
+    },
+    "sync_closeup": {
+      "status": "PASS",
+      "value": "0 cues",
+      "target": "0 cues (>120ms)"
+    },
+    "sync_normal": {
+      "status": "PASS",
+      "value": "0 cues",
+      "target": "0 cues (>200ms)"
+    },
+    "missing_lines": {
+      "status": "PASS",
+      "value": "0 cues",
+      "target": "0 cues"
+    },
+    "tempo_overflow": {
+      "status": "PASS",
+      "value": "0 cues",
+      "target": "0 cues (applied > cap)"
+    },
+    "decision": "PASS"
+  },
+  "metrics": {
+    "loudness": {
+      "integrated_loudness": -24.6,
+      "loudness_range": 7.9,
+      "true_peak": -5.9
+    },
+    "clipping": {
+      "clipping_count": 0,
+      "flat_factor": 0.0,
+      "peak_level_db": -5.893501
+    },
+    "sync_offset": {
+      "mean_offset_ms": 0.0,
+      "max_offset_ms": 0,
+      "std_dev_offset_ms": 0.0,
+      "violations_closeup": 0,
+      "violations_normal": 0,
+      "distribution": {
+        "0_50ms": 62,
+        "50_120ms": 0,
+        "120_200ms": 0,
+        "gt_200ms": 0
+      }
+    },
+    "tempo_overflow": {
+      "overflow_rate": 0.0,
+      "total_cues": 62,
+      "overflow_count": 0
+    },
+    "missing_line": {
+      "missing_rate": 0.0,
+      "total_cues": 62,
+      "missing_count": 0
+    },
+    "consistency": {
+      "dbfs_variance": 0.0
+    },
+    "dialogue_intelligibility": {
+      "average_ratio": 0.0,
+      "vietnamese_louder_percentage": 0.0
+    },
+    "re_asr_wer": {}
+  }
+}

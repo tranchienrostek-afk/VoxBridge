@@ -1,0 +1,304 @@
+"""Unit tests for the quality metrics calculations (P0)."""
+
+import os
+import unittest
+from unittest.mock import patch, MagicMock
+import pytest
+
+from app.quality_metrics import (
+    calculate_wer,
+    calculate_ebur128,
+    calculate_clipping,
+    run_all_quality_metrics,
+    _calculate_variance
+)
+
+class TestQualityMetrics(unittest.TestCase):
+    
+    def test_calculate_wer_exact_match(self):
+        """Test WER when reference and hypothesis match exactly."""
+        ref = "chào mừng bạn đến với khóa học"
+        hyp = "chào mừng bạn đến với khóa học"
+        self.assertEqual(calculate_wer(ref, hyp), 0.0)
+        
+    def test_calculate_wer_empty(self):
+        """Test WER with empty values."""
+        self.assertEqual(calculate_wer("", ""), 0.0)
+        self.assertEqual(calculate_wer("hello", ""), 1.0)
+        self.assertEqual(calculate_wer("", "world"), 1.0)
+        
+    def test_calculate_wer_differences(self):
+        """Test WER with insertions, deletions, substitutions."""
+        ref = "chào mừng bạn đến với khóa học"
+        # 1 substitution (chào -> hello), 1 insertion (mới), 1 deletion (học)
+        hyp = "hello mừng bạn đến mới với khóa"
+        # ref words: ['chào', 'mừng', 'bạn', 'đến', 'với', 'khóa', 'học'] -> 7 words
+        # distance: 3.0
+        # expected wer: 3 / 7 = ~0.4285
+        wer = calculate_wer(ref, hyp)
+        self.assertAlmostEqual(wer, 3 / 7, places=4)
+
+    @patch("subprocess.run")
+    def test_calculate_ebur128_parsing(self, mock_run):
+        """Test that ebur128 output parsing extracts the correct metrics."""
+        mock_stderr = """
+[Parsed_ebur128_0 @ 000001802ecec700] Summary:
+
+  Integrated loudness:
+    I:         -23.1 LUFS
+    Threshold: -33.5 LUFS
+
+  Loudness range:
+    LRA:        10.5 LU
+    Threshold: -43.8 LUFS
+    LRA low:   -30.0 LUFS
+    LRA high:  -19.5 LUFS
+
+  True peak:
+    Peak:       -1.5 dBFS
+"""
+        mock_proc = MagicMock()
+        mock_proc.stderr = mock_stderr
+        mock_run.return_value = mock_proc
+        
+        metrics = calculate_ebur128("dummy_audio.wav", ffmpeg_exe="ffmpeg")
+        self.assertEqual(metrics["integrated_loudness"], -23.1)
+        self.assertEqual(metrics["loudness_range"], 10.5)
+        self.assertEqual(metrics["true_peak"], -1.5)
+
+    @patch("subprocess.run")
+    def test_calculate_clipping_parsing(self, mock_run):
+        """Test that astats output parsing extracts the correct clipping metrics."""
+        mock_stderr = """
+[Parsed_astats_0 @ 000001e8eb0a1d00] Channel: 1
+[Parsed_astats_0 @ 000001e8eb0a1d00] Peak level dB: -0.000000
+[Parsed_astats_0 @ 000001e8eb0a1d00] Flat factor: 0.050000
+[Parsed_astats_0 @ 000001e8eb0a1d00] Peak count: 120.000000
+"""
+        mock_proc = MagicMock()
+        mock_proc.stderr = mock_stderr
+        mock_run.return_value = mock_proc
+        
+        metrics = calculate_clipping("dummy_audio.wav", ffmpeg_exe="ffmpeg")
+        self.assertEqual(metrics["clipping_count"], 120)
+        self.assertEqual(metrics["flat_factor"], 0.05)
+        self.assertEqual(metrics["peak_level_db"], -0.0)
+
+    def test_calculate_variance(self):
+        """Test the variance helper."""
+        self.assertEqual(_calculate_variance([]), 0.0)
+        self.assertEqual(_calculate_variance([5.0]), 0.0)
+        
+        # samples: [2, 4, 4, 4, 5, 5, 7, 9]
+        # mean: 5
+        # sum((x - 5)^2) = 9 + 1 + 1 + 1 + 0 + 0 + 4 + 16 = 32
+        # variance: 32 / 7 = 4.5714
+        samples = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+        self.assertAlmostEqual(_calculate_variance(samples), 32 / 7, places=4)
+
+    @patch("app.quality_metrics.load_artifact")
+    @patch("os.path.exists")
+    def test_run_all_quality_metrics(self, mock_exists, mock_load):
+        """Test full metrics suite runner with mock timeline."""
+        # Setup mock artifacts
+        mock_timeline = [
+            {
+                "idx": 0,
+                "text_en": "Hello world",
+                "text_vi": "Xin chào thế giới",
+                "segment_start_ms": 1000,
+                "actual_audio_start_ms": 1050,  # 50ms offset
+                "actual_audio_end_ms": 2000,
+                "wav_dur_ms": 900,
+                "required_tempo": 1.0,
+                "applied_tempo": 1.0,
+                "exceeded_cap": False,
+                "shift_reason": "snap",
+                "is_non_speech": False
+            },
+            {
+                "idx": 1,
+                "text_en": "This is a test",
+                "text_vi": "Đây là bài kiểm tra",
+                "segment_start_ms": 3000,
+                "actual_audio_start_ms": 3250,  # 250ms offset (violates normal)
+                "actual_audio_end_ms": 4500,
+                "wav_dur_ms": 1200,
+                "required_tempo": 1.45,
+                "applied_tempo": 1.35,
+                "exceeded_cap": True,  # tempo overflow
+                "shift_reason": "overlap_shift",
+                "is_non_speech": False
+            }
+        ]
+        
+        # We Mock load_artifact to return the timeline for cue_timeline, None for episode_plan
+        mock_load.side_effect = lambda run_dir, name: mock_timeline if name == "cue_timeline" else None
+        # Mock file exists to return False for wavs so we skip EBU/Astats calculations
+        mock_exists.return_value = False
+        
+        res = run_all_quality_metrics("dummy_run_dir")
+        
+        # Assert sync offset distribution and metrics
+        sync = res["sync_offset"]
+        self.assertEqual(sync["violations_closeup"], 0)
+        self.assertEqual(sync["violations_normal"], 1)  # the 250ms offset turn 1
+        self.assertEqual(sync["max_offset_ms"], 250)
+        self.assertEqual(sync["mean_offset_ms"], 150.0) # (50 + 250) / 2
+        
+        # Assert tempo overflow
+        tempo = res["tempo_overflow"]
+        self.assertEqual(tempo["overflow_count"], 1)
+        self.assertEqual(tempo["overflow_rate"], 0.5)
+        
+        # Assert missing lines
+        missing = res["missing_line"]
+        self.assertEqual(missing["missing_count"], 0)
+        self.assertEqual(missing["missing_rate"], 0.0)
+
+    def test_split_non_speech_from_speech(self):
+        """Test split_non_speech_from_speech splits bracketed effects from text."""
+        from app.dub_helpers import split_non_speech_from_speech
+        
+        # 1. No non-speech
+        segs = [{"start": 0.0, "end": 2.0, "text": "Hello world"}]
+        res = split_non_speech_from_speech(segs)
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["text"], "Hello world")
+        
+        # 2. Pure non-speech
+        segs = [{"start": 0.0, "end": 2.0, "text": "[Music]"}]
+        res = split_non_speech_from_speech(segs)
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["text"], "[Music]")
+        
+        # 3. Mixed non-speech and speech
+        segs = [{"start": 0.0, "end": 3.0, "text": "[Music] Hello everyone"}]
+        res = split_non_speech_from_speech(segs)
+        self.assertEqual(len(res), 2)
+        self.assertEqual(res[0]["text"], "[Music]")
+        # 7 chars out of 21 total chars -> 1/3 duration = 1.0s
+        self.assertAlmostEqual(res[0]["end"], 1.0)
+        self.assertEqual(res[1]["text"], "Hello everyone")
+        self.assertAlmostEqual(res[1]["start"], 1.0)
+        self.assertAlmostEqual(res[1]["end"], 3.0)
+
+    def test_audit_transcript(self):
+        """Test audit_transcript checks cleanliness of input segments."""
+        from app.ai_director import audit_transcript
+
+        # 1. Good transcript
+        segs = [
+            {"text": "Hello"},
+            {"text": "Welcome to the class"}
+        ]
+        res = audit_transcript(segs)
+        self.assertTrue(res["clean"])
+        self.assertEqual(len(res["findings"]), 0)
+
+        # 2. Empty transcript
+        res = audit_transcript([])
+        self.assertFalse(res["clean"])
+
+        # 3. Too many empty segments
+        segs = [
+            {"text": "Hello"},
+            {"text": ""},
+            {"text": "  "}
+        ]
+        res = audit_transcript(segs)
+        self.assertFalse(res["clean"])
+        self.assertTrue(any("rỗng" in f for f in res["findings"]))
+
+    def test_run_all_quality_metrics_status_fields(self):
+        """Đảm bảo run_all_quality_metrics trả về 'status' field trên mọi nhóm chỉ số."""
+        from unittest.mock import patch
+        with patch("app.quality_metrics.load_artifact") as mock_load, \
+             patch("os.path.exists", return_value=False):
+            mock_load.side_effect = lambda run_dir, name: [] if name == "cue_timeline" else None
+            res = run_all_quality_metrics("dummy_run_dir")
+
+        # Khi cue_timeline rỗng và audio không tồn tại → timing metrics phải có status unavailable
+        for key in ("sync_offset", "tempo_overflow", "missing_line"):
+            self.assertIn("status", res[key], f"'{key}' thiếu 'status' field")
+            self.assertEqual(res[key]["status"], "unavailable",
+                             f"'{key}' phải là unavailable khi không có dữ liệu, không được trả 0.0")
+        for key in ("loudness", "clipping", "consistency", "dialogue_intelligibility"):
+            self.assertIn("status", res[key], f"'{key}' thiếu 'status' field")
+            self.assertEqual(res[key]["status"], "unavailable")
+
+
+class TestSuccessGates(unittest.TestCase):
+    """Integration tests cho check_success_gates (PASS/FAIL/INSUFFICIENT_DATA).
+
+    Bug gốc: gate N/A (dữ liệu rỗng) vẫn cho quyết định PASS — nguy hiểm như
+    nhiệt kế kẹt ở 36.5°C. Các test này khóa hành vi đúng.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        _spec = importlib.util.spec_from_file_location(
+            "run_quality_report",
+            os.path.join(_root, "validation", "run_quality_report.py"),
+        )
+        _mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        cls.check_gates = staticmethod(_mod.check_success_gates)
+
+    def _ok_metrics(self, lufs=-22.0, tp=-3.0, clips=0, closeup_v=0, normal_v=0, missing=0, overflow=0):
+        return {
+            "loudness": {"status": "ok", "integrated_loudness": lufs, "true_peak": tp},
+            "clipping": {"status": "ok", "clipping_count": clips},
+            "sync_offset": {"status": "ok", "violations_closeup": closeup_v, "violations_normal": normal_v},
+            "missing_line": {"status": "ok", "missing_count": missing},
+            "tempo_overflow": {"status": "ok", "overflow_count": overflow},
+        }
+
+    def test_pass_when_all_gates_ok(self):
+        gates = self.check_gates(self._ok_metrics())
+        self.assertEqual(gates["decision"], "PASS")
+
+    def test_fail_on_clipping(self):
+        gates = self.check_gates(self._ok_metrics(clips=5))
+        self.assertEqual(gates["decision"], "FAIL")
+        self.assertEqual(gates["clipping"]["status"], "FAIL")
+
+    def test_fail_on_loudness_out_of_range(self):
+        gates = self.check_gates(self._ok_metrics(lufs=-16.0))  # tooải loud
+        self.assertEqual(gates["decision"], "FAIL")
+
+    def test_fail_on_sync_closeup_violations(self):
+        gates = self.check_gates(self._ok_metrics(closeup_v=2))
+        self.assertEqual(gates["decision"], "FAIL")
+
+    def test_insufficient_data_when_loudness_unavailable(self):
+        """Thiếu audio stem → loudness N/A → INSUFFICIENT_DATA, không được PASS."""
+        metrics = self._ok_metrics()
+        metrics["loudness"] = {"status": "unavailable", "reason": "thiếu file"}
+        metrics["clipping"] = {"status": "unavailable", "reason": "thiếu file"}
+        gates = self.check_gates(metrics)
+        self.assertEqual(
+            gates["decision"], "INSUFFICIENT_DATA",
+            "PASS từ dữ liệu rỗng là silent bug — phải INSUFFICIENT_DATA",
+        )
+
+    def test_insufficient_data_when_sync_unavailable(self):
+        """Không có cue_timeline → sync N/A → INSUFFICIENT_DATA."""
+        metrics = self._ok_metrics()
+        metrics["sync_offset"] = {"status": "unavailable"}
+        metrics["missing_line"] = {"status": "unavailable"}
+        metrics["tempo_overflow"] = {"status": "unavailable"}
+        gates = self.check_gates(metrics)
+        self.assertEqual(gates["decision"], "INSUFFICIENT_DATA")
+
+    def test_fail_beats_insufficient_data(self):
+        """FAIL > INSUFFICIENT_DATA khi cả hai xảy ra đồng thời."""
+        metrics = self._ok_metrics()
+        metrics["loudness"] = {"status": "unavailable", "reason": "thiếu file"}
+        metrics["clipping"] = {"status": "unavailable", "reason": "thiếu file"}
+        metrics["sync_offset"] = {"status": "ok", "violations_closeup": 3, "violations_normal": 0}
+        gates = self.check_gates(metrics)
+        self.assertEqual(gates["decision"], "FAIL",
+                         "Khi có FAIL thật, không được downgrade xuống INSUFFICIENT_DATA")

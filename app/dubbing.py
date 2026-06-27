@@ -9,7 +9,7 @@ import os
 import subprocess
 import asyncio
 import threading
-from typing import Optional, Callable, Tuple
+from typing import Optional, Callable, Tuple, Any
 
 from pydub import AudioSegment
 from app.dub_helpers import (
@@ -46,6 +46,8 @@ async def synthesize_tts_parallel(
     prosody_ctx: Optional["prosody.ProsodyContext"] = None,
     max_tempo: float = MAX_TEMPO,
     only_indices: Optional[set] = None,
+    performance_plan: Optional["TurnPerformancePlan"] = None,
+    translations_out: Optional[list] = None,
 ) -> list:
     """Synthesize TTS for all segments, returning a list aligned by index of
     ``(start_ms, dur, path, onset_ms, fit)`` or ``None``.
@@ -94,12 +96,18 @@ async def synthesize_tts_parallel(
                 vi_text = ""
             translations_auto.append(vi_text or "")
         translations = translations_auto
+        if translations_out is not None:
+            translations_out[:] = translations_auto
 
         async def synth_one_auto(i, seg):
             nonlocal completed_count
             vi_text = translations[i] if i < len(translations) else ""
+            directive = performance_plan.directive_for(i) if performance_plan else None
             async with tts_sem:
-                res = await synthesize_and_fit(i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem, engine, prosody_ctx, max_tempo)
+                res = await synthesize_and_fit(
+                    i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem,
+                    engine, prosody_ctx, max_tempo, voice_directive=directive
+                )
             completed_count += 1
             pct = int(56 + (completed_count / n) * 29)
             if completed_count % 10 == 0 or completed_count == n:
@@ -118,13 +126,13 @@ async def synthesize_tts_parallel(
             # Force re-voicing: drop cached temp wavs so the updated (shorter)
             # translation actually gets synthesized instead of reused.
             for i in targets:
+                import glob
                 for p in (
-                    os.path.join(work_dir, f"temp_vi_{i}.wav"),
-                    os.path.join(work_dir, f"temp_vi_{i}_conv.wav"),
+                    glob.glob(os.path.join(work_dir, f"temp_vi_{i}*.wav"))
+                    + glob.glob(os.path.join(work_dir, f"temp_vi_{i}*.mp3"))
                 ):
                     try:
-                        if os.path.exists(p):
-                            os.remove(p)
+                        os.remove(p)
                     except Exception:
                         pass
         denom = max(1, len(targets))
@@ -133,8 +141,12 @@ async def synthesize_tts_parallel(
             nonlocal completed_count
             seg = segments[i]
             vi_text = translations[i] if i < len(translations) else ""
+            directive = performance_plan.directive_for(i) if performance_plan else None
             async with tts_sem:
-                res = await synthesize_and_fit(i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem, engine, prosody_ctx, max_tempo)
+                res = await synthesize_and_fit(
+                    i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem,
+                    engine, prosody_ctx, max_tempo, voice_directive=directive
+                )
             completed_count += 1
             pct = int(56 + (completed_count / denom) * 29)
             if completed_count % 10 == 0 or completed_count == denom:
@@ -163,6 +175,7 @@ async def _refine_fit_loop(
     max_tempo: float,
     target_rate: float = 5.5,
     max_rounds: int = 2,
+    performance_plan: Optional["TurnPerformancePlan"] = None,
 ) -> list:
     """Vòng lặp fit: dịch lại NGẮN HƠN + re-TTS các câu bị nén quá trần tempo.
 
@@ -221,7 +234,7 @@ async def _refine_fit_loop(
             segments, translations, ffmpeg_exe, work_dir,
             progress_callback=progress_callback, engine=engine,
             prosody_ctx=prosody_ctx, max_tempo=max_tempo,
-            only_indices=set(changed),
+            only_indices=set(changed), performance_plan=performance_plan,
         )
         for i in changed:
             if i < len(re_results) and re_results[i] is not None:
@@ -251,6 +264,11 @@ async def dub_video(
     prosody_overrides: Optional[dict] = None,
     max_tempo: Optional[float] = None,
     refine_cb: Optional[Callable] = None,
+    on_segments_ready: Optional[Callable] = None,
+    subtitle_options=None,
+    performance_plan: Optional["TurnPerformancePlan"] = None,
+    job: Optional[Any] = None,
+    segments: Optional[list[dict]] = None,
 ) -> bool:
     """
     Full dubbing pipeline: extract audio → transcribe → translate → TTS → merge.
@@ -316,40 +334,78 @@ async def dub_video(
         _warm_thread.start()
 
         # ─── Stage 2: Transcription (or subtitle bypass) ───
-        import re
-        video_id = None
-        if video_path:
-            match = re.search(r"\[([^\]]+)\]\.\w+$", os.path.basename(video_path))
-            if match:
-                video_id = match.group(1)
-
-        from app.dub_helpers import find_subtitle_file, parse_subtitle_file
-        sub_file = find_subtitle_file(os.path.dirname(video_path), video_id=video_id)
-        segments = []
-
-        if sub_file:
-            await emit("transcribing", 45, f"Tìm thấy phụ đề tiếng Anh: {os.path.basename(sub_file)}. Đang phân tích...")
-            segments = parse_subtitle_file(sub_file)
-
-        if segments:
-            await emit(
-                "transcribing",
-                55,
-                f"Đã tải {len(segments)} phân đoạn từ phụ đề tiếng Anh (bỏ qua nhận diện giọng nói).",
-            )
+        if segments is not None:
+            # Copy to avoid mutating original caller segments
+            import copy
+            segments = copy.deepcopy(segments)
+            await emit("transcribing", 55, f"Sử dụng {len(segments)} phân đoạn được định sẵn.")
         else:
-            await emit("transcribing", 45, f"Không tìm thấy phụ đề, đang nhận diện giọng nói ({whisper_model}) bằng faster-whisper...")
-            result = await loop.run_in_executor(None, transcribe_audio, temp_audio, whisper_model)
-            segments = build_segments_from_words(result)
-            await emit(
-                "transcribing",
-                55,
-                f"Đã xây dựng {len(segments)} phân đoạn từ phiên âm.",
-            )
+            import re
+            video_id = None
+            if video_path:
+                match = re.search(r"\[([^\]]+)\]\.\w+$", os.path.basename(video_path))
+                if match:
+                    video_id = match.group(1)
 
-        segments = split_long_segments(segments, max_ms=12_000)
-        segments = merge_short_segments(segments)
-        await emit("transcribing", 55, "Cap nhat so phan doan.", {"segment_total": len(segments)})
+            from app.dub_helpers import find_subtitle_file, parse_subtitle_file
+            sub_file = find_subtitle_file(os.path.dirname(video_path), video_id=video_id)
+            segments = []
+
+            if sub_file:
+                await emit("transcribing", 45, f"Tìm thấy phụ đề tiếng Anh: {os.path.basename(sub_file)}. Đang phân tích...")
+                segments = parse_subtitle_file(sub_file)
+
+            if segments:
+                await emit(
+                    "transcribing",
+                    55,
+                    f"Đã tải {len(segments)} phân đoạn từ phụ đề tiếng Anh (bỏ qua nhận diện giọng nói).",
+                )
+            else:
+                await emit("transcribing", 45, f"Không tìm thấy phụ đề, đang nhận diện giọng nói ({whisper_model}) bằng faster-whisper...")
+                result = await loop.run_in_executor(None, transcribe_audio, temp_audio, whisper_model)
+                segments = build_segments_from_words(result)
+                await emit(
+                    "transcribing",
+                    55,
+                    f"Đã xây dựng {len(segments)} phân đoạn từ phiên âm.",
+                )
+
+            segments = split_long_segments(segments, max_ms=12_000)
+            segments = merge_short_segments(segments)
+            await emit("transcribing", 55, "Cap nhat so phan doan.", {"segment_total": len(segments)})
+
+            # Audit transcript (fail-open)
+            try:
+                from app.ai_director import audit_transcript
+                audit_res = audit_transcript(segments)
+                if not audit_res["clean"]:
+                    print(f"[WARN] Audit transcript phát hiện cảnh báo: {audit_res['findings']}", flush=True)
+                    for finding in audit_res["findings"]:
+                        await emit("transcribing", 55, f"⚠️ Cảnh báo transcript: {finding}")
+            except Exception as _audit_err:
+                print(f"[WARN] Lỗi khi chạy audit_transcript: {_audit_err}", flush=True)
+
+            # Surface finalized segments to cache layer (fail-open).
+            if on_segments_ready is not None:
+                try:
+                    await on_segments_ready(segments)
+                except Exception as _cb_err:
+                    print(f"[CACHE] on_segments_ready lỗi: {_cb_err}", flush=True)
+
+        # Enforce length invariants
+        if pre_synthesized_results is not None:
+            if len(segments) != len(pre_synthesized_results):
+                raise ValueError(
+                    f"Invariant violation: len(segments) ({len(segments)}) != len(pre_synthesized_results) ({len(pre_synthesized_results)}). "
+                    "Segment timeline count has changed. Please clear the job cache and retry."
+                )
+        if translations is not None and len(translations) > 0:
+            if len(segments) != len(translations):
+                raise ValueError(
+                    f"Invariant violation: len(segments) ({len(segments)}) != len(translations) ({len(translations)}). "
+                    "Segment timeline count has changed. Please clear the job cache and retry."
+                )
 
         # ─── AI Director branch (hoàn toàn tự động) ───
         auto_translate = False
@@ -428,6 +484,11 @@ async def dub_video(
                 await loop.run_in_executor(None, _warm_thread.join)
                 await loop.run_in_executor(None, set_preset_voice, voice)
 
+            # If multi-voice cast is active and we don't have a performance plan yet, run the casting pipeline
+            if performance_plan is None and content_mode == "drama" and job and getattr(job, "multi_voice_cast", False):
+                from app.main import run_casting_pipeline
+                performance_plan = await run_casting_pipeline(job, segments, translations)
+
             # Prosody matching: âm VI bám cường độ + nhịp của âm EN gốc (bỏ qua cao độ).
             prosody_cfg = prosody.ProsodyConfig.from_env()
             if emphasis_strength is not None:
@@ -441,6 +502,7 @@ async def dub_video(
                     prosody_cfg = dataclasses.replace(prosody_cfg, **_safe_overrides)
             prosody_ctx = prosody.build_context(temp_audio, segments, prosody_cfg)
             await emit("translating", 56, "Đang tổng hợp giọng nói song song...")
+            _auto_translations: list = []
             results = await synthesize_tts_parallel(
                 segments, translations, ffmpeg_exe, work_dir,
                 progress_callback=progress_callback,
@@ -448,7 +510,11 @@ async def dub_video(
                 auto_translate=auto_translate,
                 prosody_ctx=prosody_ctx,
                 max_tempo=_effective_max_tempo,
+                performance_plan=performance_plan,
+                translations_out=_auto_translations if auto_translate else None,
             )
+            if auto_translate and _auto_translations:
+                translations = _auto_translations
 
             # ─── Fit loop: dịch lại + re-TTS các câu nén quá trần (≤2 vòng) ───
             # Cần biết bản dịch cuối (không chạy ở chế độ auto_translate vì TTS
@@ -461,7 +527,25 @@ async def dub_video(
                     progress_callback=progress_callback,
                     engine=tts_engine, prosody_ctx=prosody_ctx,
                     max_tempo=_effective_max_tempo,
+                    performance_plan=performance_plan,
                 )
+
+        # ─── QC + artifact điện ảnh (chỉ chế độ drama; fail-open) ───
+        # Lớp quan sát thuần: dựng EpisodePlan, chấm QC, lưu artifact dưới work_dir.
+        # KHÔNG đổi audio/video render; lỗi gì cũng nuốt để không phá pipeline.
+        if content_mode == "drama" and work_dir:
+            try:
+                from app import qc as _qc
+                _trans_for_qc = translations if translations else None
+                _summary = _qc.build_and_save_qc(work_dir, segments, _trans_for_qc, results)
+                await emit(
+                    "dubbing", 86,
+                    f"🎬 QC drama: {_summary['blocking']} chặn / "
+                    f"{_summary['warning']} cảnh báo / {_summary['info']} info "
+                    f"(xem artifacts/qc.json)",
+                )
+            except Exception as _qc_err:
+                print(f"[QC] bỏ qua (lỗi không nghiêm trọng): {_qc_err}", flush=True)
 
         # ─── Stage 4: Overlay (anti-drift) ───
         await emit("dubbing", 86, "Đang ghép âm thanh tiếng Việt vào timeline...")
@@ -472,11 +556,79 @@ async def dub_video(
             {"segment_done": len(results), "segment_total": len(segments)},
         )
 
-        # res là 3-tuple cũ hoặc 4-tuple (kèm en_onset_ms); overlay_segments chấp nhận cả hai.
-        valid_results = [res for res in results if res and res[2] and os.path.exists(res[2])]
+        # Pack index `i` into each valid result item so we can update segment timestamps later
+        valid_results = []
+        for i, res in enumerate(results):
+            if res and res[2] and os.path.exists(res[2]):
+                valid_results.append((res[0], res[1], res[2], res[3] if len(res) > 3 else 0.0, res[4] if len(res) > 4 else None, i))
         valid_results.sort(key=lambda x: x[0])
 
-        dubbed_audio, count, overlap_shifts = overlay_segments(dubbed_audio, valid_results)
+        dubbed_audio, count, overlap_shifts, placements = overlay_segments(dubbed_audio, valid_results)
+
+        # Snapshot ORIGINAL English cue starts BEFORE mutating segments below.
+        # The mutation overwrites segments[idx]["start"] with the actual audio
+        # placement; without this snapshot the sync-offset metric would compare a
+        # value against itself and read 0 forever (it cannot measure dub drift).
+        orig_start_ms_by_idx = {i: int(seg.get("start", 0.0) * 1000) for i, seg in enumerate(segments)}
+
+        # Update segment timestamps with the actual audio timestamps
+        for placement in placements:
+            idx = placement["idx"]
+            if idx is not None and idx < len(segments):
+                segments[idx]["start"] = placement["start_ms"] / 1000.0
+                segments[idx]["end"] = placement["end_ms"] / 1000.0
+
+        # Build and save cue_timeline artifact (fail-open)
+        if work_dir:
+            try:
+                cue_timeline = []
+                placements_by_idx = {p["idx"]: p for p in placements if p["idx"] is not None}
+                for i, seg in enumerate(segments):
+                    text_en = seg.get("text", "")
+                    text_vi = translations[i] if translations and i < len(translations) else ""
+                    is_non_speech = False
+                    clean_en = text_en.strip()
+                    if (clean_en.startswith("[") and clean_en.endswith("]")) or (clean_en.startswith("(") and clean_en.endswith(")")):
+                        is_non_speech = True
+                    
+                    p = placements_by_idx.get(i)
+                    res = results[i] if results and i < len(results) else None
+                    fit = res[4] if res and len(res) > 4 else None
+                    
+                    if p:
+                        actual_audio_start_ms = p["start_ms"]
+                        actual_audio_end_ms = p["end_ms"]
+                        wav_dur_ms = p["end_ms"] - p["start_ms"]
+                        shift_reason = p.get("shift_reason", "")
+                    else:
+                        actual_audio_start_ms = None
+                        actual_audio_end_ms = None
+                        wav_dur_ms = None
+                        shift_reason = "skipped" if is_non_speech else "failed"
+
+                    required_tempo = fit.get("required_tempo", 1.0) if fit else 1.0
+                    applied_tempo = fit.get("applied_tempo", 1.0) if fit else 1.0
+                    exceeded_cap = fit.get("exceeded_cap", False) if fit else False
+                    
+                    cue_timeline.append({
+                        "idx": i,
+                        "text_en": text_en,
+                        "text_vi": text_vi,
+                        "segment_start_ms": orig_start_ms_by_idx.get(i, int(seg.get("start", 0.0) * 1000)),
+                        "actual_audio_start_ms": actual_audio_start_ms,
+                        "actual_audio_end_ms": actual_audio_end_ms,
+                        "wav_dur_ms": wav_dur_ms,
+                        "required_tempo": required_tempo,
+                        "applied_tempo": applied_tempo,
+                        "exceeded_cap": exceeded_cap,
+                        "shift_reason": shift_reason,
+                        "is_non_speech": is_non_speech
+                    })
+                from app.artifacts import save_artifact
+                save_artifact(work_dir, "cue_timeline", cue_timeline)
+            except Exception as _timeline_err:
+                print(f"[WARN] Không lưu được cue_timeline: {_timeline_err}", flush=True)
+
         await emit("dubbing", 90, f"Đã ghép {count} phân đoạn. Dịch chuyển {overlap_shifts} đoạn tránh chồng chéo.")
 
         dubbed_audio.export(temp_dubbed, format="wav")
@@ -494,7 +646,12 @@ async def dub_video(
             None, lambda: subprocess.run(cmd_merge, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         )
 
-        for f in [temp_audio, temp_dubbed]:
+        # Keep the dialogue stems when the quality harness needs them. The harness
+        # reads run_dir/temp_original_audio.wav + temp_vietnamese_audio.wav; deleting
+        # them here is exactly why loudness/clipping/consistency went unmeasurable.
+        # Default-on for drama; opt-in elsewhere via QUALITY_KEEP_STEMS=1.
+        _keep_stems = os.environ.get("QUALITY_KEEP_STEMS", "").strip() == "1" or content_mode == "drama"
+        for f in ([] if _keep_stems else [temp_audio, temp_dubbed]):
             if os.path.exists(f):
                 try:
                     os.remove(f)
@@ -505,16 +662,56 @@ async def dub_video(
             # Xuất phụ đề song ngữ EN+VI cạnh video output
             srt_path = output_path.rsplit(".", 1)[0] + ".srt"
             try:
-                # Cần translations cuối cùng (kể cả auto-translate): lấy từ results
+                # translations đã được cập nhật từ _auto_translations sau auto-translate TTS
                 _final_trans = translations if translations else []
                 write_bilingual_srt(srt_path, segments, _final_trans)
             except Exception as _e:
                 print(f"[WARN] write_bilingual_srt: {_e}", flush=True)
                 srt_path = None
+
+            # ─── Subtitle effects (file_only / burn_in) ───────────────────────
+            _sub_meta: dict = {}
+            if subtitle_options is not None:
+                try:
+                    from app.subtitle_renderer import generate_subtitle_artifacts
+                    _final_trans_sub = translations if translations else []
+                    _sub_result = await loop.run_in_executor(
+                        None,
+                        lambda: generate_subtitle_artifacts(
+                            segments=segments,
+                            translations=_final_trans_sub,
+                            options=subtitle_options,
+                            work_dir=work_dir,
+                            video_path=video_path,
+                            output_video=output_path,
+                            ffmpeg_exe=ffmpeg_exe,
+                        ),
+                    )
+                    if _sub_result.get("ass_path"):
+                        _sub_meta["ass_file"] = os.path.basename(_sub_result["ass_path"])
+                    if _sub_result.get("styled_video_path") and os.path.exists(
+                        _sub_result["styled_video_path"]
+                    ):
+                        _sub_meta["styled_video_file"] = os.path.basename(
+                            _sub_result["styled_video_path"]
+                        )
+                    if _sub_result.get("error"):
+                        _sub_meta["subtitle_error"] = _sub_result["error"]
+                    await emit(
+                        "rendering_subtitles", 97,
+                        "Xuất phụ đề styled... " + (_sub_result.get("error") or "OK"),
+                        _sub_meta,
+                    )
+                except Exception as _sub_err:
+                    print(f"[SUBTITLE] Lỗi tạo phụ đề (bỏ qua): {_sub_err}", flush=True)
+
             await emit(
                 "done", 100,
                 f"Hoàn thành! Video: {os.path.basename(output_path)}",
-                {"srt_file": os.path.basename(srt_path) if srt_path else None},
+                {
+                    "srt_file": os.path.basename(srt_path) if srt_path else None,
+                    **_sub_meta,
+                },
             )
             if _owns_work_dir:
                 cleanup_run_dir(work_dir)

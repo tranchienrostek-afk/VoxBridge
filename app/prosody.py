@@ -489,7 +489,8 @@ def apply_segment_prosody(vi_wav_path: str, segment: dict, ctx: ProsodyContext) 
 
 def _stretch_then_prosody(wav_path: str, orig_dur_ms: int, ffmpeg_exe: str,
                           max_tempo: float, sr: int,
-                          segment: dict, ctx: Optional["ProsodyContext"]):
+                          segment: dict, ctx: Optional["ProsodyContext"],
+                          voice_directive=None):
     """check_and_stretch → (nếu có ctx) áp prosody.
 
     Trả ``(path, dur, onset_ms, required_tempo, applied_tempo)`` hoặc None.
@@ -499,7 +500,7 @@ def _stretch_then_prosody(wav_path: str, orig_dur_ms: int, ffmpeg_exe: str,
     """
     from app.dub_helpers import check_and_stretch  # lazy: tránh import vòng
 
-    res = check_and_stretch(wav_path, orig_dur_ms, ffmpeg_exe, max_tempo, sr)
+    res = check_and_stretch(wav_path, orig_dur_ms, ffmpeg_exe, max_tempo, sr, voice_directive)
     if res is None:
         return None
     path, dur, required_tempo, applied_tempo = res

@@ -14,7 +14,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, ThreadPoolExecutor
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 try:
     import torch
@@ -223,12 +223,27 @@ def merge_short_segments(
     """
     if not segments:
         return segments
+
+    def is_non_speech(t: str) -> bool:
+        clean = t.strip()
+        if not clean:
+            return True
+        return (clean.startswith("[") and clean.endswith("]")) or (clean.startswith("(") and clean.endswith(")"))
+
     result: list[dict] = []
     i = 0
     while i < len(segments):
         seg = dict(segments[i])
+        # If this segment is non-speech, don't merge it into anything
+        if is_non_speech(seg["text"]):
+            result.append(seg)
+            i += 1
+            continue
+
         while (
             i + 1 < len(segments)
+            and not is_non_speech(seg["text"])
+            and not is_non_speech(segments[i + 1]["text"])
             and len(seg["text"].split()) < min_words
             and (segments[i + 1]["end"] - seg["start"]) * 1000.0 < max_combined_ms
         ):
@@ -245,7 +260,7 @@ def merge_short_segments(
 # Transcription: faster-whisper (preferred) → openai-whisper fallback
 # ---------------------------------------------------------------------------
 
-def transcribe_audio(audio_path: str, model_name: str = "small") -> dict:
+def transcribe_audio(audio_path: str, model_name: str = "small", language: str = "en") -> dict:
     """Transcribe *audio_path* and return a dict compatible with build_segments_from_words.
 
     Tries faster-whisper (CTranslate2, 2–4x faster on CPU) first; falls back
@@ -265,7 +280,7 @@ def transcribe_audio(audio_path: str, model_name: str = "small") -> dict:
         from faster_whisper import WhisperModel
         model = WhisperModel(model_name, device="cpu", compute_type="int8")
         fw_segments, _info = model.transcribe(
-            audio_path, language="en",
+            audio_path, language=language,
             word_timestamps=word_ts,
             vad_filter=vad,
         )
@@ -284,7 +299,7 @@ def transcribe_audio(audio_path: str, model_name: str = "small") -> dict:
     except ImportError:
         import whisper
         model = whisper.load_model(model_name)
-        return model.transcribe(audio_path, fp16=False, verbose=False, language="en", word_timestamps=word_ts)
+        return model.transcribe(audio_path, fp16=False, verbose=False, language=language, word_timestamps=word_ts)
 
 
 # ---------------------------------------------------------------------------
@@ -316,10 +331,11 @@ def _vieneu_worker_count() -> int:
         except ValueError:
             pass
     cpu = os.cpu_count() or 4
-    # Cap at 6: throughput plateaus there (memory-bandwidth-bound; GIL on the
-    # per-frame sampling), and each engine costs ~1.1 GB RAM. Raise via env on
-    # boxes with more memory bandwidth / physical cores.
-    return max(1, min(cpu - 1, 6))
+    # Cap at 3: each engine ~1.1 GB RAM; loading more concurrently risks
+    # WinError 1455 (paging file too small) on typical Windows machines with
+    # <16 GB RAM. Throughput with 3 workers is already close to bandwidth limit.
+    # Set VIENEU_WORKERS=4+ on boxes with ≥16 GB free RAM.
+    return max(1, min(cpu // 2, 3))
 
 
 def _vieneu_voice_name() -> Optional[str]:
@@ -395,16 +411,28 @@ def _vieneu_worker_init(voice_name: Optional[str]) -> None:
     _W_ENGINE = OnnxV3LiteEngine(threads=1)
 
 
-def _engine_synth(engine, codes, tok, out_path: str, text: str) -> Tuple[str, bool]:
+def _engine_synth(engine, codes, tok, out_path: str, text: str, voice_directive=None) -> Tuple[str, bool]:
     """Synthesize *text* with *engine* → write a 48 kHz WAV at *out_path*."""
     import soundfile as sf
     from vieneu_utils.phonemize_text import phonemize_text_with_emotions
 
+    # Apply voice_directive emotion/intensity mapping (P2)
+    emo_param = "natural"
+    temp_val = 0.8
+    if voice_directive is not None:
+        emo_str = getattr(voice_directive, "emotion", "neutral")
+        if emo_str and emo_str not in ("neutral", "natural"):
+            text = f"[{emo_str}] {text}"
+            emo_param = emo_str
+        intensity = getattr(voice_directive, "intensity", 0.5)
+        temp_val = float(intensity) * 0.4 + 0.6
+
     phonemes = phonemize_text_with_emotions(text)
     wav = engine.infer(
         phonemes=phonemes, ref_codes=codes, voice_token_id=tok,
-        temperature=0.8, top_k=25, top_p=0.95,
+        temperature=temp_val, top_k=25, top_p=0.95,
         max_new_frames=300, repetition_penalty=1.2,
+        emotion=emo_param
     )
     if wav is None or len(wav) == 0:
         return (out_path, False)
@@ -414,9 +442,17 @@ def _engine_synth(engine, codes, tok, out_path: str, text: str) -> Tuple[str, bo
 
 def _vieneu_proc_synth(args) -> Tuple[str, bool]:
     """Process-pool task. Uses the per-process engine built in the initializer."""
-    out_path, text = args
+    if len(args) == 5:
+        out_path, text, codes, token, voice_directive = args
+    elif len(args) == 4:
+        out_path, text, codes, token = args
+        voice_directive = None
+    else:
+        out_path, text = args
+        codes, token = _W_CODES, _W_TOK
+        voice_directive = None
     try:
-        return _engine_synth(_W_ENGINE, _W_CODES, _W_TOK, out_path, text)
+        return _engine_synth(_W_ENGINE, codes, token, out_path, text, voice_directive)
     except Exception as e:  # pragma: no cover - defensive
         print(f"[WARN] VieNeu worker error: {e}", flush=True)
         return (out_path, False)
@@ -429,10 +465,18 @@ _T_TOK = None
 
 
 def _vieneu_thread_synth(args) -> Tuple[str, bool]:
-    out_path, text = args
+    if len(args) == 5:
+        out_path, text, codes, token, voice_directive = args
+    elif len(args) == 4:
+        out_path, text, codes, token = args
+        voice_directive = None
+    else:
+        out_path, text = args
+        codes, token = _T_CODES, _T_TOK
+        voice_directive = None
     engine = _T_QUEUE.get()
     try:
-        return _engine_synth(engine, _T_CODES, _T_TOK, out_path, text)
+        return _engine_synth(engine, codes, token, out_path, text, voice_directive)
     except Exception as e:  # pragma: no cover - defensive
         print(f"[WARN] VieNeu thread error: {e}", flush=True)
         return (out_path, False)
@@ -447,12 +491,34 @@ def _build_thread_pool(n: int, voice: Optional[str]) -> ThreadPoolExecutor:
 
     _, _T_CODES, _T_TOK = _load_preset_voice(voice)
     _T_QUEUE = queue.Queue()
-    # Build engines concurrently — each load is ~10-15s; serial warmup is too slow.
-    with ThreadPoolExecutor(max_workers=n) as loader:
-        engines = list(loader.map(lambda _i: OnnxV3LiteEngine(threads=1), range(n)))
+    # Load engines SERIALLY to avoid simultaneous peak-memory spikes.
+    # Concurrent loading of n engines at once can trigger WinError 1455
+    # (paging file too small) because each engine allocates ~1.1 GB during
+    # ONNX compilation before settling. Serial loading keeps peak at
+    # (n × steady-state) + 1 loading spike rather than n loading spikes at once.
+    engines: list = []
+    for i in range(n):
+        try:
+            engines.append(OnnxV3LiteEngine(threads=1))
+            print(f"[INFO] VieNeu engine {i + 1}/{n} tải xong.", flush=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1455 or "paging file" in str(exc).lower():
+                print(
+                    f"[WARN] VieNeu: hết virtual memory khi tải engine {i + 1}/{n}; "
+                    f"dùng {len(engines)} engine(s). "
+                    "Đặt VIENEU_WORKERS=1 hoặc tăng paging file Windows để giảm RAM.",
+                    flush=True,
+                )
+                break
+            raise
+    if not engines:
+        raise RuntimeError(
+            "Không tải được engine VieNeu nào — paging file Windows quá nhỏ. "
+            "Tăng virtual memory trong System > Advanced > Performance Settings."
+        )
     for e in engines:
         _T_QUEUE.put(e)
-    return ThreadPoolExecutor(max_workers=n)
+    return ThreadPoolExecutor(max_workers=len(engines))
 
 
 class _VieNeuPool:
@@ -462,9 +528,9 @@ class _VieNeuPool:
         self.executor = executor
         self.kind = kind
 
-    def submit(self, out_path: str, text: str):
+    def submit(self, out_path: str, text: str, codes=None, token=None, voice_directive=None):
         worker = _vieneu_proc_synth if self.kind == "process" else _vieneu_thread_synth
-        return self.executor.submit(worker, (out_path, text))
+        return self.executor.submit(worker, (out_path, text, codes, token, voice_directive))
 
 
 _POOL: Optional[_VieNeuPool] = None
@@ -674,7 +740,48 @@ def recommended_concurrency() -> int:
     return _vieneu_worker_count()
 
 
-async def synthesize_tts(text: str, outfile: str, engine: str = "vieneu") -> bool:
+_VOICE_CODES_CACHE: dict = {}
+
+def get_voice_slug(voice_name: Optional[str]) -> str:
+    """Helper to convert a voice name to an alphanumeric lowercase slug."""
+    import unicodedata
+    import re
+    if not voice_name:
+        return "default"
+    s = unicodedata.normalize("NFKD", voice_name)
+    s = "".join([c for c in s if not unicodedata.combining(c)])
+    s = s.lower().replace('đ', 'd').strip()
+    s = re.sub(r'[^a-z0-9_]', '_', s)
+    return s
+
+
+def resolve_voice_codes(voice_name: Optional[str]) -> Tuple[Any, Any]:
+    """Loads and caches immutable voice codes and token for the given voice name."""
+    if not voice_name:
+        return _load_preset_voice(None)[1:]
+        
+    if voice_name not in _VOICE_CODES_CACHE:
+        try:
+            from app.voice_cast import find_voice_profile
+            vp = find_voice_profile(voice_name)
+            target_name = vp.name if vp else voice_name
+            
+            _, codes, tok = _load_preset_voice(target_name)
+            _VOICE_CODES_CACHE[voice_name] = (codes, tok)
+        except Exception as e:
+            print(f"[WARN] resolve_voice_codes: error resolving '{voice_name}' ({e}); using default voice.", flush=True)
+            _, codes, tok = _load_preset_voice(None)
+            _VOICE_CODES_CACHE[voice_name] = (codes, tok)
+            
+    return _VOICE_CODES_CACHE[voice_name]
+
+
+async def synthesize_tts(
+    text: str,
+    outfile: str,
+    engine: str = "vieneu",
+    voice_directive: Optional["VoiceDirective"] = None,
+) -> bool:
     """Synthesize Vietnamese speech to *outfile* (48 kHz WAV).
 
     VieNeu via the parallel pool first (when *engine* == ``"vieneu"``); falls
@@ -683,6 +790,11 @@ async def synthesize_tts(text: str, outfile: str, engine: str = "vieneu") -> boo
     the pool in parallel — each call awaits its own pool future.
     """
     if engine == "vieneu":
+        codes = None
+        token = None
+        if voice_directive is not None:
+            codes, token = resolve_voice_codes(voice_directive.voice_name)
+
         # Two attempts: if a process pool breaks (e.g. spawn issues), the first
         # failure rebuilds it as a thread pool and the second uses that.
         for _attempt in range(2):
@@ -690,7 +802,7 @@ async def synthesize_tts(text: str, outfile: str, engine: str = "vieneu") -> boo
             if pool is None:
                 break
             try:
-                _out, ok = await asyncio.wrap_future(pool.submit(outfile, text))
+                _out, ok = await asyncio.wrap_future(pool.submit(outfile, text, codes, token, voice_directive))
                 if ok:
                     return True
                 break  # produced but empty → use edge_tts
@@ -733,6 +845,7 @@ async def synthesize_and_fit(
     engine: str = "vieneu",
     prosody_ctx: "prosody.ProsodyContext | None" = None,
     max_tempo: float = MAX_TEMPO,
+    voice_directive: Optional["VoiceDirective"] = None,
 ) -> Optional[Tuple[int, int, str, float, dict]]:
     """Synthesize one segment then time-stretch to fit the original slot.
 
@@ -765,14 +878,18 @@ async def synthesize_and_fit(
     if (clean_text.startswith("[") and clean_text.endswith("]")) or (clean_text.startswith("(") and clean_text.endswith(")")):
         return None
 
-    temp_vi_out = os.path.join(work_dir, f"temp_vi_{idx}.wav")
+    voice_slug = get_voice_slug(voice_directive.voice_name) if (voice_directive and voice_directive.voice_name) else None
+    if voice_slug:
+        temp_vi_out = os.path.join(work_dir, f"temp_vi_{idx}_{voice_slug}.wav")
+    else:
+        temp_vi_out = os.path.join(work_dir, f"temp_vi_{idx}.wav")
 
     if os.path.exists(temp_vi_out) and os.path.getsize(temp_vi_out) > 0:
         tts_success = True
     else:
         tts_success = False
         for _retry in range(3):
-            ok = await synthesize_tts(translated_text, temp_vi_out, engine=engine)
+            ok = await synthesize_tts(translated_text, temp_vi_out, engine=engine, voice_directive=voice_directive)
             if ok:
                 tts_success = True
                 break
@@ -783,7 +900,10 @@ async def synthesize_and_fit(
 
     # edge_tts produces MP3; convert to WAV before stretching.
     if temp_vi_out.endswith(".mp3"):
-        wav_path = os.path.join(work_dir, f"temp_vi_{idx}_conv.wav")
+        if voice_slug:
+            wav_path = os.path.join(work_dir, f"temp_vi_{idx}_{voice_slug}_conv.wav")
+        else:
+            wav_path = os.path.join(work_dir, f"temp_vi_{idx}_conv.wav")
         cmd = [
             ffmpeg_exe, "-i", temp_vi_out,
             "-ar", str(DUBBED_SAMPLE_RATE), "-ac", "1",
@@ -801,12 +921,17 @@ async def synthesize_and_fit(
         if not os.path.exists(temp_vi_out):
             return None
 
+    # Class-based tempo caps (P4)
+    from app.cinematic_models import LipSyncClass, LIP_SYNC_TEMPO_CAP
+    class_val = segment.get("lip_sync_class", LipSyncClass.NARRATION.value)
+    effective_max_tempo = LIP_SYNC_TEMPO_CAP.get(LipSyncClass(class_val), max_tempo)
+
     async with stretch_sem:
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(
             None, prosody._stretch_then_prosody,
-            temp_vi_out, orig_dur, ffmpeg_exe, max_tempo, DUBBED_SAMPLE_RATE,
-            segment, prosody_ctx,
+            temp_vi_out, orig_dur, ffmpeg_exe, effective_max_tempo, DUBBED_SAMPLE_RATE,
+            segment, prosody_ctx, voice_directive,
         )
 
     if result is None:
@@ -834,6 +959,7 @@ def check_and_stretch(
     ffmpeg_exe: str,
     max_tempo: float = MAX_TEMPO,
     sample_rate: int = DUBBED_SAMPLE_RATE,
+    voice_directive=None,
 ) -> Optional[Tuple[str, int, float, float]]:
     """Trim silence, then time-stretch *wav_path* to fit *orig_dur_ms*.
 
@@ -860,10 +986,37 @@ def check_and_stretch(
                 speed = max_tempo
             applied_tempo = speed
 
+        # Pitch shifting (P2)
+        pitch_factor = 1.0
+        if voice_directive is not None:
+            semitones = getattr(voice_directive, "pitch_shift_semitones", 0.0)
+            if semitones != 0.0:
+                pitch_factor = 2 ** (semitones / 12)
+
+        if vi_dur > orig_dur_ms or pitch_factor != 1.0:
+            speed_ratio = applied_tempo / pitch_factor
+            filters = []
+            if pitch_factor != 1.0:
+                filters.append(f"asetrate={sample_rate}*{pitch_factor}")
+            if speed_ratio != 1.0:
+                if speed_ratio < 0.5:
+                    filters.append("atempo=0.5")
+                elif speed_ratio > 2.0:
+                    r = speed_ratio
+                    while r > 2.0:
+                        filters.append("atempo=2.0")
+                        r /= 2.0
+                    filters.append(f"atempo={r}")
+                else:
+                    filters.append(f"atempo={speed_ratio}")
+            else:
+                filters.append(f"aresample={sample_rate}")
+
+            filter_str = ",".join(filters)
             stretched = wav_path + ".stretched.wav"
             cmd = [
                 ffmpeg_exe, "-i", wav_path,
-                "-filter:a", f"atempo={speed}",
+                "-filter:a", filter_str,
                 "-ar", str(sample_rate), "-ac", "1",
                 "-y", stretched,
             ]
@@ -888,12 +1041,12 @@ def check_and_stretch(
 def overlay_segments(
     dubbed_audio: AudioSegment,
     valid_results: list,
-) -> Tuple[AudioSegment, int, int]:
+) -> Tuple[AudioSegment, int, int, list[dict]]:
     """Place TTS segments onto *dubbed_audio* with anti-drift snap logic.
 
     *valid_results* is a sorted list of ``(start_ms, orig_dur_ms, wav_path)`` or
-    ``(start_ms, orig_dur_ms, wav_path, en_onset_ms)`` (4-tuple carries the
-    English speech onset for timing alignment). Both shapes are accepted.
+    ``(start_ms, orig_dur_ms, wav_path, en_onset_ms)`` or
+    ``(start_ms, orig_dur_ms, wav_path, en_onset_ms, fit, idx)``.
 
     **Anti-drift rules:**
     1. If the current segment's original start is *after* `last_end_ms` (there
@@ -904,11 +1057,12 @@ def overlay_segments(
        minimum needed.
     3. Never place beyond the track length.
 
-    Returns ``(dubbed_audio, count, overlap_shifts)``.
+    Returns ``(dubbed_audio, count, overlap_shifts, placements)``.
     """
     count = 0
     last_end_ms = 0
     overlap_shifts = 0
+    placements = []
 
     for item in valid_results:
         start_ms, orig_dur, wav_path = item[0], item[1], item[2]
@@ -927,10 +1081,12 @@ def overlay_segments(
                 slack = max(0, orig_dur - vi_dur)
                 onset = int(max(0.0, min(en_onset_ms, float(slack))))
                 actual_start = start_ms + onset
+                shift_reason = "snap" if onset == 0 else "onset_nudge"
             else:
                 # Would overlap → shift forward minimally.
                 actual_start = last_end_ms
                 overlap_shifts += 1
+                shift_reason = "overlap_shift"
 
             # Safety: don't exceed track length.
             if actual_start + vi_dur > len(dubbed_audio):
@@ -942,6 +1098,16 @@ def overlay_segments(
             dubbed_audio = dubbed_audio.overlay(vi_sound, position=actual_start)
             last_end_ms = actual_start + vi_dur
             count += 1
+
+            # Track placements for subtitle alignment
+            idx = item[5] if len(item) > 5 else None
+            placements.append({
+                "idx": idx,
+                "start_ms": actual_start,
+                "end_ms": last_end_ms,
+                "wav_dur_ms": vi_dur,
+                "shift_reason": shift_reason,
+            })
         except Exception:
             pass
 
@@ -951,7 +1117,7 @@ def overlay_segments(
         except Exception:
             pass
 
-    return dubbed_audio, count, overlap_shifts
+    return dubbed_audio, count, overlap_shifts, placements
 
 
 # ---------------------------------------------------------------------------
@@ -962,7 +1128,7 @@ SIDECHAIN_FILTER = (
     "[0:a]volume=0.30[orig];"
     "[1:a]volume=1.0,asplit=2[vi][sc];"
     "[orig][sc]sidechaincompress=threshold=0.05:ratio=6:attack=20:release=500[duck];"
-    "[duck][vi]amix=inputs=2:duration=first[a]"
+    "[duck][vi]amix=inputs=2:duration=first,loudnorm=I=-23:tp=-1.5,alimiter=limit=-1.0dB[a]"
 )
 
 
@@ -1071,6 +1237,19 @@ _PROMPT_TEMPLATES: dict[str, str] = {
         "- Không thêm nội dung ngoài bản dịch.\n\n"
         "Bắt đầu dịch:\n\n"
     ),
+    "drama": (
+        "Dịch các câu thoại sau sang tiếng Việt để LỒNG TIẾNG PHIM/TRUYỀN HÌNH.\n"
+        "Quy tắc:\n"
+        "- Giữ nguyên mã [n] ở đầu mỗi dòng.\n"
+        "- Mỗi câu PHẢI NGẮN GỌN, không dài hơn câu gốc (khớp khẩu hình).\n"
+        "- Tiếng Việt nói TỰ NHIÊN như diễn viên đang diễn, đúng cảm xúc câu thoại.\n"
+        "- Giữ ĐẠI TỪ XƯNG HÔ nhất quán theo quan hệ nhân vật "
+        "(tôi/anh/em/ông/bà/cô/chú/mày/tao...), tránh đổi xưng hô giữa chừng.\n"
+        "- Ưu tiên khẩu ngữ đời thường, tránh văn dịch cứng nhắc.\n"
+        "- Giữ nguyên tên riêng nhân vật, địa danh.\n"
+        "- Không thêm nội dung ngoài bản dịch.\n\n"
+        "Bắt đầu dịch:\n\n"
+    ),
 }
 
 
@@ -1082,10 +1261,10 @@ def write_prompt_dich(outfile: str, mode: str = "default") -> None:
 
 
 def write_bilingual_srt(out_path: str, segments: list, translations_vi: list[str]) -> None:
-    """Xuất phụ đề song ngữ EN+VI ra file *out_path* theo chuẩn SRT.
+    """Xuất phụ đề tiếng Việt màu vàng ra file *out_path* theo chuẩn SRT.
 
     Mỗi block gồm: số thứ tự, timecode ``HH:MM:SS,mmm --> HH:MM:SS,mmm``,
-    dòng 1 tiếng Anh, dòng 2 tiếng Việt. Dùng stdlib thuần.
+    và dòng phụ đề tiếng Việt màu vàng. Dùng stdlib thuần.
     """
 
     def _fmt(seconds: float) -> str:
@@ -1102,11 +1281,9 @@ def write_bilingual_srt(out_path: str, segments: list, translations_vi: list[str
         for i, (seg, vi) in enumerate(zip(segments, translations_vi), start=1):
             start = seg.get("start", 0.0) if isinstance(seg, dict) else getattr(seg, "start", 0.0)
             end = seg.get("end", start) if isinstance(seg, dict) else getattr(seg, "end", start)
-            en = seg.get("text", "").strip() if isinstance(seg, dict) else getattr(seg, "text", "").strip()
             f.write(f"{i}\n")
             f.write(f"{_fmt(start)} --> {_fmt(end)}\n")
-            f.write(f"{en}\n")
-            f.write(f"{vi.strip()}\n")
+            f.write(f'<font color="yellow">{vi.strip()}</font>\n')
             f.write("\n")
 
 
@@ -1173,6 +1350,37 @@ def translate_text_google(translator, text: str, retries: int = 3, delay: float 
     return ""
 
 
+def split_non_speech_from_speech(segments: list[dict]) -> list[dict]:
+    """Phân tách các chú thích phi thoại dạng [Music], (Laughter) khỏi thoại."""
+    import re
+    pattern = r"(\[[^\]]+\]|\([^\)]+\))"
+    result = []
+    for seg in segments:
+        text = seg.get("text", "")
+        parts = re.split(pattern, text)
+        clean_parts = [p.strip() for p in parts if p.strip()]
+        if len(clean_parts) <= 1:
+            result.append(seg)
+            continue
+            
+        start = float(seg.get("start", 0.0))
+        end = float(seg.get("end", 0.0))
+        duration = end - start
+        
+        total_len = sum(len(p) for p in clean_parts) or 1
+        current_start = start
+        for p in clean_parts:
+            part_dur = duration * (len(p) / total_len)
+            part_end = current_start + part_dur
+            result.append({
+                "start": current_start,
+                "end": part_end,
+                "text": p
+            })
+            current_start = part_end
+    return result
+
+
 def parse_subtitle_file(filepath: str) -> list[dict]:
     """Parse WebVTT (.vtt) or SubRip (.srt) file into list of Whisper-like segments.
 
@@ -1231,6 +1439,9 @@ def parse_subtitle_file(filepath: str) -> list[dict]:
                 "end": end,
                 "text": text
             })
+
+    # Tách non-speech khỏi speech trước khi gộp
+    segments = split_non_speech_from_speech(segments)
 
     # Deduplicate and clean rolling captions/duplicates
     cleaned = []

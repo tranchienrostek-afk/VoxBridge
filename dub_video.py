@@ -301,18 +301,25 @@ def process_dubbing(video_path, output_path, auto_translate=False, resume=False,
     log_info("Đang ghép các phân đoạn âm thanh tiếng Việt vào bản thu âm chính...")
 
     valid_results = []
-    for res in results:
+    for idx, res in enumerate(results):
         if res is None:
             continue
         start_ms_r, orig_dur_r, wav_path_r = res[0], res[1], res[2]
         onset_r = res[3] if len(res) > 3 else 0.0
         if not wav_path_r or not os.path.exists(wav_path_r):
             continue
-        valid_results.append((start_ms_r, orig_dur_r, wav_path_r, onset_r))
+        valid_results.append((start_ms_r, orig_dur_r, wav_path_r, onset_r, None, idx))
 
     valid_results.sort(key=lambda x: x[0])
 
-    dubbed_audio, count, overlap_shifts = overlay_segments(dubbed_audio, valid_results)
+    dubbed_audio, count, overlap_shifts, placements = overlay_segments(dubbed_audio, valid_results)
+
+    # Update segment timestamps with the actual audio timestamps
+    for placement in placements:
+        idx = placement["idx"]
+        if idx is not None and idx < len(segments):
+            segments[idx]["start"] = placement["start_ms"] / 1000.0
+            segments[idx]["end"] = placement["end_ms"] / 1000.0
 
     log_info(f"Đã ghép thành công {count} phân đoạn âm thanh vào bản thu âm.")
     if overlap_shifts > 0:
