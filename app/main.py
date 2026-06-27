@@ -100,6 +100,11 @@ class Job:
         voice: Optional[str] = None,
         content_mode: str = "default",
         ai_auto: bool = False,
+        subtitle_options=None,
+        multi_voice_cast: bool = False,
+        voice_cast_mode: str = "off",
+        voice_cast_strictness: str = "balanced",
+        voice_fallback: str = "Ngọc Linh",
     ):
         self.id = job_id
         self.download_url = url
@@ -115,7 +120,10 @@ class Job:
         self.voice: Optional[str] = voice
         self.content_mode: str = content_mode
         self.ai_auto: bool = ai_auto
+        self.subtitle_options = subtitle_options
         self.subtitle_filename: Optional[str] = None
+        self.subtitle_ass_filename: Optional[str] = None
+        self.subtitle_styled_video_filename: Optional[str] = None
         self.status = "queued"
         self.progress = 0
         self.message = "Dang cho xu ly..."
@@ -128,6 +136,15 @@ class Job:
         self.error: Optional[str] = None
         self.logs: list[dict] = []
         self._event = asyncio.Event()
+
+        # ─── Multi-voice Casting workflow ───
+        self.multi_voice_cast = multi_voice_cast
+        self.voice_cast_mode = voice_cast_mode
+        self.voice_cast_strictness = voice_cast_strictness
+        self.voice_fallback = voice_fallback
+        self.voice_cast_overrides: dict = {}
+        self._resume_cast_event = asyncio.Event()
+        self.run_dir: Optional[str] = None
 
         # ─── Manual translation workflow ───
         self.transcript_en: Optional[list[dict]] = None  # [{idx, text}, ...]
@@ -183,13 +200,35 @@ class Job:
             "eta_label": format_duration_vi(self.eta_seconds),
             "metrics": self.metrics,
             "output_file": self.video_filename,
-            "subtitle_file": self.subtitle_filename,
+            "subtitle_file": self.subtitle_filename or self.metrics.get("srt_file"),
+            "subtitle_ass_file": self.subtitle_ass_filename or self.metrics.get("ass_file"),
+            "subtitle_styled_video_file": self.subtitle_styled_video_filename or self.metrics.get("styled_video_file"),
             "error": self.error,
             "logs": self.logs,
+            "multi_voice_cast": self.multi_voice_cast,
+            "voice_cast_mode": self.voice_cast_mode,
+            "voice_cast_strictness": self.voice_cast_strictness,
+            "voice_fallback": self.voice_fallback,
         }
         # Expose transcript when awaiting translation.
         if self.status == "awaiting_translation" and self.transcript_en:
             d["transcript_en"] = self.transcript_en
+        # Load and expose voice cast artifact when relevant.
+        if self.run_dir and (self.status == "awaiting_cast_review" or self.multi_voice_cast):
+            from app.artifacts import load_artifact
+            cast_data = load_artifact(self.run_dir, "voice_cast")
+            if cast_data:
+                chars_data = load_artifact(self.run_dir, "character_inference")
+                if chars_data:
+                    char_map = {c["character_id"]: c for c in chars_data}
+                    for entry in cast_data.get("entries", []):
+                        cid = entry.get("character_id")
+                        if cid in char_map:
+                            entry["name"] = char_map[cid].get("name", cid)
+                            entry["gender"] = char_map[cid].get("gender", "unknown")
+                            entry["age"] = char_map[cid].get("age_range", "unknown")
+                            entry["age_range"] = char_map[cid].get("age_range", "unknown")
+                d["voice_cast"] = cast_data
         return d
 
     async def wait_for_update(self, timeout: float = 30.0):
@@ -231,12 +270,82 @@ async def translate_segments_concurrently(segments: list, job: Job, base_percent
     return [t for _, t in results]
 
 
+async def run_casting_pipeline(job: Job, segments: list[dict], translations: list[str]):
+    from app.cinematic_models import episode_plan_from_segments
+    from app.diarization import infer_speakers_from_text
+    from app.casting_director import run_casting_director
+    from app.dub_helpers import list_preset_voices
+    from app.voice_cast import solve_casting, build_performance_plan
+    from app.artifacts import save_artifact, load_artifact
+    from app.voice_models import TurnPerformancePlan
+
+    job.update("analyzing_characters", job.progress, "🤖 AI đang phân tích nhân vật thoại...")
+    
+    # 1. Build EpisodePlan
+    episode_plan = episode_plan_from_segments(segments)
+    for i, trans in enumerate(translations):
+        if i < len(episode_plan.turns):
+            episode_plan.turns[i].translation = trans
+            
+    # 2. Run text diarization hints
+    diarization_hints = infer_speakers_from_text(segments)
+    
+    # 3. Run AI casting director
+    job.update("casting_voices", job.progress, "🤖 AI đang phân vai và chọn giọng...")
+    voices = list_preset_voices()
+    characters, turns = await run_casting_director(episode_plan, translations, voices, diarization_hints)
+    
+    # Save intermediate artifacts
+    save_artifact(job.run_dir, "episode_plan", episode_plan)
+    save_artifact(job.run_dir, "diarization_hints", diarization_hints)
+    save_artifact(job.run_dir, "character_inference", characters)
+    save_artifact(job.run_dir, "turn_inference", turns)
+    
+    # 4. Build deterministic VoiceCast
+    voice_cast = solve_casting(
+        characters=characters,
+        turns=turns,
+        fallback_voice_name=job.voice_fallback,
+        overrides=job.voice_cast_overrides,
+        strictness=job.voice_cast_strictness,
+    )
+    
+    # 5. Build TurnPerformancePlan
+    performance_plan = build_performance_plan(characters, turns, voice_cast)
+    
+    # Save artifacts
+    save_artifact(job.run_dir, "voice_cast", voice_cast)
+    save_artifact(job.run_dir, "turn_performance_plan", performance_plan)
+    
+    # 6. Pause if review mode
+    if job.voice_cast_mode == "review":
+        job.update(
+            "awaiting_cast_review",
+            job.progress,
+            "Chờ xác nhận phân vai và chọn giọng...",
+            {
+                "voice_cast": voice_cast.to_dict(),
+                "voices": voices
+            }
+        )
+        await job._resume_cast_event.wait()
+        job._resume_cast_event.clear()
+        
+        # Reload potentially updated performance plan after user review
+        plan_raw = load_artifact(job.run_dir, "turn_performance_plan")
+        if plan_raw:
+            performance_plan = TurnPerformancePlan.from_dict(plan_raw)
+            
+    return performance_plan
+
+
 async def run_job(job: Job):
     """Execute the full download + dub pipeline."""
     try:
+        from app import cache as _vcache
+
         async def progress_cb(stage, pct, msg, meta=None):
             job.update(stage, pct, msg, meta)
-            
             if stage == "awaiting_translation" and meta and "segments" in meta:
                 job.transcript_en = meta["segments"]
 
@@ -244,6 +353,11 @@ async def run_job(job: Job):
 
         # Create a unique run directory for all intermediate files of this job.
         run_dir = create_run_dir(BASE_DIR)
+        job.run_dir = run_dir
+
+        if job.multi_voice_cast:
+            from app.dub_helpers import force_thread_pool as _force_thread_pool
+            _force_thread_pool()
 
         # Udemy needs an authenticated cookies.txt; YouTube needs nothing.
         if job.source == "udemy":
@@ -264,6 +378,26 @@ async def run_job(job: Job):
 
         job_download_dir = os.path.join(DOWNLOADS_DIR, job.id)
         os.makedirs(job_download_dir, exist_ok=True)
+
+        # ── Download helper: check cache first, save on success ──────────────
+        async def _do_download(cb=None) -> Optional[str]:
+            cached = _vcache.get_cached_video(job.download_url, DOWNLOADS_DIR)
+            if cached:
+                job.update("downloading", 40, f"♻️ Video cache: {os.path.basename(cached)}")
+                return cached
+            path = await download_lecture(
+                url=job.download_url, cookies_file=job.cookies_file,
+                user_agent=job.user_agent, source=job.source,
+                output_dir=job_download_dir, ffmpeg_path=FFMPEG_EXE,
+                progress_callback=cb or progress_cb,
+            )
+            if path:
+                _vcache.save_video_cache(job.download_url, path, DOWNLOADS_DIR)
+            return path
+
+        # Callback dùng để lưu Whisper segments từ nhánh sequential
+        async def _on_segments_ready(segs: list) -> None:
+            _vcache.save_segments_cache(job.download_url, segs, DOWNLOADS_DIR)
 
         # Scan for existing downloads of the same video/lecture to rescue/resume
         import glob
@@ -303,22 +437,32 @@ async def run_job(job: Job):
                         except Exception as e:
                             print(f"[RESCUE ERROR] Failed to copy {s} -> {d}: {e}", flush=True)
 
-        # Try to download subtitles first to bypass Whisper in parallel
-        job.update("downloading", 2, "Đang kiểm tra phụ đề/metadata tiếng Anh...")
-        from app.downloader import download_subtitles_only
-        sub_file = await download_subtitles_only(
-            url=job.download_url,
-            cookies_file=job.cookies_file,
-            user_agent=job.user_agent,
-            source=job.source,
-            output_dir=job_download_dir,
-            ffmpeg_path=FFMPEG_EXE,
-        )
+        # Check segment cache first — skips both VTT download and Whisper
+        segments = _vcache.get_cached_segments(job.download_url, DOWNLOADS_DIR) or []
+        sub_file = None
 
-        segments = []
-        if sub_file:
-            from app.dub_helpers import parse_subtitle_file
-            segments = parse_subtitle_file(sub_file)
+        if segments:
+            job.update("downloading", 5, f"♻️ Phân đoạn cache: {len(segments)} câu — bỏ qua nhận diện giọng nói")
+        else:
+            # Try to download subtitles first to bypass Whisper in parallel
+            job.update("downloading", 2, "Đang kiểm tra phụ đề/metadata tiếng Anh...")
+            from app.downloader import download_subtitles_only
+            sub_file = await download_subtitles_only(
+                url=job.download_url,
+                cookies_file=job.cookies_file,
+                user_agent=job.user_agent,
+                source=job.source,
+                output_dir=job_download_dir,
+                ffmpeg_path=FFMPEG_EXE,
+            )
+
+            if sub_file:
+                from app.dub_helpers import parse_subtitle_file, split_long_segments, merge_short_segments
+                segments = parse_subtitle_file(sub_file)
+                if segments:
+                    segments = split_long_segments(segments, max_ms=12_000)
+                    segments = merge_short_segments(segments)
+                    _vcache.save_segments_cache(job.download_url, segments, DOWNLOADS_DIR)
 
         if job.ai_auto:
             # ─── AI Auto v2: suy luận AI chạy SONG SONG với tải video ───
@@ -351,6 +495,13 @@ async def run_job(job: Job):
                 _cfg_holder["content_mode"] = content_for_trans
                 if cfg.get("reasoning"):
                     job.update("translating", 57, f"🤖 AI chọn: {cfg['reasoning']}")
+
+                # Kiểm tra cache bản dịch — nếu hit thì bỏ qua AI translate (~10-20 phút)
+                cached_trans = _vcache.get_cached_translations(job.download_url, content_for_trans, DOWNLOADS_DIR)
+                if cached_trans and len(cached_trans) == len(segs):
+                    job.update("translating", 62, f"♻️ Bản dịch cache: {len(cached_trans)} câu")
+                    return cached_trans, cfg
+
                 trans = await _ai_director.translate_segments_ai(segs, content_for_trans)
                 if trans is None:
                     job.update("translating", 58, "AI dịch không khả dụng → Google Translate...")
@@ -369,20 +520,17 @@ async def run_job(job: Job):
                 else:
                     job.update("translating", 60, "⚖️ AI giám khảo độ tự nhiên bản dịch...")
                     trans = await _ai_director.judge_and_refine(segs, trans, content_for_trans)
+
+                _vcache.save_translations_cache(job.download_url, content_for_trans, trans, DOWNLOADS_DIR)
                 return trans, cfg
 
-            if sub_file and segments:
-                # ── Có phụ đề: pipeline suy luận ‖ tải ‖ pre-warm TTS ──
+            if segments:
+                # ── Có phân đoạn (từ cache / phụ đề): pipeline suy luận ‖ tải ‖ pre-warm TTS ──
                 job.transcript_en = segments
                 job.update("downloading", 5, "🤖 AI Auto: tải video + phân tích song song...")
 
                 async def _bg_download_ai():
-                    return await download_lecture(
-                        url=job.download_url, cookies_file=job.cookies_file,
-                        user_agent=job.user_agent, source=job.source,
-                        output_dir=job_download_dir, ffmpeg_path=FFMPEG_EXE,
-                        progress_callback=progress_cb,
-                    )
+                    return await _do_download(progress_cb)
 
                 async def _bg_warm():
                     # Pool VieNeu là singleton có lock ⇒ warm sớm an toàn; giấu ~80s
@@ -422,6 +570,10 @@ async def run_job(job: Job):
                 ai_emph = float(cfg["emphasis_strength"]) if "emphasis_strength" in cfg else job.emphasis_strength
                 ai_content = cfg.get("content_mode", job.content_mode)
 
+                performance_plan = None
+                if job.multi_voice_cast and ai_content == "drama":
+                    performance_plan = await run_casting_pipeline(job, segments, translations)
+
                 success = await dub_video(
                     video_path=video_path, output_path=output_path,
                     ffmpeg_exe=FFMPEG_EXE, whisper_model=WHISPER_MODEL,
@@ -433,16 +585,14 @@ async def run_job(job: Job):
                     prosody_overrides=cfg.get("prosody"),
                     max_tempo=cfg.get("max_tempo"),
                     refine_cb=_refine_cb,
+                    subtitle_options=job.subtitle_options,
+                    performance_plan=performance_plan,
+                    segments=segments,
                 )
             else:
-                # ── Không có phụ đề: cần audio→Whisper nên không overlap được ──
+                # ── Không có phụ đề/cache: cần audio→Whisper nên không overlap được ──
                 job.update("downloading", 5, "🤖 AI Auto: thiếu phụ đề → tải trước rồi suy luận sau nhận diện...")
-                video_path = await download_lecture(
-                    url=job.download_url, cookies_file=job.cookies_file,
-                    user_agent=job.user_agent, source=job.source,
-                    output_dir=job_download_dir, ffmpeg_path=FFMPEG_EXE,
-                    progress_callback=progress_cb,
-                )
+                video_path = await _do_download()
                 if not video_path:
                     job.update("error", 40, "Tải video thất bại.")
                     job.error = "Download failed"
@@ -465,9 +615,12 @@ async def run_job(job: Job):
                     content_mode=job.content_mode,
                     ai_director_cb=_reason,
                     refine_cb=_refine_cb,
+                    on_segments_ready=_on_segments_ready,
+                    subtitle_options=job.subtitle_options,
+                    job=job,
                 )
 
-        elif sub_file and segments:
+        elif segments:
             # ─── Parallel/Pipelined Architecture ───
             job.transcript_en = segments
 
@@ -478,23 +631,21 @@ async def run_job(job: Job):
                 print(f"[BG DOWNLOAD {job.id}] {stage} | {pct}% | {msg}", flush=True)
             
             async def bg_download():
-                return await download_lecture(
-                    url=job.download_url,
-                    cookies_file=job.cookies_file,
-                    user_agent=job.user_agent,
-                    source=job.source,
-                    output_dir=job_download_dir,
-                    ffmpeg_path=FFMPEG_EXE,
-                    progress_callback=bg_download_cb,
-                )
+                return await _do_download(bg_download_cb)
             download_task = asyncio.create_task(bg_download())
 
-            # Get translations
+            # Get translations (check cache first)
             # Lưới an toàn: job AI auto KHÔNG BAO GIỜ dừng chờ dịch tay. Nhánh này
             # về lý thuyết không bị job ai_auto chạm tới (vì `if job.ai_auto:` đứng
             # đầu), nhưng phòng khi control flow đổi → tự dịch thay vì treo job.
             if job.auto_translate or job.ai_auto:
-                translations = await translate_segments_concurrently(segments, job, 45, 10)
+                cached_t = _vcache.get_cached_translations(job.download_url, job.content_mode, DOWNLOADS_DIR)
+                if cached_t and len(cached_t) == len(segments):
+                    job.update("translating", 52, f"♻️ Bản dịch cache: {len(cached_t)} câu")
+                    translations = cached_t
+                else:
+                    translations = await translate_segments_concurrently(segments, job, 45, 10)
+                    _vcache.save_translations_cache(job.download_url, job.content_mode, translations, DOWNLOADS_DIR)
                 job.transcript_vi = translations
             else:
                 # Manual translation: await user submission
@@ -512,11 +663,15 @@ async def run_job(job: Job):
                 await job._resume_event.wait()
                 translations = job.transcript_vi
 
+            performance_plan = None
+            if job.multi_voice_cast and job.content_mode == "drama":
+                performance_plan = await run_casting_pipeline(job, segments, translations)
+
             # Start TTS synthesis in parallel in the background
             from app.dubbing import synthesize_tts_parallel
             from app.dub_helpers import set_preset_voice as _set_preset_voice, force_thread_pool as _force_thread_pool
             async def bg_tts():
-                if job.voice and job.tts_engine == "vieneu":
+                if not job.multi_voice_cast and job.voice and job.tts_engine == "vieneu":
                     _force_thread_pool()
                     await asyncio.get_running_loop().run_in_executor(None, _set_preset_voice, job.voice)
                 return await synthesize_tts_parallel(
@@ -526,6 +681,7 @@ async def run_job(job: Job):
                     work_dir=run_dir,
                     progress_callback=progress_cb,
                     engine=job.tts_engine,
+                    performance_plan=performance_plan,
                 )
             tts_task = asyncio.create_task(bg_tts())
 
@@ -559,20 +715,15 @@ async def run_job(job: Job):
                 clone_voice=job.clone_voice,
                 voice=job.voice,
                 content_mode=job.content_mode,
+                subtitle_options=job.subtitle_options,
+                performance_plan=performance_plan,
+                segments=segments,
             )
 
         else:
             # ─── Fallback: Traditional Sequential Flow ───
             job.update("downloading", 5, "Không có sẵn phụ đề. Đang tải video (tuần tự)...")
-            video_path = await download_lecture(
-                url=job.download_url,
-                cookies_file=job.cookies_file,
-                user_agent=job.user_agent,
-                source=job.source,
-                output_dir=job_download_dir,
-                ffmpeg_path=FFMPEG_EXE,
-                progress_callback=progress_cb,
-            )
+            video_path = await _do_download()
 
             if not video_path:
                 job.update("error", 40, "Tải video thất bại. Kiểm tra lại link và cookies.")
@@ -590,7 +741,13 @@ async def run_job(job: Job):
                 # nhánh song song bên trên).
                 if job.auto_translate or job.ai_auto:
                     segments_meta = job.transcript_en or []
-                    translations = await translate_segments_concurrently(segments_meta, job, 55, 10)
+                    cached_t = _vcache.get_cached_translations(job.url, job.content_mode, DOWNLOADS_DIR)
+                    if cached_t and len(cached_t) == len(segments_meta):
+                        job.update("translating", 57, f"♻️ Bản dịch cache: {len(cached_t)} câu")
+                        translations = cached_t
+                    else:
+                        translations = await translate_segments_concurrently(segments_meta, job, 55, 10)
+                        _vcache.save_translations_cache(job.url, job.content_mode, translations, DOWNLOADS_DIR)
                     job.transcript_vi = translations
                     return translations
                 else:
@@ -611,6 +768,9 @@ async def run_job(job: Job):
                 clone_voice=job.clone_voice,
                 voice=job.voice,
                 content_mode=job.content_mode,
+                on_segments_ready=_on_segments_ready,
+                subtitle_options=job.subtitle_options,
+                job=job,
             )
 
 
@@ -620,6 +780,11 @@ async def run_job(job: Job):
             srt_path = output_path.rsplit(".", 1)[0] + ".srt"
             if os.path.exists(srt_path):
                 job.subtitle_filename = os.path.basename(srt_path)
+            # Capture subtitle artifact names emitted by dubbing.py into job.metrics.
+            if job.metrics.get("ass_file"):
+                job.subtitle_ass_filename = job.metrics["ass_file"]
+            if job.metrics.get("styled_video_file"):
+                job.subtitle_styled_video_filename = job.metrics["styled_video_file"]
             job.update("done", 100, f"Hoan thanh! Video: {output_filename}")
             cleanup_run_dir(run_dir)
         else:
@@ -693,6 +858,21 @@ async def create_job(
     voice: Optional[str] = Form(None),
     content_mode: Optional[str] = Form(None),
     ai_auto: Optional[str] = Form(None),
+    subtitle_mode: Optional[str] = Form(None),
+    subtitle_effect: Optional[str] = Form(None),
+    subtitle_style: Optional[str] = Form(None),
+    subtitle_position: Optional[str] = Form(None),
+    subtitle_intensity: Optional[str] = Form(None),
+    subtitle_font_size: Optional[str] = Form(None),
+    subtitle_primary_color: Optional[str] = Form(None),
+    subtitle_emphasis_color: Optional[str] = Form(None),
+    subtitle_outline_color: Optional[str] = Form(None),
+    subtitle_ai_director: Optional[str] = Form(None),
+    subtitle_show_english: Optional[str] = Form(None),
+    multi_voice_cast: Optional[str] = Form(None),
+    voice_cast_mode: Optional[str] = Form(None),
+    voice_cast_strictness: Optional[str] = Form(None),
+    voice_fallback: Optional[str] = Form(None),
 ):
     """Create a new dubbing job."""
     if not url or not url.strip():
@@ -757,10 +937,39 @@ async def create_job(
     _valid_voices = {v["name"] for v in list_preset_voices()}
     chosen_voice = voice if (voice and voice in _valid_voices) else None
 
-    _valid_modes = {"default", "education", "coding", "documentary"}
+    _valid_modes = {"default", "education", "coding", "documentary", "drama"}
     chosen_mode = content_mode if (content_mode and content_mode in _valid_modes) else "default"
 
     is_ai_auto = ai_auto in ("on", "true", "1", True)
+
+    from app.subtitle_models import SubtitleMode, SubtitleRenderOptions
+    _sub_raw = {
+        "subtitle_mode": subtitle_mode or "off",
+        "subtitle_effect": subtitle_effect or "fade",
+        "subtitle_style": subtitle_style or "education",
+        "subtitle_position": subtitle_position or "bottom",
+        "subtitle_intensity": subtitle_intensity or "subtle",
+        "subtitle_font_size": subtitle_font_size or "48",
+        "subtitle_primary_color": subtitle_primary_color or "#FFFFFF",
+        "subtitle_emphasis_color": subtitle_emphasis_color or "#FFDD00",
+        "subtitle_outline_color": subtitle_outline_color or "#000000",
+        "subtitle_ai_director": subtitle_ai_director or "",
+        "subtitle_show_english": subtitle_show_english or "on",
+    }
+    _sub_options = SubtitleRenderOptions.from_form(_sub_raw)
+    # Only attach if mode is not off (avoids dead weight on every job).
+    _sub_options_for_job = _sub_options if _sub_options.mode != SubtitleMode.OFF else None
+
+    is_multi_voice = multi_voice_cast in ("on", "true", "1", True)
+    chosen_cast_mode = voice_cast_mode if voice_cast_mode in ("off", "auto", "review") else "off"
+    chosen_strictness = voice_cast_strictness if voice_cast_strictness in ("conservative", "balanced", "expressive") else "balanced"
+    
+    if is_multi_voice and chosen_cast_mode == "off":
+        chosen_cast_mode = "auto"
+    elif chosen_cast_mode != "off":
+        is_multi_voice = True
+        
+    fb_voice = voice_fallback or "Ngọc Linh"
 
     job = Job(
         job_id, raw_url, cookies_file, user_agent=user_agent, source=source,
@@ -768,6 +977,11 @@ async def create_job(
         emphasis_strength=emph, clone_voice=is_clone,
         voice=chosen_voice, content_mode=chosen_mode,
         ai_auto=is_ai_auto,
+        subtitle_options=_sub_options_for_job,
+        multi_voice_cast=is_multi_voice,
+        voice_cast_mode=chosen_cast_mode,
+        voice_cast_strictness=chosen_strictness,
+        voice_fallback=fb_voice,
     )
     jobs[job_id] = job
 
@@ -824,6 +1038,56 @@ async def submit_translation(job_id: str, request: Request):
     job._resume_event.set()
 
     return {"status": "ok", "matched": len(parsed), "total": segment_count}
+
+
+@app.post("/api/jobs/{job_id}/voice-cast")
+async def submit_voice_cast(job_id: str, request: Request):
+    """Submit voice cast overrides to resume a paused job."""
+    if job_id not in jobs:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    job = jobs[job_id]
+    if job.status != "awaiting_cast_review":
+        raise HTTPException(status_code=400, detail=f"Job is not awaiting cast review (status: {job.status})")
+
+    body = await request.json()
+    overrides = body.get("overrides", {})  # dict mapping character_id -> voice_name
+
+    job.voice_cast_overrides = overrides
+
+    # Reload characters and turns from artifacts to re-run solver
+    from app.artifacts import load_artifact, save_artifact
+    from app.voice_models import CharacterInference, TurnInference
+    from app.voice_cast import solve_casting, build_performance_plan
+
+    char_raw = load_artifact(job.run_dir, "character_inference")
+    turns_raw = load_artifact(job.run_dir, "turn_inference")
+
+    if not char_raw or not turns_raw:
+        job.update("dubbing", 56, "Resuming pipeline...")
+        job._resume_cast_event.set()
+        return {"status": "ok", "message": "Resumed without re-casting"}
+
+    characters = [CharacterInference.from_dict(c) for c in char_raw]
+    turns = [TurnInference.from_dict(t) for t in turns_raw]
+
+    # Re-run solve_casting and build_performance_plan
+    voice_cast = solve_casting(
+        characters=characters,
+        turns=turns,
+        fallback_voice_name=job.voice_fallback,
+        overrides=overrides
+    )
+    performance_plan = build_performance_plan(characters, turns, voice_cast)
+
+    # Re-save artifacts
+    save_artifact(job.run_dir, "voice_cast", voice_cast)
+    save_artifact(job.run_dir, "turn_performance_plan", performance_plan)
+
+    job.update("dubbing", 56, "Đã nhận cấu hình giọng nói. Tiếp tục lồng tiếng...")
+    job._resume_cast_event.set()
+
+    return {"status": "ok", "message": "Voice cast updated and resumed"}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -888,6 +1152,8 @@ async def download_file(filename: str):
         media_type = "application/x-subrip"
     elif ext == ".vtt":
         media_type = "text/vtt"
+    elif ext == ".ass":
+        media_type = "text/x-ass"
     else:
         media_type = "video/mp4"
     return FileResponse(str(filepath), media_type=media_type, filename=filepath.name)
