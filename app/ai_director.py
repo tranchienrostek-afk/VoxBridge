@@ -374,7 +374,7 @@ def _proper_source_words(source_text: str) -> set[str]:
         if len(token) <= 1:
             continue
         has_internal_cap = any(ch.isupper() for ch in token[1:])
-        if token.isupper() or has_internal_cap or (pos > 0 and token[0].isupper()):
+        if token.isupper() or has_internal_cap or token[0].isupper():
             allowed.add(token.lower())
     return allowed
 

@@ -90,6 +90,12 @@ def test_find_translation_quality_issues_allows_drama_proper_names_from_source()
     assert issues == []
 
 
+def test_allowed_english_words_include_leading_source_proper_name():
+    allowed = ai_director._allowed_english_words("drama", "John and Mary need help")
+
+    assert {"john", "mary"} <= allowed
+
+
 def test_find_translation_quality_issues_allows_vietnamese_pronouns_in_drama():
     segments = [{"start": 0.0, "end": 2.0, "text": "Let's go"}]
     translations = ["Anh em mình đi thôi"]
