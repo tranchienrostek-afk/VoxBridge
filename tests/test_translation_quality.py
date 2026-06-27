@@ -159,3 +159,10 @@ def test_validate_config_accepts_drama_mode():
 
 def test_director_prompt_advertises_drama_mode():
     assert "default|education|coding|documentary|drama" in ai_director._DIRECTOR_SYSTEM
+
+
+def test_ai_auto_path_uses_translation_guard():
+    source = open("app/main.py", "r", encoding="utf-8").read()
+
+    assert "guard_and_refine_translations" in source
+    assert "trans = await _ai_director.guard_and_refine_translations(segs, trans, content_for_trans)" in source

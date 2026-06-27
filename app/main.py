@@ -524,8 +524,8 @@ async def run_job(job: Job):
                             t = ""
                         trans.append(t or "")
                 else:
-                    job.update("translating", 60, "⚖️ AI giám khảo độ tự nhiên bản dịch...")
-                    trans = await _ai_director.judge_and_refine(segs, trans, content_for_trans)
+                    job.update("translating", 60, "⚖️ AI kiểm bản dịch trước TTS...")
+                    trans = await _ai_director.guard_and_refine_translations(segs, trans, content_for_trans)
 
                 if job.use_cache:
                     _vcache.save_translations_cache(job.download_url, content_for_trans, trans, DOWNLOADS_DIR)
