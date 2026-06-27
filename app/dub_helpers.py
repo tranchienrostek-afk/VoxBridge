@@ -331,11 +331,11 @@ def _vieneu_worker_count() -> int:
         except ValueError:
             pass
     cpu = os.cpu_count() or 4
-    # Cap at 3: each engine ~1.1 GB RAM; loading more concurrently risks
-    # WinError 1455 (paging file too small) on typical Windows machines with
-    # <16 GB RAM. Throughput with 3 workers is already close to bandwidth limit.
-    # Set VIENEU_WORKERS=4+ on boxes with ≥16 GB free RAM.
-    return max(1, min(cpu // 2, 3))
+    # Cap at 1 by default: each ONNX engine ~1.1 GB RAM; spawning ffmpeg while
+    # the pool is live can hit WinError 1455 (paging file too small) if more
+    # than 1 engine is loaded. Set VIENEU_WORKERS=2 or =3 on machines with
+    # ≥16 GB RAM + large paging file.
+    return max(1, min(cpu // 2, 1))
 
 
 def _vieneu_voice_name() -> Optional[str]:

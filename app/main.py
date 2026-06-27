@@ -240,7 +240,7 @@ class Job:
             pass
 
 
-async def translate_segments_concurrently(segments: list, job: Job, base_percent: int, range_percent: int) -> list[str]:
+async def translate_segments_concurrently(segments: list, job: Job, base_percent: int, range_percent: int, content_mode: Optional[str] = None) -> list[str]:
     from deep_translator import GoogleTranslator
     from app.dub_helpers import translate_text_google, apply_tech_glossary
 
@@ -252,13 +252,15 @@ async def translate_segments_concurrently(segments: list, job: Job, base_percent
     if total == 0:
         return []
 
+    mode = content_mode or job.content_mode
+
     async def translate_one(idx, text):
         nonlocal translated_count
         async with sem:
             t = await asyncio.get_running_loop().run_in_executor(
                 None, translate_text_google, translator, text
             )
-            if job.content_mode == "coding":
+            if mode == "coding":
                 t = apply_tech_glossary(t)
             translated_count += 1
             if translated_count % 10 == 0 or translated_count == total:
@@ -339,6 +341,71 @@ async def run_casting_pipeline(job: Job, segments: list[dict], translations: lis
             performance_plan = TurnPerformancePlan.from_dict(plan_raw)
             
     return performance_plan
+
+
+async def _translate_google_fallback(segments: list, content_mode: str) -> list[str]:
+    from deep_translator import GoogleTranslator
+    from app.dub_helpers import translate_text_google as _trans_google, apply_tech_glossary as _apply_glossary
+    loop = asyncio.get_running_loop()
+    _g = GoogleTranslator(source="en", target="vi")
+    trans = []
+    for seg in segments:
+        try:
+            t = await loop.run_in_executor(None, _trans_google, _g, seg.get("text", ""))
+            if content_mode == "coding":
+                t = _apply_glossary(t)
+        except Exception:
+            t = ""
+        trans.append(t or "")
+    return trans
+
+
+async def acquire_guarded_translations(
+    job: Job,
+    segments: list[dict],
+    content_mode: str,
+    ai_mode: bool,
+    run_dir: Optional[str] = None,
+) -> list[str]:
+    from app import cache as _vcache
+    from app import ai_director as _ai_director
+    from app.ai_director import find_translation_quality_issues
+    
+    # 1. Cache hit
+    cached_t = _vcache.get_cached_translations(job.download_url, content_mode, DOWNLOADS_DIR) if job.use_cache else None
+    if cached_t and len(cached_t) == len(segments):
+        job.update("translating", job.progress or 57, f"♻️ Bản dịch cache: {len(cached_t)} câu")
+        trans = cached_t
+        run_judge = False
+    else:
+        run_judge = True
+        if ai_mode:
+            # 2. Miss + AI mode
+            trans = await _ai_director.translate_segments_ai(segments, content_mode, run_dir=run_dir)
+            if trans is None:
+                job.update("translating", job.progress or 57, "AI dịch không khả dụng → Google Translate...")
+                trans = await _translate_google_fallback(segments, content_mode)
+        else:
+            # 3. Miss + Google Translate
+            job.update("translating", job.progress or 57, "Dịch tự động qua Google Translate...")
+            trans = await translate_segments_concurrently(segments, job, job.progress or 57, 10, content_mode=content_mode)
+            
+    # 4. Always guard
+    job.update("translating", job.progress or 63, "⚖️ AI kiểm bản dịch trước TTS...")
+    trans = await _ai_director.guard_and_refine_translations(segments, trans, content_mode, run_judge=run_judge)
+    
+    # 5. P2: Làm "blocking" hiện ra (visibility)
+    issues = find_translation_quality_issues(segments, trans, content_mode)
+    blocking_count = sum(1 for issue in issues if issue.get("severity") == "blocking")
+    if blocking_count > 0:
+        job.update("translating", job.progress or 63, f"⚠️ {blocking_count} câu English lọt xuống TTS (AI repair không khả dụng)")
+        job.metrics["translation_blocking_remaining"] = blocking_count
+        
+    # 6. Save cache
+    if job.use_cache:
+        _vcache.save_translations_cache(job.download_url, content_mode, trans, DOWNLOADS_DIR)
+        
+    return trans
 
 
 async def run_job(job: Job):
@@ -502,33 +569,7 @@ async def run_job(job: Job):
                 if cfg.get("reasoning"):
                     job.update("translating", 57, f"🤖 AI chọn: {cfg['reasoning']}")
 
-                # Kiểm tra cache bản dịch — nếu hit thì bỏ qua AI translate (~10-20 phút)
-                cached_trans = _vcache.get_cached_translations(job.download_url, content_for_trans, DOWNLOADS_DIR) if job.use_cache else None
-                if cached_trans and len(cached_trans) == len(segs):
-                    job.update("translating", 62, f"♻️ Bản dịch cache: {len(cached_trans)} câu")
-                    trans = cached_trans
-                else:
-                    trans = await _ai_director.translate_segments_ai(segs, content_for_trans, run_dir=run_dir)
-                    if trans is None:
-                        job.update("translating", 58, "AI dịch không khả dụng → Google Translate...")
-                        from deep_translator import GoogleTranslator
-                        loop = asyncio.get_running_loop()
-                        _g = GoogleTranslator(source="en", target="vi")
-                        trans = []
-                        for seg in segs:
-                            try:
-                                t = await loop.run_in_executor(None, _trans_google, _g, seg.get("text", ""))
-                                if content_for_trans == "coding":
-                                    t = _apply_glossary(t)
-                            except Exception:
-                                t = ""
-                            trans.append(t or "")
-
-                job.update("translating", 63, "⚖️ AI kiểm bản dịch trước TTS...")
-                trans = await _ai_director.guard_and_refine_translations(segs, trans, content_for_trans)
-
-                if job.use_cache:
-                    _vcache.save_translations_cache(job.download_url, content_for_trans, trans, DOWNLOADS_DIR)
+                trans = await acquire_guarded_translations(job, segs, content_for_trans, ai_mode=True, run_dir=run_dir)
                 return trans, cfg
 
             if segments:
@@ -646,14 +687,7 @@ async def run_job(job: Job):
             # về lý thuyết không bị job ai_auto chạm tới (vì `if job.ai_auto:` đứng
             # đầu), nhưng phòng khi control flow đổi → tự dịch thay vì treo job.
             if job.auto_translate or job.ai_auto:
-                cached_t = _vcache.get_cached_translations(job.download_url, job.content_mode, DOWNLOADS_DIR) if job.use_cache else None
-                if cached_t and len(cached_t) == len(segments):
-                    job.update("translating", 52, f"♻️ Bản dịch cache: {len(cached_t)} câu")
-                    translations = cached_t
-                else:
-                    translations = await translate_segments_concurrently(segments, job, 45, 10)
-                    if job.use_cache:
-                        _vcache.save_translations_cache(job.download_url, job.content_mode, translations, DOWNLOADS_DIR)
+                translations = await acquire_guarded_translations(job, segments, job.content_mode, ai_mode=job.ai_auto)
                 job.transcript_vi = translations
             else:
                 # Manual translation: await user submission
@@ -681,7 +715,10 @@ async def run_job(job: Job):
             async def bg_tts():
                 if not job.multi_voice_cast and job.voice and job.tts_engine == "vieneu":
                     _force_thread_pool()
+                    print(f"[VOICE] Job {job.id[:8]}: preset={job.voice!r}", flush=True)
                     await asyncio.get_running_loop().run_in_executor(None, _set_preset_voice, job.voice)
+                else:
+                    print(f"[VOICE] Job {job.id[:8]}: no preset (multi={job.multi_voice_cast}, voice={job.voice!r})", flush=True)
                 return await synthesize_tts_parallel(
                     segments=segments,
                     translations=translations,
@@ -749,14 +786,7 @@ async def run_job(job: Job):
                 # nhánh song song bên trên).
                 if job.auto_translate or job.ai_auto:
                     segments_meta = job.transcript_en or []
-                    cached_t = _vcache.get_cached_translations(job.url, job.content_mode, DOWNLOADS_DIR) if job.use_cache else None
-                    if cached_t and len(cached_t) == len(segments_meta):
-                        job.update("translating", 57, f"♻️ Bản dịch cache: {len(cached_t)} câu")
-                        translations = cached_t
-                    else:
-                        translations = await translate_segments_concurrently(segments_meta, job, 55, 10)
-                        if job.use_cache:
-                            _vcache.save_translations_cache(job.url, job.content_mode, translations, DOWNLOADS_DIR)
+                    translations = await acquire_guarded_translations(job, segments_meta, job.content_mode, ai_mode=job.ai_auto)
                     job.transcript_vi = translations
                     return translations
                 else:
