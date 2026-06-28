@@ -1,0 +1,10 @@
+{"file":"app/dub_helpers.py","reason":"Added job-scoped voice_name path and low-memory stretch concurrency helper."}
+{"file":"app/dubbing.py","reason":"Threaded voice_name through web TTS, fit-loop, clone precedence, and performance-plan fallback."}
+{"file":"app/main.py","reason":"Web background TTS now skips pre-synthesis for clone jobs, warms pool for VieNeu jobs, and passes job-scoped voice."}
+{"file":"dub_video.py","reason":"CLI uses the same stretch concurrency helper and job-scoped voice behavior."}
+{"file":"start.bat","reason":"Local launcher defaults VIENEU_WORKERS=2 and VIENEU_STRETCH_WORKERS=1 unless user overrides."}
+{"file":"tests/test_dub_helpers.py","reason":"Regression tests for voice_name, stretch concurrency, clone precedence, and auto/non-auto TTS forwarding."}
+{"command":"python -m pytest tests/test_dub_helpers.py -q","result":"14 passed"}
+{"command":"python -m py_compile app/dub_helpers.py app/dubbing.py app/main.py dub_video.py","result":"passed"}
+{"command":"python -m pytest tests -q","result":"222 passed, 2 warnings"}
+{"command":"VIENEU_WORKERS=2 VIENEU_STRETCH_WORKERS=1 worker probe","result":"2 1"}
