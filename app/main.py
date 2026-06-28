@@ -1343,6 +1343,232 @@ async def preview_audio(session_id: str, filename: str):
     return FileResponse(str(filepath), media_type="audio/wav", filename=filepath.name)
 
 
+@app.post("/api/voices/extract")
+async def voices_extract(
+    url: str = Form(...),
+    cookie_ref: Optional[str] = Form(None),
+    cookies: Optional[UploadFile] = File(None),
+):
+    from app.preview import download_preview_audio
+    from app.dub_helpers import prepare_clone_reference
+    from vieneu._v3_turbo_engine.onnx_runtime_lite import OnnxV3LiteEngine
+    from app.cookies import COOKIES_DIR
+    from pydub import AudioSegment
+    import uuid
+    import shutil
+    import subprocess
+
+    if not url or not url.strip():
+        raise HTTPException(status_code=400, detail="URL is required")
+    raw_url = url.strip()
+
+    # Determine source
+    if is_youtube_url(raw_url):
+        source = "youtube"
+    elif is_udemy_url(raw_url):
+        source = "udemy"
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="URL phải thuộc udemy.com/fpt.udemy.com hoặc youtube.com.",
+        )
+
+    session_id = str(uuid.uuid4())[:8]
+    train_dir = os.path.join(BASE_DIR, "temp_runs", f"preview_train_{session_id}")
+    os.makedirs(train_dir, exist_ok=True)
+    
+    cookies_file = None
+    user_agent = None
+
+    if cookies and cookies.filename:
+        cookies_file = os.path.join(COOKIES_DIR, f"cookies_train_{session_id}.txt")
+        content = await cookies.read(MAX_COOKIE_UPLOAD_BYTES + 1)
+        if len(content) > MAX_COOKIE_UPLOAD_BYTES:
+            raise HTTPException(status_code=400, detail="cookies.txt upload is too large.")
+        with open(cookies_file, "wb") as handle:
+            handle.write(content)
+        try:
+            os.chmod(cookies_file, 0o600)
+        except OSError:
+            pass
+    elif cookie_ref:
+        cookie_info = cookie_refs.get(cookie_ref)
+        if cookie_info and os.path.exists(cookie_info["path"]):
+            cookies_file = cookie_info["path"]
+            user_agent = cookie_info.get("user_agent")
+    elif source == "udemy":
+        raise HTTPException(
+            status_code=400,
+            detail="Cần tạo cookies.txt trên dashboard hoặc upload file cookies.txt để trích xuất giọng Udemy.",
+        )
+
+    try:
+        # Download 30s audio from 10s to 40s
+        print(f"[TRAIN] Downloading audio section up to 40s...", flush=True)
+        temp_audio_path = await download_preview_audio(
+            url=raw_url,
+            work_dir=train_dir,
+            end_time=38.0, # downloads up to 40s
+            cookies_file=cookies_file,
+            user_agent=user_agent,
+            source=source
+        )
+
+        if not temp_audio_path or not os.path.exists(temp_audio_path):
+            raise RuntimeError("Không thể tải âm thanh từ video để trích xuất.")
+
+        # Convert to standard WAV
+        wav_path = os.path.join(train_dir, "temp_standard.wav")
+        cmd_convert = [
+            FFMPEG_EXE, "-i", temp_audio_path,
+            "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
+            "-y", wav_path
+        ]
+        subprocess.run(cmd_convert, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not os.path.exists(wav_path):
+            wav_path = temp_audio_path
+
+        # Find clean 12s reference voice
+        mock_segments = [{"start": 10.0, "end": 40.0, "text": "Speech content"}]
+        ref_path = prepare_clone_reference(wav_path, mock_segments, train_dir, target_s=12.0)
+        if not ref_path or not os.path.exists(ref_path):
+            ref_path = os.path.join(train_dir, "reference_voice.wav")
+            shutil.copy2(wav_path, ref_path)
+
+        # Run ONNX V3 Lite Engine to encode reference voice
+        loop = asyncio.get_running_loop()
+        def _encode():
+            engine = OnnxV3LiteEngine(threads=1)
+            return engine._encode_ref(ref_path)
+        
+        codes = await loop.run_in_executor(None, _encode)
+        if codes is None:
+            raise RuntimeError("Không thể trích xuất đặc trưng giọng nói (VieNeu encoding failed).")
+
+        # Save codes to temp JSON file in train_dir
+        codes_list = codes.tolist()
+        with open(os.path.join(train_dir, "codes.json"), "w") as f:
+            json.dump(codes_list, f)
+
+        # Synthesize a preview sentence
+        preview_text = "Xin chào! Đây là bản nghe thử của giọng nói mới vừa được trích xuất từ video."
+        rel_segments = [{"start": 0.0, "end": 6.0, "text": preview_text}]
+        translations = [preview_text]
+
+        from app.dub_helpers import force_thread_pool, warm_vieneu_pool, set_clone_voice
+        force_thread_pool()
+        await loop.run_in_executor(None, warm_vieneu_pool)
+        await loop.run_in_executor(None, set_clone_voice, ref_path)
+
+        from app.dubbing import _job_scoped_voice_name, synthesize_tts_parallel
+        single_voice_name = _job_scoped_voice_name(
+            None, "vieneu", performance_plan=None, clone_voice=True
+        )
+
+        results = await synthesize_tts_parallel(
+            segments=rel_segments,
+            translations=translations,
+            ffmpeg_exe=FFMPEG_EXE,
+            work_dir=train_dir,
+            engine="vieneu",
+            voice_name=single_voice_name,
+        )
+
+        # Merge result to single wav
+        output_path = os.path.join(train_dir, "preview.wav")
+        final_audio = AudioSegment.silent(duration=6000, frame_rate=24000)
+        for res in results:
+            if res and res[2] and os.path.exists(res[2]):
+                seg_sound = AudioSegment.from_wav(res[2])
+                final_audio = final_audio.overlay(seg_sound, position=res[0])
+        final_audio.export(output_path, format="wav")
+
+        return {
+            "status": "ok",
+            "temp_session_id": session_id,
+            "preview_audio_url": f"/api/preview/audio/train_{session_id}/preview.wav",
+            "preview_text": preview_text
+        }
+
+    except Exception as e:
+        tb = traceback.format_exc()
+        print(f"[EXTRACT VOICE ERROR] {tb}", flush=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/voices/save")
+async def voices_save(request: Request):
+    body = await request.json()
+    temp_session_id = body.get("temp_session_id")
+    name = body.get("name", "").strip()
+    gender = body.get("gender", "male").strip()
+    description = body.get("description", "").strip()
+
+    if not temp_session_id or not name:
+        raise HTTPException(status_code=400, detail="Missing session_id or name")
+
+    train_dir = os.path.join(BASE_DIR, "temp_runs", f"preview_train_{temp_session_id}")
+    codes_path = os.path.join(train_dir, "codes.json")
+
+    if not os.path.exists(codes_path):
+        raise HTTPException(status_code=400, detail="Codes file not found or session expired.")
+
+    try:
+        with open(codes_path) as f:
+            codes_list = json.load(f)
+
+        custom_path = os.path.join(BASE_DIR, "custom_voices.json")
+        custom_presets = {}
+        if os.path.exists(custom_path):
+            with open(custom_path, encoding="utf-8") as f:
+                custom_presets = json.load(f)
+
+        custom_presets[name] = {
+            "codes": codes_list,
+            "reserved_id": None,
+            "gender": "nam" if gender == "male" else "nữ",
+            "description": description or "Giọng trích xuất tự động"
+        }
+
+        with open(custom_path, "w", encoding="utf-8") as f:
+            json.dump(custom_presets, f, ensure_ascii=False, indent=2)
+
+        return {"status": "ok", "message": f"Đã lưu giọng '{name}' thành công."}
+
+    except Exception as e:
+        tb = traceback.format_exc()
+        print(f"[SAVE VOICE ERROR] {tb}", flush=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/voices/delete")
+async def voices_delete(request: Request):
+    body = await request.json()
+    name = body.get("name", "").strip()
+
+    if not name:
+        raise HTTPException(status_code=400, detail="Name is required")
+
+    custom_path = os.path.join(BASE_DIR, "custom_voices.json")
+    if not os.path.exists(custom_path):
+        raise HTTPException(status_code=404, detail="Không tìm thấy thư viện giọng tùy chỉnh.")
+
+    try:
+        with open(custom_path, encoding="utf-8") as f:
+            custom_presets = json.load(f)
+
+        if name in custom_presets:
+            del custom_presets[name]
+            with open(custom_path, "w", encoding="utf-8") as f:
+                json.dump(custom_presets, f, ensure_ascii=False, indent=2)
+            return {"status": "ok", "message": f"Đã xóa giọng '{name}'."}
+        else:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy giọng '{name}' trong thư viện.")
+
+    except Exception as e:
+        tb = traceback.format_exc()
+        print(f"[DELETE VOICE ERROR] {tb}", flush=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.get("/")
 async def root():
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))

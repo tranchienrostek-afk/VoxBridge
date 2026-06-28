@@ -363,12 +363,24 @@ def _vieneu_voice_name() -> Optional[str]:
 
 
 def _load_preset_voice(name: Optional[str] = None):
-    """Load ``(voice_name, ref_codes, reserved_id)`` from the vieneu package JSON.
-
-    Reading the preset directly lets each worker drive the low-level
-    ``OnnxV3LiteEngine`` (no watermark, no per-call voice resolve).
-    """
+    """Load ``(voice_name, ref_codes, reserved_id)`` from the custom registry or vieneu package JSON."""
     import numpy as np
+    import json
+    import os
+
+    custom_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "custom_voices.json")
+    if name and os.path.exists(custom_path):
+        try:
+            with open(custom_path, encoding="utf-8") as f:
+                custom_presets = json.load(f)
+            if name in custom_presets:
+                v = custom_presets[name]
+                codes = np.asarray(v["codes"], dtype=np.int64)
+                tok = int(v["reserved_id"]) if v.get("reserved_id") is not None else None
+                return name, codes, tok
+        except Exception as e:
+            print(f"[WARN] Failed to load custom voice {name}: {e}", flush=True)
+
     import vieneu
 
     base = os.path.dirname(vieneu.__file__)
@@ -386,10 +398,11 @@ def _load_preset_voice(name: Optional[str] = None):
 
 
 def list_preset_voices() -> list:
-    """Trả danh sách giọng preset cho UI: ``[{name, gender, description, is_default}]``.
+    """Trả danh sách giọng preset cho UI: ``[{name, gender, description, is_default, is_custom}]``."""
+    import json
+    import os
 
-    Đọc cùng JSON như ``_load_preset_voice``. Fail-open: lỗi/thiếu vieneu → [].
-    """
+    voices_list = []
     try:
         import vieneu
 
@@ -399,7 +412,7 @@ def list_preset_voices() -> list:
             data = json.load(f)
         presets = data.get("presets", {})
         default = data.get("default_voice")
-        return [
+        voices_list = [
             {
                 "name": k,
                 "gender": v.get("gender", ""),
@@ -409,8 +422,25 @@ def list_preset_voices() -> list:
             for k, v in presets.items()
         ]
     except Exception as e:
-        print(f"[WARN] list_preset_voices: {e}", flush=True)
-        return []
+        print(f"[WARN] list_preset_voices (preset): {e}", flush=True)
+
+    custom_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "custom_voices.json")
+    if os.path.exists(custom_path):
+        try:
+            with open(custom_path, encoding="utf-8") as f:
+                custom_presets = json.load(f)
+            for k, v in custom_presets.items():
+                voices_list.append({
+                    "name": k,
+                    "gender": v.get("gender", ""),
+                    "description": v.get("description", "Giọng trích xuất từ YouTube"),
+                    "is_default": False,
+                    "is_custom": True
+                })
+        except Exception as e:
+            print(f"[WARN] list_preset_voices (custom): {e}", flush=True)
+
+    return voices_list
 
 
 # ---- Worker state (per process for the process pool; module-global for threads) ----

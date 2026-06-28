@@ -72,6 +72,14 @@ async function loadVoices() {
         if (!res.ok) return;
         const data = await res.json();
         gVoices = data.voices || [];
+
+        // Clear previous options
+        voiceSelect.innerHTML = '<option value="">-- Giọng mặc định --</option>';
+        const fallbackSelect = $('voiceFallbackSelect');
+        if (fallbackSelect) {
+            fallbackSelect.innerHTML = '<option value="">-- Giọng mặc định --</option>';
+        }
+
         gVoices.forEach(v => {
             const opt = document.createElement('option');
             opt.value = v.name;
@@ -83,7 +91,6 @@ async function loadVoices() {
             if (v.name === 'Ngọc Linh') {
                 optFallback.selected = true;
             }
-            const fallbackSelect = $('voiceFallbackSelect');
             if (fallbackSelect) {
                 fallbackSelect.appendChild(optFallback);
             }
@@ -1078,6 +1085,8 @@ function renderPresetVoicesAudition() {
         const gender = voice.gender === 'nam' ? '♂ Nam' : '♀ Nữ';
         
         const isCurrentlySelected = voiceSelect && voiceSelect.value === voice.name && !cloneVoiceCheck.checked;
+        const deleteBtnHtml = voice.is_custom ? 
+            `<button type="button" class="btn-delete-voice" data-voice="${escapeHtml(voice.name)}">🗑️ Xóa</button>` : '';
 
         item.innerHTML = `
             <div class="audition-info">
@@ -1085,6 +1094,7 @@ function renderPresetVoicesAudition() {
                 <div class="audition-desc">${escapeHtml(voice.description || 'Giọng preset')}</div>
             </div>
             <div class="audition-actions">
+                ${deleteBtnHtml}
                 <button type="button" class="btn-audition" data-voice="${escapeHtml(voice.name)}">Nghe thử</button>
                 <button type="button" class="btn-select-voice ${isCurrentlySelected ? 'selected-voice' : 'btn-ghost'}" data-voice="${escapeHtml(voice.name)}">
                     ${isCurrentlySelected ? 'Đã chọn' : 'Chọn'}
@@ -1099,6 +1109,12 @@ function renderPresetVoicesAudition() {
         // Chọn giọng
         const btnSelect = item.querySelector('.btn-select-voice');
         btnSelect.addEventListener('click', () => selectAuditionVoice(voice.name, false, btnSelect));
+
+        // Xóa giọng
+        if (voice.is_custom) {
+            const btnDelete = item.querySelector('.btn-delete-voice');
+            btnDelete.addEventListener('click', () => deleteCustomVoice(voice.name));
+        }
 
         grid.appendChild(item);
     });
@@ -1210,6 +1226,251 @@ function selectAuditionVoice(voiceName, isClone, clickedButton) {
     } else {
         if (cloneVoiceCheck) cloneVoiceCheck.checked = false;
         if (voiceSelect) voiceSelect.value = voiceName;
+    }
+}
+
+
+// ═══════════════════════════════════════════════
+//   Voice Extractor Modal & Logic
+// ═══════════════════════════════════════════════
+const btnOpenExtractor = $('btnOpenExtractor');
+const voiceExtractorModal = $('voiceExtractorModal');
+const btnCancelExtractor = $('btnCancelExtractor');
+const btnStartExtractor = $('btnStartExtractor');
+const btnSaveExtractor = $('btnSaveExtractor');
+const extractorUrl = $('extractorUrl');
+const extractorName = $('extractorName');
+const extractorGender = $('extractorGender');
+const extractorDesc = $('extractorDesc');
+const extractorProgressSection = $('extractorProgressSection');
+const extractorLoader = $('extractorLoader');
+const extractorPreviewSection = $('extractorPreviewSection');
+const extractorPreviewAudio = $('extractorPreviewAudio');
+const extractorPreviewText = $('extractorPreviewText');
+
+let tempSessionId = null;
+
+if (btnOpenExtractor && voiceExtractorModal) {
+    btnOpenExtractor.addEventListener('click', () => {
+        voiceExtractorModal.classList.remove('hidden');
+        resetExtractorModal();
+    });
+}
+
+if (btnCancelExtractor && voiceExtractorModal) {
+    btnCancelExtractor.addEventListener('click', () => {
+        voiceExtractorModal.classList.add('hidden');
+        if (extractorPreviewAudio) extractorPreviewAudio.pause();
+    });
+}
+
+function resetExtractorModal() {
+    extractorUrl.value = '';
+    extractorName.value = '';
+    extractorDesc.value = '';
+    extractorProgressSection.classList.add('hidden');
+    if (extractorLoader) extractorLoader.style.display = 'none';
+    extractorPreviewSection.classList.add('hidden');
+    btnStartExtractor.classList.remove('hidden');
+    btnSaveExtractor.classList.add('hidden');
+    btnStartExtractor.disabled = false;
+    btnStartExtractor.textContent = 'Trích xuất';
+    tempSessionId = null;
+
+    // Reset steps
+    ['step-download', 'step-clean', 'step-encode', 'step-preview'].forEach(id => {
+        const el = $(id);
+        if (el) {
+            el.className = 'step-pending';
+        }
+    });
+}
+
+if (btnStartExtractor) {
+    btnStartExtractor.addEventListener('click', async () => {
+        const url = extractorUrl.value.trim();
+        const name = extractorName.value.trim();
+        
+        if (!url || !name) {
+            alert('Vui lòng điền đầy đủ Link YouTube và Tên giọng nói.');
+            return;
+        }
+
+        btnStartExtractor.disabled = true;
+        btnStartExtractor.textContent = 'Đang xử lý...';
+        extractorProgressSection.classList.remove('hidden');
+        if (extractorLoader) extractorLoader.style.display = 'block';
+
+        // Start progress steps visual simulation
+        let step = 1;
+        updateStepState('step-download', 'running');
+
+        const simulateInterval = setInterval(() => {
+            if (step === 1) {
+                updateStepState('step-download', 'done');
+                updateStepState('step-clean', 'running');
+                step = 2;
+            } else if (step === 2) {
+                updateStepState('step-clean', 'done');
+                updateStepState('step-encode', 'running');
+                step = 3;
+            } else if (step === 3) {
+                updateStepState('step-encode', 'done');
+                updateStepState('step-preview', 'running');
+                step = 4;
+            }
+        }, 5000);
+
+        try {
+            const formData = new FormData();
+            formData.append('url', url);
+            
+            // Check for cookies
+            if (cookiesInput && cookiesInput.files.length > 0) {
+                formData.append('cookies', cookiesInput.files[0]);
+            } else if (currentCookieRef) {
+                formData.append('cookie_ref', currentCookieRef);
+            }
+
+            const res = await fetch('/api/voices/extract', {
+                method: 'POST',
+                body: formData
+            });
+
+            clearInterval(simulateInterval);
+
+            if (!res.ok) {
+                const err = await res.json();
+                throw new Error(err.detail || 'Không thể trích xuất giọng nói.');
+            }
+
+            const data = await res.json();
+            tempSessionId = data.temp_session_id;
+
+            // Mark all steps as done
+            ['step-download', 'step-clean', 'step-encode', 'step-preview'].forEach(id => {
+                updateStepState(id, 'done');
+            });
+
+            if (extractorLoader) extractorLoader.style.display = 'none';
+
+            // Show preview
+            extractorPreviewSection.classList.remove('hidden');
+            extractorPreviewAudio.src = data.preview_audio_url;
+            extractorPreviewAudio.load();
+            extractorPreviewText.textContent = data.preview_text;
+
+            // Show save actions
+            btnStartExtractor.classList.add('hidden');
+            btnSaveExtractor.classList.remove('hidden');
+            btnSaveExtractor.disabled = false;
+            btnSaveExtractor.textContent = 'Lưu vào thư viện';
+
+        } catch (err) {
+            clearInterval(simulateInterval);
+            if (extractorLoader) extractorLoader.style.display = 'none';
+            btnStartExtractor.disabled = false;
+            btnStartExtractor.textContent = 'Thử lại';
+            
+            // Mark running step as error
+            if (step === 1) updateStepState('step-download', 'error');
+            else if (step === 2) updateStepState('step-clean', 'error');
+            else if (step === 3) updateStepState('step-encode', 'error');
+            else if (step === 4) updateStepState('step-preview', 'error');
+
+            alert(err.message || 'Lỗi khi trích xuất giọng nói.');
+        }
+    });
+}
+
+function updateStepState(stepId, state) {
+    const el = $(stepId);
+    if (!el) return;
+    if (state === 'running') {
+        el.className = 'step-running';
+    } else if (state === 'done') {
+        el.className = 'step-done';
+    } else if (state === 'error') {
+        el.className = 'step-error';
+    } else {
+        el.className = 'step-pending';
+    }
+}
+
+if (btnSaveExtractor) {
+    btnSaveExtractor.addEventListener('click', async () => {
+        const name = extractorName.value.trim();
+        const gender = extractorGender.value;
+        const desc = extractorDesc.value.trim();
+
+        if (!tempSessionId || !name) return;
+
+        btnSaveExtractor.disabled = true;
+        btnSaveExtractor.textContent = 'Đang lưu...';
+
+        try {
+            const res = await fetch('/api/voices/save', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    temp_session_id: tempSessionId,
+                    name: name,
+                    gender: gender,
+                    description: desc
+                })
+            });
+
+            if (!res.ok) {
+                const err = await res.json();
+                throw new Error(err.detail || 'Không thể lưu giọng nói.');
+            }
+
+            // Close modal
+            voiceExtractorModal.classList.add('hidden');
+            if (extractorPreviewAudio) extractorPreviewAudio.pause();
+
+            // Reload dropdown
+            await loadVoices();
+
+            // Select it in form
+            if (voiceSelect) {
+                voiceSelect.value = name;
+            }
+
+            alert(`Đã lưu giọng nói '${name}' thành công và cấu hình cho dự án!`);
+
+        } catch (err) {
+            btnSaveExtractor.disabled = false;
+            btnSaveExtractor.textContent = 'Lưu vào thư viện';
+            alert(err.message || 'Lỗi khi lưu giọng nói.');
+        }
+    });
+}
+
+async function deleteCustomVoice(voiceName) {
+    if (!confirm(`Bạn có chắc muốn xóa giọng '${voiceName}' khỏi thư viện?`)) return;
+
+    try {
+        const res = await fetch('/api/voices/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: voiceName })
+        });
+
+        if (!res.ok) {
+            const err = await res.json();
+            throw new Error(err.detail || 'Không thể xóa giọng nói.');
+        }
+
+        // Reload voice dropdown and audition grid
+        await loadVoices();
+        
+        // Re-render Audition Grid if it's open
+        renderPresetVoicesAudition();
+        
+        alert(`Đã xóa giọng '${voiceName}' thành công.`);
+    } catch (err) {
+        alert(err.message || 'Lỗi khi xóa giọng nói.');
     }
 }
 

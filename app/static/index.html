@@ -196,7 +196,10 @@
 
                 <!-- Voice preset selection (VieNeu only) -->
                 <div class="input-group" id="voiceSelectGroup">
-                    <label for="voiceSelect">Giọng VieNeu</label>
+                    <div class="voice-select-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+                        <label for="voiceSelect" style="margin-bottom: 0;">Giọng VieNeu</label>
+                        <button type="button" id="btnOpenExtractor" class="btn-ghost" style="padding: 2px 8px; font-size: 0.8rem; margin: 0; border: 1px dashed rgba(255,255,255,0.2); border-radius: 4px; background: rgba(255,255,255,0.05); color: #a78bfa;">➕ Trích xuất giọng mới</button>
+                    </div>
                     <div class="select-wrapper">
                         <select id="voiceSelect" name="voice">
                             <option value="">-- Giọng mặc định --</option>
@@ -647,6 +650,74 @@
         <footer class="footer">
             <p>Powered by Whisper AI · VieNeu TTS · FastAPI</p>
         </footer>
+    </div>
+
+    <!-- Voice Extractor Modal -->
+    <div id="voiceExtractorModal" class="modal-backdrop hidden">
+        <div class="modal-card card">
+            <div class="card-glow"></div>
+            <h2 class="card-title">
+                <span class="card-icon">🎙️</span>
+                Trích xuất giọng nói mới từ YouTube
+            </h2>
+            <p class="modal-subtitle">Trích xuất đặc trưng âm sắc (AI Voice Cloning) và lưu vào thư viện riêng của bạn.</p>
+
+            <form id="voiceExtractorForm" onsubmit="event.preventDefault();">
+                <div class="input-group">
+                    <label for="extractorUrl">Link video YouTube chứa giọng nói:</label>
+                    <input type="url" id="extractorUrl" placeholder="Ví dụ: https://www.youtube.com/watch?v=..." required>
+                    <div class="checkbox-hint">Hệ thống sẽ tự động tải 30 giây audio từ video để trích xuất giọng đọc.</div>
+                </div>
+
+                <div class="input-group">
+                    <label for="extractorName">Tên giọng nói:</label>
+                    <input type="text" id="extractorName" placeholder="Đặt một cái tên dễ nhớ (ví dụ: Giọng Thầy Giáo, Khoa Pug...)" required>
+                </div>
+
+                <div style="display: flex; gap: 1rem; margin-bottom: 1rem;">
+                    <div class="input-group" style="flex: 1; margin-bottom: 0;">
+                        <label for="extractorGender">Giới tính:</label>
+                        <div class="select-wrapper">
+                            <select id="extractorGender">
+                                <option value="male">Nam ♂</option>
+                                <option value="female">Nữ ♀</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="input-group" style="flex: 2; margin-bottom: 0;">
+                        <label for="extractorDesc">Mô tả (tùy chọn):</label>
+                        <input type="text" id="extractorDesc" placeholder="Ví dụ: Giọng ấm áp, truyền cảm, nói chậm">
+                    </div>
+                </div>
+
+                <!-- Progress Steps Section -->
+                <div id="extractorProgressSection" class="extractor-progress hidden">
+                    <h3 class="progress-title" style="margin-top: 1rem; margin-bottom: 0.5rem; font-size: 0.95rem; color: #e2e8f0;">Tiến trình trích xuất:</h3>
+                    <ul class="progress-steps-list" style="list-style: none; padding-left: 0; margin-bottom: 1rem;">
+                        <li id="step-download" class="step-pending" style="margin-bottom: 0.35rem; font-size: 0.9rem;">📥 Tải âm thanh từ YouTube</li>
+                        <li id="step-clean" class="step-pending" style="margin-bottom: 0.35rem; font-size: 0.9rem;">🧹 Phân tích lọc nhiễu</li>
+                        <li id="step-encode" class="step-pending" style="margin-bottom: 0.35rem; font-size: 0.9rem;">🧬 Trích xuất âm sắc AI (Zero-shot)</li>
+                        <li id="step-preview" class="step-pending" style="margin-bottom: 0.35rem; font-size: 0.9rem;">🎧 Tạo tệp nghe thử tiếng Việt</li>
+                    </ul>
+                    <div id="extractorLoader" class="loader-spinner" style="display: none; margin: 15px auto;"></div>
+                </div>
+
+                <!-- Preview Area -->
+                <div id="extractorPreviewSection" class="extractor-preview hidden">
+                    <div class="preview-header" style="font-weight: 600; color: #a78bfa; margin-top: 1rem;">🎉 Đã trích xuất thành công! Nghe thử:</div>
+                    <audio id="extractorPreviewAudio" controls style="width: 100%; margin: 10px 0; border-radius: 8px;"></audio>
+                    <div class="preview-text-box" style="background: rgba(255,255,255,0.05); padding: 8px 12px; border-radius: 6px; font-size: 0.85rem; border: 1px solid rgba(255,255,255,0.1);">
+                        <strong>Nội dung:</strong> <span id="extractorPreviewText" style="color: #cbd5e1;"></span>
+                    </div>
+                </div>
+
+                <div class="modal-actions" style="margin-top: 1.5rem; display: flex; justify-content: flex-end; gap: 1rem;">
+                    <button type="button" id="btnCancelExtractor" class="btn-secondary" style="margin: 0; padding: 10px 20px;">Hủy</button>
+                    <button type="button" id="btnStartExtractor" class="btn-primary" style="margin: 0; padding: 10px 20px;">Trích xuất</button>
+                    <button type="button" id="btnSaveExtractor" class="btn-primary hidden" style="margin: 0; padding: 10px 20px; background: #10b981; border-color: #10b981;">Lưu vào thư viện</button>
+                </div>
+            </form>
+        </div>
     </div>
 
     <script src="/static/app.js?v=ai-auto-2"></script>
