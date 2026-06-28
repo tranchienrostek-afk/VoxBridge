@@ -1349,7 +1349,7 @@ async def voices_extract(
     cookie_ref: Optional[str] = Form(None),
     cookies: Optional[UploadFile] = File(None),
 ):
-    from app.preview import download_preview_audio
+    from app.preview import init_preview_session
     from app.dub_helpers import prepare_clone_reference
     from vieneu._v3_turbo_engine.onnx_runtime_lite import OnnxV3LiteEngine
     from pydub import AudioSegment
