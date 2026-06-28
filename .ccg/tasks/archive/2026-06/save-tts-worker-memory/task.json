@@ -1,0 +1,12 @@
+{
+  "id": "save-tts-worker-memory",
+  "title": "Luu project memory ve VieNeu workers va on dinh giong TTS",
+  "status": "completed",
+  "complexity": "S",
+  "risk": "low",
+  "domain": "docs",
+  "currentPhase": "completed",
+  "nextAction": "Archive task",
+  "createdAt": "2026-06-28T15:02:22+07:00",
+  "branch": "main"
+}
