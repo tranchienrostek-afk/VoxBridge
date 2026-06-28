@@ -1202,3 +1202,233 @@ body {
     border-color: #10b981 !important;
     box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
 }
+
+/* ─── Voice Audition & Preview Panel ─── */
+.preview-panel {
+    border: 1px dashed rgba(100, 100, 200, 0.3);
+    border-radius: var(--radius-lg);
+    background: rgba(17, 17, 39, 0.7);
+    padding: 20px;
+    margin-bottom: 25px;
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
+    transition: var(--transition);
+}
+
+.preview-panel.loading-state {
+    opacity: 0.7;
+    pointer-events: none;
+    position: relative;
+    min-height: 120px;
+}
+
+.preview-panel.loading-state::after {
+    content: "Đang tải preview...";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    background: rgba(10, 10, 26, 0.85);
+    padding: 10px 20px;
+    border-radius: 999px;
+    color: var(--text-accent);
+    font-weight: bold;
+    box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
+    border: 1px solid var(--border-focus);
+}
+
+.preview-title {
+    font-size: 1.1rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin-bottom: 15px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.preview-content {
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+}
+
+.preview-subtitles {
+    background: rgba(255, 255, 255, 0.03);
+    padding: 12px 15px;
+    border-radius: var(--radius-sm);
+    border-left: 3px solid var(--text-accent);
+}
+
+.preview-sub-header {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-bottom: 6px;
+}
+
+.preview-sub-container {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.preview-sub-pair {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.preview-sub-en {
+    font-size: 0.95rem;
+    color: var(--text-secondary);
+    font-style: italic;
+}
+
+.preview-sub-vi {
+    font-size: 1rem;
+    color: var(--text-primary);
+    font-weight: 500;
+}
+
+.preview-audio-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 15px;
+    background: rgba(100, 100, 200, 0.05);
+    padding: 10px 15px;
+    border-radius: var(--radius-sm);
+}
+
+.preview-audio-label {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.preview-audio-item audio {
+    height: 32px;
+    border-radius: 999px;
+    outline: none;
+}
+
+.preview-voices-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.preview-voices-header {
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+}
+
+.audition-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.audition-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 15px;
+    border-radius: var(--radius-sm);
+    background: rgba(255, 255, 255, 0.02);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+    transition: var(--transition);
+}
+
+.audition-item:hover {
+    background: rgba(255, 255, 255, 0.04);
+}
+
+.audition-item.active-preview {
+    border-color: var(--border-focus);
+    background: rgba(102, 126, 234, 0.05);
+}
+
+.audition-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.audition-name {
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.audition-desc {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+}
+
+.audition-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.btn-audition, .btn-select-voice {
+    padding: 6px 12px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: var(--transition);
+}
+
+.btn-audition {
+    background: var(--gradient-accent);
+    color: white;
+    border: none;
+}
+
+.btn-audition:hover {
+    background: var(--gradient-accent-hover);
+}
+
+.btn-select-voice {
+    background: transparent;
+    color: var(--text-accent);
+    border: 1px solid var(--text-accent);
+}
+
+.btn-select-voice:hover {
+    background: rgba(167, 139, 250, 0.1);
+}
+
+.btn-select-voice.selected-voice {
+    background: var(--gradient-success) !important;
+    border-color: transparent !important;
+    color: white !important;
+}
+
+.audition-item.clone-item {
+    background: rgba(16, 185, 129, 0.05);
+    border-color: rgba(16, 185, 129, 0.2);
+}
+
+.audition-grid-presets {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+}
+
+@media (max-width: 600px) {
+    .audition-grid-presets {
+        grid-template-columns: 1fr;
+    }
+    .preview-audio-item {
+        flex-direction: column;
+        align-items: stretch;
+    }
+}
+

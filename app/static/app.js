@@ -471,13 +471,10 @@ function startSSE(jobId) {
         }
     });
 
-    evtSource.onerror = () => {
-        evtSource.close();
-        setTimeout(() => {
-            if (!progressCard.classList.contains('hidden')) {
-                showError('Mất kết nối với server. Hãy kiểm tra server còn chạy không.');
-            }
-        }, 3000);
+    evtSource.onerror = (err) => {
+        console.warn('SSE connection issue, browser will auto-reconnect...', err);
+        // Do not call evtSource.close() so the browser can natively reconnect
+        // If it reconnects, it will replay from log index 0, which correctly restores UI state
     };
 }
 
@@ -757,6 +754,12 @@ function resetToForm() {
     submitBtn.disabled = false;
     submitBtn.classList.remove('loading');
     currentJobId = null;
+
+    if ($('previewPanel')) $('previewPanel').classList.add('hidden');
+    if (currentPreviewAudio) {
+        currentPreviewAudio.pause();
+        currentPreviewAudio = null;
+    }
 }
 
 newJobBtn.addEventListener('click', resetToForm);
@@ -956,3 +959,257 @@ function updateCastingStatusCard(voiceCast) {
 
     card.classList.remove('hidden');
 }
+
+
+// ═══════════════════════════════════════════════
+//   Voice Audition & Preview Panel Logic
+// ═══════════════════════════════════════════════
+let previewSessionId = null;
+let currentPreviewAudio = null;
+let currentAuditionPlayingBtn = null;
+
+// Debounce helper
+let initPreviewTimeout = null;
+function debouncedInitPreview(url) {
+    clearTimeout(initPreviewTimeout);
+    initPreviewTimeout = setTimeout(() => {
+        initVoiceAudition(url);
+    }, 1200);
+}
+
+const isUdemyLink = (v) => /(^|\.)udemy\.com\//i.test(v);
+const isValidLink = (v) => isYoutubeLink(v) || isUdemyLink(v);
+
+// Add event listener to urlInput
+urlInput.addEventListener('input', () => {
+    const val = urlInput.value.trim();
+    if (isValidLink(val)) {
+        debouncedInitPreview(val);
+    } else {
+        const previewPanel = $('previewPanel');
+        if (previewPanel) previewPanel.classList.add('hidden');
+    }
+});
+
+async function initVoiceAudition(url) {
+    const previewPanel = $('previewPanel');
+    if (!previewPanel) return;
+
+    previewPanel.classList.remove('hidden');
+    previewPanel.classList.add('loading-state');
+
+    // Stop current playing audio
+    if (currentPreviewAudio) {
+        currentPreviewAudio.pause();
+        currentPreviewAudio = null;
+    }
+    if (currentAuditionPlayingBtn) {
+        currentAuditionPlayingBtn.textContent = 'Nghe thử';
+        currentAuditionPlayingBtn.disabled = false;
+        currentAuditionPlayingBtn = null;
+    }
+
+    // Prepare FormData with cookies
+    const formData = new FormData();
+    formData.append('url', url);
+    if (cookiesInput.files.length > 0) {
+        formData.append('cookies', cookiesInput.files[0]);
+    } else if (currentCookieRef) {
+        formData.append('cookie_ref', currentCookieRef);
+    }
+
+    try {
+        const res = await fetch('/api/preview/init', {
+            method: 'POST',
+            body: formData
+        });
+        if (!res.ok) {
+            const err = await res.json();
+            throw new Error(err.detail || 'Không thể khởi tạo phiên thử giọng.');
+        }
+
+        const data = await res.json();
+        previewSessionId = data.session_id;
+
+        // Render subtitles preview
+        const subContainer = $('previewSubtextContainer');
+        if (subContainer) {
+            subContainer.innerHTML = '';
+            data.segments.forEach(seg => {
+                const pair = document.createElement('div');
+                pair.className = 'preview-sub-pair';
+                pair.innerHTML = `
+                    <div class="preview-sub-en">🇬🇧 English: ${escapeHtml(seg.text)}</div>
+                    <div class="preview-sub-vi">🇻🇳 Tiếng Việt: ${escapeHtml(seg.translation)}</div>
+                `;
+                subContainer.appendChild(pair);
+            });
+        }
+
+        // Setup original audio player
+        const originalAudio = $('previewOriginalAudio');
+        if (originalAudio) {
+            originalAudio.src = data.original_audio_url;
+            originalAudio.load();
+        }
+
+        // Render preset voices list
+        renderPresetVoicesAudition();
+
+        // Setup Clone Voice action
+        setupCloneVoiceAudition();
+
+    } catch (err) {
+        console.error('[PREVIEW]', err);
+        previewPanel.classList.add('hidden');
+    } finally {
+        previewPanel.classList.remove('loading-state');
+    }
+}
+
+function renderPresetVoicesAudition() {
+    const grid = $('auditionGridPresets');
+    if (!grid) return;
+    grid.innerHTML = '';
+
+    gVoices.forEach(voice => {
+        const item = document.createElement('div');
+        item.className = 'audition-item';
+        const gender = voice.gender === 'nam' ? '♂ Nam' : '♀ Nữ';
+        
+        const isCurrentlySelected = voiceSelect && voiceSelect.value === voice.name && !cloneVoiceCheck.checked;
+
+        item.innerHTML = `
+            <div class="audition-info">
+                <div class="audition-name">${gender} - ${escapeHtml(voice.name)}</div>
+                <div class="audition-desc">${escapeHtml(voice.description || 'Giọng preset')}</div>
+            </div>
+            <div class="audition-actions">
+                <button type="button" class="btn-audition" data-voice="${escapeHtml(voice.name)}">Nghe thử</button>
+                <button type="button" class="btn-select-voice ${isCurrentlySelected ? 'selected-voice' : 'btn-ghost'}" data-voice="${escapeHtml(voice.name)}">
+                    ${isCurrentlySelected ? 'Đã chọn' : 'Chọn'}
+                </button>
+            </div>
+        `;
+
+        // Nghe thử
+        const btnAudition = item.querySelector('.btn-audition');
+        btnAudition.addEventListener('click', () => auditionVoice(voice.name, false, btnAudition));
+
+        // Chọn giọng
+        const btnSelect = item.querySelector('.btn-select-voice');
+        btnSelect.addEventListener('click', () => selectAuditionVoice(voice.name, false, btnSelect));
+
+        grid.appendChild(item);
+    });
+}
+
+function setupCloneVoiceAudition() {
+    const btnAuditionClone = $('btnAuditionClone');
+    const btnSelectClone = $('btnSelectClone');
+
+    if (!btnAuditionClone || !btnSelectClone) return;
+
+    // Reset classes
+    btnSelectClone.className = 'btn-select-voice btn-ghost';
+    btnSelectClone.textContent = 'Chọn';
+    if (cloneVoiceCheck && cloneVoiceCheck.checked) {
+        btnSelectClone.className = 'btn-select-voice selected-voice';
+        btnSelectClone.textContent = 'Đã chọn';
+    }
+
+    // Unbind previous by replacing nodes
+    const newBtnAudition = btnAuditionClone.cloneNode(true);
+    const newBtnSelect = btnSelectClone.cloneNode(true);
+    btnAuditionClone.parentNode.replaceChild(newBtnAudition, btnAuditionClone);
+    btnSelectClone.parentNode.replaceChild(newBtnSelect, btnSelectClone);
+
+    newBtnAudition.addEventListener('click', () => auditionVoice(null, true, newBtnAudition));
+    newBtnSelect.addEventListener('click', () => selectAuditionVoice(null, true, newBtnSelect));
+}
+
+async function auditionVoice(voiceName, isClone, clickedButton) {
+    if (!previewSessionId) return;
+
+    // Stop current playing audio
+    if (currentPreviewAudio) {
+        currentPreviewAudio.pause();
+        currentPreviewAudio = null;
+    }
+
+    if (currentAuditionPlayingBtn) {
+        currentAuditionPlayingBtn.textContent = 'Nghe thử';
+        currentAuditionPlayingBtn.disabled = false;
+    }
+
+    clickedButton.disabled = true;
+    clickedButton.textContent = 'Đang tạo...';
+    currentAuditionPlayingBtn = clickedButton;
+
+    try {
+        const res = await fetch('/api/preview/synthesize', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                session_id: previewSessionId,
+                voice_name: voiceName,
+                clone_voice: isClone,
+                tts_engine: 'vieneu'
+            })
+        });
+
+        if (!res.ok) {
+            const err = await res.json();
+            throw new Error(err.detail || 'Không thể tạo âm thanh nghe thử.');
+        }
+
+        const data = await res.json();
+        clickedButton.textContent = '▶ Đang phát';
+
+        // Play the audio
+        const audio = new Audio(data.audio_url);
+        currentPreviewAudio = audio;
+        
+        audio.onended = () => {
+            clickedButton.textContent = 'Nghe thử';
+            clickedButton.disabled = false;
+            currentPreviewAudio = null;
+            currentAuditionPlayingBtn = null;
+        };
+
+        audio.onerror = () => {
+            clickedButton.textContent = 'Lỗi phát';
+            clickedButton.disabled = false;
+            currentPreviewAudio = null;
+            currentAuditionPlayingBtn = null;
+        };
+
+        await audio.play();
+
+    } catch (err) {
+        alert(err.message || 'Lỗi khi tạo audio thử giọng.');
+        clickedButton.textContent = 'Thử lại';
+        clickedButton.disabled = false;
+        currentAuditionPlayingBtn = null;
+    }
+}
+
+function selectAuditionVoice(voiceName, isClone, clickedButton) {
+    // Reset all selection buttons on UI
+    document.querySelectorAll('.btn-select-voice').forEach(btn => {
+        btn.className = 'btn-select-voice btn-ghost';
+        btn.textContent = 'Chọn';
+    });
+
+    clickedButton.className = 'btn-select-voice selected-voice';
+    clickedButton.textContent = 'Đã chọn';
+
+    if (isClone) {
+        if (cloneVoiceCheck) cloneVoiceCheck.checked = true;
+        if (voiceSelect) voiceSelect.value = ''; // default
+    } else {
+        if (cloneVoiceCheck) cloneVoiceCheck.checked = false;
+        if (voiceSelect) voiceSelect.value = voiceName;
+    }
+}
+

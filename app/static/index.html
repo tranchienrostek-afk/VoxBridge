@@ -85,6 +85,52 @@
                     </div>
                 </div>
 
+                <!-- Voice Audition Panel (Preview) -->
+                <div class="preview-panel hidden" id="previewPanel">
+                    <h3 class="preview-title">
+                        <span class="preview-icon">🎧</span> Nghe thử &amp; Chọn giọng đọc
+                    </h3>
+                    <div class="preview-content">
+                        <!-- Subtitles Preview -->
+                        <div class="preview-subtitles">
+                            <div class="preview-sub-header">2 câu đầu tiên của bài học:</div>
+                            <div id="previewSubtextContainer" class="preview-sub-container">
+                                <!-- Rendered dynamically: Eng vs Vi -->
+                            </div>
+                        </div>
+
+                        <!-- Original Audio Player -->
+                        <div class="preview-audio-item">
+                            <span class="preview-audio-label">🔊 Giọng gốc từ video:</span>
+                            <audio id="previewOriginalAudio" controls preload="none"></audio>
+                        </div>
+
+                        <!-- Voices Audition Grid -->
+                        <div class="preview-voices-section">
+                            <div class="preview-voices-header">Nghe thử &amp; lựa chọn giọng lồng tiếng:</div>
+                            
+                            <div class="audition-grid">
+                                <!-- Voice Cloning -->
+                                <div class="audition-item clone-item" id="auditionCloneItem">
+                                    <div class="audition-info">
+                                        <div class="audition-name">🤖 Clone giọng gốc</div>
+                                        <div class="audition-desc">Lồng tiếng bằng chất giọng tương tự như người nói gốc</div>
+                                    </div>
+                                    <div class="audition-actions">
+                                        <button type="button" class="btn-audition btn-secondary" id="btnAuditionClone">Nghe thử</button>
+                                        <button type="button" class="btn-select-voice btn-ghost" id="btnSelectClone">Chọn</button>
+                                    </div>
+                                </div>
+                                
+                                <!-- Preset Voices -->
+                                <div class="audition-grid-presets" id="auditionGridPresets">
+                                    <!-- Populated dynamically -->
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- AI Auto checkbox -->
                 <div class="ai-auto-box" id="aiAutoBox">
                     <div class="checkbox-group">

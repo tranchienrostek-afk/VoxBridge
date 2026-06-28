@@ -710,13 +710,25 @@ async def run_job(job: Job):
                 performance_plan = await run_casting_pipeline(job, segments, translations)
 
             # Start TTS synthesis in parallel in the background
-            from app.dubbing import synthesize_tts_parallel
-            from app.dub_helpers import set_preset_voice as _set_preset_voice, force_thread_pool as _force_thread_pool
+            from app.dubbing import _job_scoped_voice_name, synthesize_tts_parallel
+            from app.dub_helpers import force_thread_pool as _force_thread_pool, warm_vieneu_pool as _warm_vieneu_pool
             async def bg_tts():
-                if not job.multi_voice_cast and job.voice and job.tts_engine == "vieneu":
+                if job.clone_voice and job.tts_engine == "vieneu":
+                    print(f"[VOICE] Job {job.id[:8]}: clone voice requires source audio; TTS will run after download", flush=True)
+                    return None
+                single_voice_name = _job_scoped_voice_name(
+                    job.voice or (job.voice_fallback if performance_plan is not None else None),
+                    job.tts_engine,
+                    performance_plan,
+                    job.clone_voice,
+                )
+                if job.tts_engine == "vieneu":
                     _force_thread_pool()
-                    print(f"[VOICE] Job {job.id[:8]}: preset={job.voice!r}", flush=True)
-                    await asyncio.get_running_loop().run_in_executor(None, _set_preset_voice, job.voice)
+                    if single_voice_name:
+                        print(f"[VOICE] Job {job.id[:8]}: preset={single_voice_name!r} (job-scoped)", flush=True)
+                    else:
+                        print(f"[VOICE] Job {job.id[:8]}: no preset (multi={job.multi_voice_cast}, voice={job.voice!r})", flush=True)
+                    await asyncio.get_running_loop().run_in_executor(None, _warm_vieneu_pool)
                 else:
                     print(f"[VOICE] Job {job.id[:8]}: no preset (multi={job.multi_voice_cast}, voice={job.voice!r})", flush=True)
                 return await synthesize_tts_parallel(
@@ -727,6 +739,7 @@ async def run_job(job: Job):
                     progress_callback=progress_cb,
                     engine=job.tts_engine,
                     performance_plan=performance_plan,
+                    voice_name=single_voice_name,
                 )
             tts_task = asyncio.create_task(bg_tts())
 
@@ -1166,7 +1179,7 @@ async def stream_job(job_id: str):
                 }
                 break
 
-            await job.wait_for_update(timeout=15.0)
+            await job.wait_for_update(timeout=5.0)
             if last_log_idx == len(job.logs):
                 yield {
                     "event": "progress",
@@ -1198,6 +1211,136 @@ async def download_file(filename: str):
     else:
         media_type = "video/mp4"
     return FileResponse(str(filepath), media_type=media_type, filename=filepath.name)
+
+
+@app.post("/api/preview/init")
+async def preview_init(
+    url: str = Form(...),
+    cookie_ref: Optional[str] = Form(None),
+    cookies: Optional[UploadFile] = File(None),
+):
+    """
+    Starts a preview session: fetches subtitles or transcribes 1-2 sentences,
+    slices original audio, and returns text and original audio URL.
+    """
+    from app.preview import init_preview_session
+    import uuid
+
+    if not url or not url.strip():
+        raise HTTPException(status_code=400, detail="URL is required")
+    raw_url = url.strip()
+
+    # Determine source
+    if is_youtube_url(raw_url):
+        source = "youtube"
+    elif is_udemy_url(raw_url):
+        source = "udemy"
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="URL phải thuộc udemy.com/fpt.udemy.com hoặc youtube.com.",
+        )
+
+    session_id = str(uuid.uuid4())[:8]
+    preview_dir = os.path.join(BASE_DIR, "temp_runs", f"preview_{session_id}")
+    
+    cookies_file = None
+    user_agent = None
+
+    if cookies and cookies.filename:
+        cookies_file = os.path.join(COOKIES_DIR, f"cookies_preview_{session_id}.txt")
+        content = await cookies.read(MAX_COOKIE_UPLOAD_BYTES + 1)
+        if len(content) > MAX_COOKIE_UPLOAD_BYTES:
+            raise HTTPException(status_code=400, detail="cookies.txt upload is too large.")
+        with open(cookies_file, "wb") as handle:
+            handle.write(content)
+        try:
+            os.chmod(cookies_file, 0o600)
+        except OSError:
+            pass
+    elif cookie_ref:
+        cookie_info = cookie_refs.get(cookie_ref)
+        if cookie_info and os.path.exists(cookie_info["path"]):
+            cookies_file = cookie_info["path"]
+            user_agent = cookie_info.get("user_agent")
+    elif source == "udemy":
+        raise HTTPException(
+            status_code=400,
+            detail="Cần tạo cookies.txt trên dashboard hoặc upload file cookies.txt để thử giọng Udemy.",
+        )
+
+    try:
+        res = await init_preview_session(
+            url=raw_url,
+            work_dir=preview_dir,
+            cookies_file=cookies_file,
+            user_agent=user_agent
+        )
+        return {
+            "status": "ok",
+            "session_id": session_id,
+            "segments": res["segments"],
+            "original_audio_url": f"/api/preview/audio/{session_id}/original.wav",
+            "duration": res["duration"]
+        }
+    except Exception as e:
+        tb = traceback.format_exc()
+        print(f"[PREVIEW ERROR] {tb}", flush=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/preview/synthesize")
+async def preview_synthesize(request: Request):
+    """
+    Generates preview for a specific voice or cloned voice.
+    """
+    from app.preview import synthesize_preview
+    body = await request.json()
+    session_id = body.get("session_id")
+    voice_name = body.get("voice_name")
+    tts_engine = body.get("tts_engine", "vieneu")
+    clone_voice = body.get("clone_voice", False)
+
+    if not session_id or (not voice_name and not clone_voice):
+        raise HTTPException(status_code=400, detail="Missing required fields")
+
+    preview_dir = os.path.join(BASE_DIR, "temp_runs", f"preview_{session_id}")
+    if not os.path.exists(preview_dir):
+        raise HTTPException(status_code=404, detail="Preview session not found")
+
+    try:
+        out_path = await synthesize_preview(
+            work_dir=preview_dir,
+            voice_name=voice_name,
+            tts_engine=tts_engine,
+            clone_voice=clone_voice
+        )
+        filename = os.path.basename(out_path)
+        return {
+            "status": "ok",
+            "audio_url": f"/api/preview/audio/{session_id}/{filename}"
+        }
+    except Exception as e:
+        tb = traceback.format_exc()
+        print(f"[PREVIEW SYNTH ERROR] {tb}", flush=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/preview/audio/{session_id}/{filename}")
+async def preview_audio(session_id: str, filename: str):
+    """
+    Serves a preview audio clip.
+    """
+    # Prevent directory traversal
+    preview_root = Path(BASE_DIR) / "temp_runs"
+    filepath = (preview_root / f"preview_{session_id}" / filename).resolve()
+    try:
+        filepath.relative_to(preview_root)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid path")
+
+    if not filepath.is_file():
+        raise HTTPException(status_code=404, detail="Audio file not found")
+
+    return FileResponse(str(filepath), media_type="audio/wav", filename=filepath.name)
 
 
 @app.get("/")

@@ -393,6 +393,8 @@ async def dub_video(
         if ffmpeg_dir not in current_path.split(os.pathsep):
             os.environ["PATH"] = ffmpeg_dir + os.pathsep + current_path
 
+    prosody_ctx = None
+
     async def emit(stage, pct, msg, meta=None):
         if progress_callback:
             if meta:
@@ -632,6 +634,8 @@ async def dub_video(
             results, segments, translations,
             ffmpeg_exe=ffmpeg_exe, work_dir=work_dir,
             engine=tts_engine,
+            prosody_ctx=prosody_ctx,
+            max_tempo=_effective_max_tempo,
             voice_name=locals().get("single_voice_name"),
         )
 
