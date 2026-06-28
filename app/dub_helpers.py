@@ -338,6 +338,24 @@ def _vieneu_worker_count() -> int:
     return max(1, min(cpu // 2, 1))
 
 
+def _vieneu_stretch_worker_count(tts_workers: Optional[int] = None) -> int:
+    """Number of concurrent ffmpeg stretch jobs during TTS.
+
+    Stretching is quick, but every ffmpeg subprocess raises peak memory while
+    VieNeu ONNX engines are resident. Default is capped at 2.
+    """
+    env = os.environ.get("VIENEU_STRETCH_WORKERS")
+    if env:
+        try:
+            n = int(env)
+            if n > 0:
+                return n
+        except ValueError:
+            pass
+    workers = tts_workers if tts_workers and tts_workers > 0 else _vieneu_worker_count()
+    return max(1, min(workers, 2))
+
+
 def _vieneu_voice_name() -> Optional[str]:
     """Preset voice id (override with VIENEU_VOICE); None → package default."""
     name = os.environ.get("VIENEU_VOICE", "").strip()
@@ -789,6 +807,7 @@ async def synthesize_tts(
     outfile: str,
     engine: str = "vieneu",
     voice_directive: Optional["VoiceDirective"] = None,
+    voice_name: Optional[str] = None,
 ) -> bool:
     """Synthesize Vietnamese speech to *outfile* (48 kHz WAV).
 
@@ -802,6 +821,8 @@ async def synthesize_tts(
         token = None
         if voice_directive is not None:
             codes, token = resolve_voice_codes(voice_directive.voice_name)
+        elif voice_name:
+            codes, token = resolve_voice_codes(voice_name)
 
         # Two attempts: if a process pool breaks (e.g. spawn issues), the first
         # failure rebuilds it as a thread pool and the second uses that.
@@ -854,6 +875,7 @@ async def synthesize_and_fit(
     prosody_ctx: "prosody.ProsodyContext | None" = None,
     max_tempo: float = MAX_TEMPO,
     voice_directive: Optional["VoiceDirective"] = None,
+    voice_name: Optional[str] = None,
 ) -> Optional[Tuple[int, int, str, float, dict]]:
     """Synthesize one segment then time-stretch to fit the original slot.
 
@@ -886,7 +908,8 @@ async def synthesize_and_fit(
     if (clean_text.startswith("[") and clean_text.endswith("]")) or (clean_text.startswith("(") and clean_text.endswith(")")):
         return None
 
-    voice_slug = get_voice_slug(voice_directive.voice_name) if (voice_directive and voice_directive.voice_name) else None
+    selected_voice_name = voice_directive.voice_name if (voice_directive and voice_directive.voice_name) else voice_name
+    voice_slug = get_voice_slug(selected_voice_name) if selected_voice_name else None
     if voice_slug:
         temp_vi_out = os.path.join(work_dir, f"temp_vi_{idx}_{voice_slug}.wav")
     else:
@@ -897,7 +920,13 @@ async def synthesize_and_fit(
     else:
         tts_success = False
         for _retry in range(3):
-            ok = await synthesize_tts(translated_text, temp_vi_out, engine=engine, voice_directive=voice_directive)
+            ok = await synthesize_tts(
+                translated_text,
+                temp_vi_out,
+                engine=engine,
+                voice_directive=voice_directive,
+                voice_name=voice_name,
+            )
             if ok:
                 tts_success = True
                 break
@@ -1133,10 +1162,10 @@ def overlay_segments(
 # ---------------------------------------------------------------------------
 
 SIDECHAIN_FILTER = (
-    "[0:a]volume=0.30[orig];"
-    "[1:a]volume=1.0,asplit=2[vi][sc];"
-    "[orig][sc]sidechaincompress=threshold=0.05:ratio=6:attack=20:release=500[duck];"
-    "[duck][vi]amix=inputs=2:duration=first,loudnorm=I=-23:tp=-1.5,alimiter=limit=-1.0dB[a]"
+    "[0:a]volume=0.15[orig];"
+    "[1:a]volume=1.8,asplit=2[vi][sc];"
+    "[orig][sc]sidechaincompress=threshold=0.05:ratio=8:attack=15:release=400[duck];"
+    "[duck][vi]amix=inputs=2:duration=first,loudnorm=I=-16:tp=-1.0,alimiter=limit=-0.5dB[a]"
 )
 
 
@@ -1527,4 +1556,3 @@ def find_subtitle_file(directory: str, video_id: Optional[str] = None) -> Option
             return files[0]
 
     return None
-
