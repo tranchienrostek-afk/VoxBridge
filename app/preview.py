@@ -16,20 +16,151 @@ if not os.path.exists(FFMPEG_EXE):
 if not os.path.exists(FFMPEG_EXE):
     FFMPEG_EXE = "ffmpeg"
 
+def find_optimal_speech_window(subtitle_path: str) -> tuple[float, float]:
+    """
+    Parses a subtitle file (VTT/SRT) and calculates the optimal 12-15s continuous speech window.
+    Returns (start_time, end_time) of the optimal window.
+    """
+    import re
+    from app.dub_helpers import parse_subtitle_file
+
+    try:
+        segments = parse_subtitle_file(subtitle_path)
+    except Exception as e:
+        print(f"[PREVIEW OPT] Failed to parse subtitle file: {e}", flush=True)
+        return 10.0, 25.0
+
+    if not segments:
+        return 10.0, 25.0
+
+    # 1. Filter segments:
+    # Skip first 60 seconds (intro) and last 60 seconds (outro) if the video is long enough
+    video_dur = segments[-1]["end"]
+    skip_start = 60.0 if video_dur > 180.0 else 10.0
+    skip_end = video_dur - 60.0 if video_dur > 180.0 else video_dur - 10.0
+
+    filtered = []
+    garbage_words = ["music", "applause", "laughter", "cheering", "giggle", "chuckle", "snicker", "cough", "sigh"]
+    garbage_pattern = re.compile(rf"\[({ '|'.join(garbage_words) })\]|\(({ '|'.join(garbage_words) })\)", re.IGNORECASE)
+
+    for seg in segments:
+        start = seg["start"]
+        end = seg["end"]
+        text = seg["text"].strip()
+
+        # Skip if outside range
+        if start < skip_start or end > skip_end:
+            continue
+
+        # Skip noise markers
+        if not text or garbage_pattern.search(text):
+            continue
+
+        filtered.append({
+            "start": start,
+            "end": end,
+            "text": text,
+            "duration": end - start
+        })
+
+    if not filtered:
+        return 10.0, 25.0
+
+    # 2. Group continuous segments (gap < 0.8s)
+    groups = []
+    current_group = []
+
+    for seg in filtered:
+        if not current_group:
+            current_group.append(seg)
+        else:
+            prev = current_group[-1]
+            gap = seg["start"] - prev["end"]
+            if gap < 0.8:
+                current_group.append(seg)
+            else:
+                groups.append(current_group)
+                current_group = [seg]
+    if current_group:
+        groups.append(current_group)
+
+    # 3. Score windows
+    # We want a window length between 10.0 and 16.0 seconds.
+    candidates = []
+
+    for gp in groups:
+        gp_start = gp[0]["start"]
+        gp_end = gp[-1]["end"]
+        gp_dur = gp_end - gp_start
+
+        if gp_dur < 10.0:
+            continue
+
+        # If duration is within 10-18s, we treat the whole group as a candidate
+        if gp_dur <= 18.0:
+            text_all = " ".join([s["text"] for s in gp])
+            candidates.append((gp_start, gp_end, text_all))
+        else:
+            # Slide a window of 12.0s over this group
+            step = 2.0
+            win_size = 12.0
+            curr_t = gp_start
+            while curr_t + win_size <= gp_end:
+                t_end = curr_t + win_size
+                # Find all segments within [curr_t, t_end]
+                sub_segs = [s for s in gp if s["start"] >= curr_t - 0.5 and s["end"] <= t_end + 0.5]
+                if sub_segs:
+                    text_all = " ".join([s["text"] for s in sub_segs])
+                    candidates.append((curr_t, t_end, text_all))
+                curr_t += step
+
+    if not candidates:
+        if groups:
+            longest_gp = max(groups, key=lambda g: g[-1]["end"] - g[0]["start"])
+            g_start = longest_gp[0]["start"]
+            g_end = longest_gp[-1]["end"]
+            if g_end - g_start > 30.0:
+                g_end = g_start + 15.0
+            return g_start, g_end
+        return 10.0, 25.0
+
+    # 4. Rank candidates based on character density (words spoken flow)
+    best_candidate = None
+    best_score = -999999.0
+
+    for c_start, c_end, c_text in candidates:
+        dur = c_end - c_start
+        char_count = len(c_text)
+        density = char_count / dur  # chars/second
+
+        # Penalize if density is outside [10, 22] range (too slow or too fast)
+        if density < 8.0 or density > 24.0:
+            score = -100.0
+        else:
+            # We want density close to 15 chars/sec
+            score = 100.0 - abs(density - 15.0) * 5.0
+        
+        # Prefer slightly longer samples up to 14 seconds
+        score += dur * 2.0
+
+        if score > best_score:
+            best_score = score
+            best_candidate = (c_start, c_end)
+
+    if best_candidate:
+        print(f"[PREVIEW OPT] Selected optimal speech window: {best_candidate[0]:.2f}s - {best_candidate[1]:.2f}s (score={best_score:.2f})", flush=True)
+        return best_candidate
+
+    return 10.0, 25.0
+
 async def init_preview_session(
     url: str,
     work_dir: str,
     cookies_file: Optional[str] = None,
     browser_name: Optional[str] = None,
     user_agent: Optional[str] = None,
+    find_optimal: bool = False,
 ) -> Dict[str, Any]:
-    """
-    1. Downloads subtitles or transcribes a short section of the video.
-    2. Extracts the first 2 sentences.
-    3. Translates them to Vietnamese.
-    4. Slices and saves the original audio clip.
-    5. Saves metadata.json in work_dir.
-    """
     os.makedirs(work_dir, exist_ok=True)
     source = "youtube" if is_youtube_url(url) else "udemy"
 
@@ -48,26 +179,37 @@ async def init_preview_session(
     except Exception as e:
         print(f"[PREVIEW] Subtitle download failed: {e}", flush=True)
 
+    opt_start = 0.0
+    opt_end = 15.0
     segments = []
+
     if sub_file:
         try:
-            raw_segs = parse_subtitle_file(sub_file)
-            if raw_segs:
-                segments = raw_segs[:2]
+            if find_optimal:
+                opt_start, opt_end = find_optimal_speech_window(sub_file)
+                raw_segs = parse_subtitle_file(sub_file)
+                segments = [s for s in raw_segs if s["start"] >= opt_start - 0.5 and s["end"] <= opt_end + 0.5]
+                if len(segments) > 4:
+                    segments = segments[:4]
+            else:
+                raw_segs = parse_subtitle_file(sub_file)
+                if raw_segs:
+                    segments = raw_segs[:2]
+                    opt_end = segments[-1]["end"]
         except Exception as e:
             print(f"[PREVIEW] Subtitle parsing failed: {e}", flush=True)
 
-    # Step 2: If subtitles not found or empty, download a 20s audio clip and run Whisper
-    download_end_time = 15.0
-    if segments:
-        download_end_time = segments[-1]["end"]
+    if not segments and find_optimal:
+        opt_start = 100.0
+        opt_end = 130.0
 
-    # Download section audio
-    print(f"[PREVIEW] Downloading audio section up to {download_end_time + 2}s...", flush=True)
+    # Step 2: Download targeted section audio
+    print(f"[PREVIEW] Downloading audio section from {opt_start}s to {opt_end}s...", flush=True)
     temp_audio_path = await download_preview_audio(
         url=url,
         work_dir=work_dir,
-        end_time=download_end_time,
+        start_time=opt_start,
+        end_time=opt_end,
         cookies_file=cookies_file,
         browser_name=browser_name,
         user_agent=user_agent,
@@ -77,7 +219,7 @@ async def init_preview_session(
     if not temp_audio_path or not os.path.exists(temp_audio_path):
         raise RuntimeError("Không thể tải âm thanh từ video để nghe thử.")
 
-    # Convert to standard WAV if not already
+    # Convert to standard WAV
     wav_path = os.path.join(work_dir, "temp_standard.wav")
     cmd_convert = [
         FFMPEG_EXE, "-i", temp_audio_path,
@@ -97,23 +239,27 @@ async def init_preview_session(
                 None, transcribe_audio, wav_path, "tiny", "en"
             )
             raw_segs = whisper_result.get("segments", [])
+            for s in raw_segs:
+                s["start"] += opt_start
+                s["end"] += opt_start
             if raw_segs:
                 segments = raw_segs[:2]
         except Exception as e:
             print(f"[PREVIEW] Whisper transcription failed: {e}", flush=True)
 
     if not segments:
-        # Fallback empty segments if everything failed
-        segments = [{"start": 0.0, "end": 5.0, "text": "Hello, welcome to this video."}]
+        segments = [{"start": opt_start, "end": opt_start + 5.0, "text": "Hello, welcome to this video."}]
 
     # Step 4: Crop the audio clip to match segments
-    start_time = segments[0]["start"]
-    end_time = segments[-1]["end"]
+    start_time = segments[0]["start"] - opt_start
+    end_time = segments[-1]["end"] - opt_start
     
     original_wav_path = os.path.join(work_dir, "original.wav")
     try:
         sound = AudioSegment.from_wav(wav_path)
-        cropped = sound[int(start_time * 1000):int(end_time * 1000)]
+        clip_start_ms = max(0, int(start_time * 1000))
+        clip_end_ms = min(len(sound), int(end_time * 1000))
+        cropped = sound[clip_start_ms:clip_end_ms]
         cropped.export(original_wav_path, format="wav")
     except Exception as e:
         print(f"[PREVIEW] Cropping audio failed: {e}, copying full", flush=True)
@@ -133,21 +279,22 @@ async def init_preview_session(
     metadata = {
         "url": url,
         "segments": segments,
-        "start_time": start_time,
-        "end_time": end_time
+        "start_time": segments[0]["start"],
+        "end_time": segments[-1]["end"]
     }
     with open(os.path.join(work_dir, "metadata.json"), "w", encoding="utf-8") as f:
         json.dump(metadata, f, ensure_ascii=False, indent=2)
 
     return {
         "segments": segments,
-        "duration": end_time - start_time
+        "duration": segments[-1]["end"] - segments[0]["start"]
     }
 
 async def download_preview_audio(
     url: str,
     work_dir: str,
     end_time: float,
+    start_time: float = 0.0,
     cookies_file: Optional[str] = None,
     browser_name: Optional[str] = None,
     user_agent: Optional[str] = None,
@@ -155,7 +302,7 @@ async def download_preview_audio(
 ) -> Optional[str]:
     is_youtube = source == "youtube" or is_youtube_url(url)
     clean_url = url if is_youtube else rewrite_url(url)
-    section_str = f"*0-{int(end_time + 2)}"
+    section_str = f"*{int(start_time)}-{int(end_time + 2)}"
 
     cmd = [
         "yt-dlp",
@@ -194,6 +341,7 @@ async def download_preview_audio(
     for f in os.listdir(work_dir):
         if f.startswith("temp_full") and f.endswith(".wav"):
             return os.path.join(work_dir, f)
+
 
     return None
 

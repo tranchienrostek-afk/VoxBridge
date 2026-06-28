@@ -18,7 +18,7 @@ class TestCustomVoices(unittest.IsolatedAsyncioTestCase):
         # Backup existing custom_voices.json
         self.backup_path = self.custom_path + ".bak"
         if os.path.exists(self.custom_path):
-            shutil.copy2(self.custom_path, self.backup_path)
+            shutil.move(self.custom_path, self.backup_path)
             
     def tearDown(self):
         # Restore backup
@@ -96,6 +96,40 @@ class TestCustomVoices(unittest.IsolatedAsyncioTestCase):
                 shutil.rmtree(test_dir)
             except Exception:
                 pass
+
+    def test_find_optimal_speech_window(self):
+        from app.preview import find_optimal_speech_window
+        import tempfile
+
+        vtt_content = """WEBVTT
+
+00:00:10.000 --> 00:00:12.000
+[Music]
+
+00:01:10.000 --> 00:01:14.000
+I am explaining origami here.
+
+00:01:14.500 --> 00:01:18.000
+It is a very ancient art.
+
+00:01:18.500 --> 00:01:23.000
+And we can make beautiful things with it.
+
+00:01:30.000 --> 00:01:32.000
+[Applause]
+"""
+        with tempfile.NamedTemporaryFile(suffix=".vtt", delete=False, mode="w", encoding="utf-8") as f:
+            f.write(vtt_content)
+            temp_path = f.name
+
+        try:
+            start, end = find_optimal_speech_window(temp_path)
+            # The continuous speech is from 01:10 (70s) to 01:23 (83s)
+            self.assertGreaterEqual(start, 68.0)
+            self.assertLessEqual(end, 85.0)
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
 
 if __name__ == "__main__":
     unittest.main()

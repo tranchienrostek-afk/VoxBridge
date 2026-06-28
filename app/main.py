@@ -1402,37 +1402,19 @@ async def voices_extract(
         )
 
     try:
-        # Download 30s audio from 10s to 40s
-        print(f"[TRAIN] Downloading audio section up to 40s...", flush=True)
-        temp_audio_path = await download_preview_audio(
+        # Run optimal window search and targeted download/crop
+        print(f"[TRAIN] Running optimal speech window detection and targeted download...", flush=True)
+        preview_data = await init_preview_session(
             url=raw_url,
             work_dir=train_dir,
-            end_time=38.0, # downloads up to 40s
             cookies_file=cookies_file,
             user_agent=user_agent,
-            source=source
+            find_optimal=True
         )
 
-        if not temp_audio_path or not os.path.exists(temp_audio_path):
-            raise RuntimeError("Không thể tải âm thanh từ video để trích xuất.")
-
-        # Convert to standard WAV
-        wav_path = os.path.join(train_dir, "temp_standard.wav")
-        cmd_convert = [
-            FFMPEG_EXE, "-i", temp_audio_path,
-            "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
-            "-y", wav_path
-        ]
-        subprocess.run(cmd_convert, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if not os.path.exists(wav_path):
-            wav_path = temp_audio_path
-
-        # Find clean 12s reference voice
-        mock_segments = [{"start": 10.0, "end": 40.0, "text": "Speech content"}]
-        ref_path = prepare_clone_reference(wav_path, mock_segments, train_dir, target_s=12.0)
-        if not ref_path or not os.path.exists(ref_path):
-            ref_path = os.path.join(train_dir, "reference_voice.wav")
-            shutil.copy2(wav_path, ref_path)
+        ref_path = os.path.join(train_dir, "original.wav")
+        if not os.path.exists(ref_path):
+            raise RuntimeError("Không thể tạo tệp âm thanh gốc để trích xuất.")
 
         # Run ONNX V3 Lite Engine to encode reference voice
         loop = asyncio.get_running_loop()
