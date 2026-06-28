@@ -156,6 +156,40 @@ class TestQualityMetrics(unittest.TestCase):
         self.assertEqual(missing["missing_count"], 0)
         self.assertEqual(missing["missing_rate"], 0.0)
 
+    @patch("app.quality_metrics.load_artifact")
+    @patch("os.path.exists")
+    def test_run_all_quality_metrics_translation_errors(self, mock_exists, mock_load):
+        """Test that translation errors in cue_timeline are detected by run_all_quality_metrics."""
+        mock_timeline = [
+            {
+                "idx": 0,
+                "text_en": "Hello world",
+                "text_vi": "Hello world",  # english_unchanged
+                "segment_start_ms": 1000,
+                "actual_audio_start_ms": 1050,
+                "actual_audio_end_ms": 2000,
+                "is_non_speech": False
+            },
+            {
+                "idx": 1,
+                "text_en": "This is a test",
+                "text_vi": "",  # missing_translation
+                "segment_start_ms": 3000,
+                "actual_audio_start_ms": 3250,
+                "actual_audio_end_ms": 4500,
+                "is_non_speech": False
+            }
+        ]
+        mock_load.side_effect = lambda run_dir, name: mock_timeline if name == "cue_timeline" else None
+        mock_exists.return_value = False
+        
+        res = run_all_quality_metrics("dummy_run_dir")
+        t_quality = res["translation_quality"]
+        self.assertEqual(t_quality["status"], "ok")
+        self.assertEqual(t_quality["english_unchanged"], 1)
+        self.assertEqual(t_quality["missing"], 1)
+        self.assertEqual(t_quality["total_speech_cues"], 2)
+
     def test_split_non_speech_from_speech(self):
         """Test split_non_speech_from_speech splits bracketed effects from text."""
         from app.dub_helpers import split_non_speech_from_speech
@@ -247,13 +281,21 @@ class TestSuccessGates(unittest.TestCase):
         _spec.loader.exec_module(_mod)
         cls.check_gates = staticmethod(_mod.check_success_gates)
 
-    def _ok_metrics(self, lufs=-22.0, tp=-3.0, clips=0, closeup_v=0, normal_v=0, missing=0, overflow=0):
+    def _ok_metrics(self, lufs=-22.0, tp=-3.0, clips=0, closeup_v=0, normal_v=0, missing=0, overflow=0, t_unchanged=0, t_missing=0, t_status="ok"):
         return {
             "loudness": {"status": "ok", "integrated_loudness": lufs, "true_peak": tp},
             "clipping": {"status": "ok", "clipping_count": clips},
             "sync_offset": {"status": "ok", "violations_closeup": closeup_v, "violations_normal": normal_v},
             "missing_line": {"status": "ok", "missing_count": missing},
             "tempo_overflow": {"status": "ok", "overflow_count": overflow},
+            "translation_quality": {
+                "status": t_status,
+                "english_unchanged": t_unchanged,
+                "missing": t_missing,
+                "leakage": 0,
+                "over_budget": 0,
+                "total_speech_cues": 10
+            }
         }
 
     def test_pass_when_all_gates_ok(self):
@@ -302,3 +344,19 @@ class TestSuccessGates(unittest.TestCase):
         gates = self.check_gates(metrics)
         self.assertEqual(gates["decision"], "FAIL",
                          "Khi có FAIL thật, không được downgrade xuống INSUFFICIENT_DATA")
+
+    def test_fail_on_translation_english_unchanged(self):
+        gates = self.check_gates(self._ok_metrics(t_unchanged=1))
+        self.assertEqual(gates["decision"], "FAIL")
+        self.assertEqual(gates["translation_english_unchanged"]["status"], "FAIL")
+
+    def test_fail_on_translation_missing(self):
+        gates = self.check_gates(self._ok_metrics(t_missing=1))
+        self.assertEqual(gates["decision"], "FAIL")
+        self.assertEqual(gates["translation_missing"]["status"], "FAIL")
+
+    def test_insufficient_data_when_translation_quality_unavailable(self):
+        gates = self.check_gates(self._ok_metrics(t_status="unavailable"))
+        self.assertEqual(gates["decision"], "INSUFFICIENT_DATA")
+        self.assertEqual(gates["translation_english_unchanged"]["status"], "N/A")
+        self.assertEqual(gates["translation_missing"]["status"], "N/A")

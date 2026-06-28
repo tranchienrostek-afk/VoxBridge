@@ -19,6 +19,8 @@ import math
 import subprocess
 from typing import Optional, List, Dict, Any
 
+import numpy as np
+import soundfile as sf
 from pydub import AudioSegment
 from app.artifacts import load_artifact
 from app.dub_helpers import transcribe_audio
@@ -139,7 +141,304 @@ def _calculate_variance(data: List[float]) -> float:
     mean = sum(data) / len(data)
     return sum((x - mean) ** 2 for x in data) / (len(data) - 1)
 
+def _measure_translation_quality(cue_timeline: List[Dict[str, Any]], plan_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Đo lường chất lượng bản dịch (text-only) bằng cách tái sử dụng detector của guard."""
+    if not cue_timeline:
+        return {"status": "unavailable", "reason": "thiếu cue_timeline"}
+        
+    content_mode = "default"
+    if plan_data:
+        if isinstance(plan_data, dict):
+            content_mode = plan_data.get("content_mode") or "default"
+        else:
+            content_mode = getattr(plan_data, "content_mode", "default")
+            
+    segments = []
+    translations = []
+    
+    for cue in cue_timeline:
+        if cue.get("is_non_speech", False):
+            continue
+            
+        start_ms = cue.get("segment_start_ms", 0.0)
+        actual_audio_start = cue.get("actual_audio_start_ms", start_ms)
+        actual_audio_end = cue.get("actual_audio_end_ms", start_ms)
+        dur_ms = max(0.0, actual_audio_end - actual_audio_start)
+        
+        seg = {
+            "start": start_ms / 1000.0,
+            "end": (start_ms + dur_ms) / 1000.0,
+            "text": cue.get("text_en", "")
+        }
+        segments.append(seg)
+        translations.append(cue.get("text_vi", ""))
+        
+    if not segments:
+        return {
+            "status": "ok",
+            "english_unchanged": 0,
+            "missing": 0,
+            "leakage": 0,
+            "over_budget": 0,
+            "total_speech_cues": 0
+        }
+        
+    from app.ai_director import find_translation_quality_issues
+    issues = find_translation_quality_issues(segments, translations, content_mode)
+    
+    english_unchanged = 0
+    missing = 0
+    leakage = 0
+    over_budget = 0
+    
+    for issue in issues:
+        code = issue.get("code")
+        if code == "english_unchanged":
+            english_unchanged += 1
+        elif code == "missing_translation":
+            missing += 1
+        elif code == "english_leakage":
+            leakage += 1
+        elif code == "over_budget":
+            over_budget += 1
+            
+    return {
+        "status": "ok",
+        "english_unchanged": english_unchanged,
+        "missing": missing,
+        "leakage": leakage,
+        "over_budget": over_budget,
+        "total_speech_cues": len(segments)
+    }
+
+# ---------------------------------------------------------------------------
+# Phase 1 — Naturalness Critic Lite
+# Thuần numpy/soundfile (đã có trong requirements.txt). Fail-open: thiếu stem
+# → status=unavailable, không bao giờ trả 0.0 (0.0 đọc như "hoàn hảo").
+# ---------------------------------------------------------------------------
+
+def _modulation_cosine(env_a: np.ndarray, env_b: np.ndarray, hop_ms: float = 10.0) -> float:
+    """Cosine phổ điều biến 1–8 Hz của hai bao hình năng lượng.
+
+    Đây là "vân tay tiết tấu": giá trị cao ↔ VI nhấn/nghỉ đúng chỗ như EN.
+    hop_ms = 10 → sr_mod = 100 Hz → dải 1–8 Hz ứng với nhịp lời/ngắt nghỉ.
+    """
+    L = max(len(env_a), len(env_b))
+    if L < 8:
+        return float("nan")
+    a = np.interp(np.linspace(0.0, 1.0, L), np.linspace(0.0, 1.0, len(env_a)), env_a)
+    b = np.interp(np.linspace(0.0, 1.0, L), np.linspace(0.0, 1.0, len(env_b)), env_b)
+    sr_mod = 1000.0 / hop_ms
+    freqs = np.fft.rfftfreq(L, d=1.0 / sr_mod)
+    band = (freqs >= 1.0) & (freqs <= 8.0)
+    if not band.any():
+        return float("nan")
+    fa = np.abs(np.fft.rfft(a - a.mean()))[band]
+    fb = np.abs(np.fft.rfft(b - b.mean()))[band]
+    denom = float(np.linalg.norm(fa) * np.linalg.norm(fb))
+    if denom < 1e-8:
+        return float("nan")
+    return float(np.clip(np.dot(fa, fb) / denom, 0.0, 1.0))
+
+
+def _measure_naturalness(
+    cue_timeline: List[Dict[str, Any]],
+    orig_wav: str,
+    vi_wav: str,
+) -> Dict[str, Any]:
+    """Phase 1 Naturalness Critic Lite — chỉ ĐO, không đổi render.
+
+    6 metric từ cue_timeline + 2 stem WAV (nếu có):
+      rhythm_sync  0.18 — phổ điều biến năng lượng EN vs VI
+      pause_match  0.14 — tỉ lệ im lặng đầu/đuôi khớp nhau
+      isochrony    0.14 — applied_tempo gần 1.0
+      sync_cost    0.12 — actual_start gần segment_start
+      tone_health  0.06 — phạt tempo > 1.3x (phá thanh điệu)
+      mix_intel    0.04 — VI RMS vs EN RMS trong cùng cửa sổ
+
+    NaturalnessScore = tổng trọng số chuẩn hoá (bỏ metric thiếu dữ liệu).
+    Ngưỡng: ≥ 0.82 ok · 0.70–0.82 warning · < 0.70 poor.
+    """
+    if not cue_timeline:
+        return {"status": "unavailable", "reason": "thiếu cue_timeline"}
+
+    from app.prosody import energy_envelope, speech_bounds
+
+    stems_ok = os.path.exists(orig_wav) and os.path.exists(vi_wav)
+    en_data: Optional[np.ndarray] = None
+    vi_data: Optional[np.ndarray] = None
+    sr_en = sr_vi = 1
+    if stems_ok:
+        try:
+            en_data, sr_en = sf.read(orig_wav, dtype="float32", always_2d=False)
+            vi_data, sr_vi = sf.read(vi_wav, dtype="float32", always_2d=False)
+            if en_data.ndim == 2:
+                en_data = en_data.mean(axis=1)
+            if vi_data.ndim == 2:
+                vi_data = vi_data.mean(axis=1)
+            en_data = np.ascontiguousarray(en_data, dtype=np.float32)
+            vi_data = np.ascontiguousarray(vi_data, dtype=np.float32)
+        except Exception as exc:
+            print(f"[WARN] naturalness: không đọc stem WAV ({exc})", flush=True)
+            stems_ok = False
+            en_data = vi_data = None
+
+    WEIGHTS = {
+        "rhythm_sync": 0.18,
+        "pause_match": 0.14,
+        "isochrony": 0.14,
+        "sync_cost": 0.12,
+        "tone_health": 0.06,
+        "mix_intelligibility": 0.04,
+    }
+
+    rhythm_vals: List[float] = []
+    pause_vals: List[float] = []
+    isochrony_vals: List[float] = []
+    sync_cost_vals: List[float] = []
+    tone_health_vals: List[float] = []
+    mix_intel_vals: List[float] = []
+    per_cue: List[dict] = []
+
+    for cue in cue_timeline:
+        if cue.get("is_non_speech", False):
+            continue
+
+        cue_r: dict = {"idx": cue["idx"]}
+
+        # isochrony: applied_tempo gần 1.0 là tốt
+        app_tempo = float(cue.get("applied_tempo") or 1.0)
+        isochrony = float(np.clip(1.0 - (app_tempo - 1.0) / 0.5, 0.0, 1.0))
+        isochrony_vals.append(isochrony)
+        cue_r["isochrony"] = round(isochrony, 3)
+
+        # sync_cost: actual_start gần segment_start
+        actual_ms = cue.get("actual_audio_start_ms")
+        seg_ms = float(cue.get("segment_start_ms") or 0.0)
+        if actual_ms is not None:
+            offset_ms = abs(float(actual_ms) - seg_ms)
+            sync_score = float(np.clip(1.0 - offset_ms / 500.0, 0.0, 1.0))
+            sync_cost_vals.append(sync_score)
+            cue_r["sync_cost"] = round(sync_score, 3)
+
+        # tone_health: phạt tempo > 1.3x (atempo kéo giãn mạnh → biến dạng thanh)
+        if app_tempo <= 1.1:
+            tone_h = 1.0
+        elif app_tempo <= 1.3:
+            tone_h = 1.0 - (app_tempo - 1.1) / 0.2 * 0.2
+        else:
+            tone_h = max(0.0, 0.8 - (app_tempo - 1.3) / 0.2 * 0.4)
+        tone_health_vals.append(tone_h)
+        cue_r["tone_health"] = round(tone_h, 3)
+
+        # rhythm_sync + pause_match + mix_intelligibility (cần stems)
+        if stems_ok and actual_ms is not None and en_data is not None and vi_data is not None:
+            try:
+                end_ms_val = cue.get("actual_audio_end_ms")
+                wav_dur = cue.get("wav_dur_ms") or 0
+                end_ms = float(end_ms_val if end_ms_val is not None else float(actual_ms) + wav_dur)
+                if end_ms <= float(actual_ms):
+                    per_cue.append(cue_r)
+                    continue
+
+                en_s = int(float(actual_ms) / 1000.0 * sr_en)
+                en_e = min(int(end_ms / 1000.0 * sr_en), len(en_data))
+                vi_s = int(float(actual_ms) / 1000.0 * sr_vi)
+                vi_e = min(int(end_ms / 1000.0 * sr_vi), len(vi_data))
+
+                en_sl = en_data[en_s:en_e] if en_e > en_s else np.zeros(0, dtype=np.float32)
+                vi_sl = vi_data[vi_s:vi_e] if vi_e > vi_s else np.zeros(0, dtype=np.float32)
+
+                if len(en_sl) >= 80 and len(vi_sl) >= 80:
+                    en_env = energy_envelope(en_sl, sr_en, hop_ms=10.0)
+                    vi_env = energy_envelope(vi_sl, sr_vi, hop_ms=10.0)
+                    rs = _modulation_cosine(en_env, vi_env)
+                    if not math.isnan(rs):
+                        rhythm_vals.append(rs)
+                        cue_r["rhythm_sync"] = round(rs, 3)
+
+                    # pause_match
+                    en_dur = len(en_sl) / sr_en
+                    vi_dur = len(vi_sl) / sr_vi
+                    en_on, en_off = speech_bounds(en_sl, sr_en)
+                    vi_on, vi_off = speech_bounds(vi_sl, sr_vi)
+                    en_pr = max(0.0, en_dur - (en_off - en_on)) / max(en_dur, 1e-4)
+                    vi_pr = max(0.0, vi_dur - (vi_off - vi_on)) / max(vi_dur, 1e-4)
+                    pm = float(np.clip(1.0 - abs(en_pr - vi_pr), 0.0, 1.0))
+                    pause_vals.append(pm)
+                    cue_r["pause_match"] = round(pm, 3)
+
+                if len(vi_sl) > 0 and len(en_sl) > 0:
+                    vi_rms = float(np.sqrt(np.mean(vi_sl ** 2)))
+                    en_rms = float(np.sqrt(np.mean(en_sl ** 2)))
+                    if en_rms > 1e-8:
+                        ratio = vi_rms / en_rms
+                        if ratio < 0.3:
+                            mi = ratio / 0.3 * 0.5
+                        elif ratio <= 1.0:
+                            mi = 0.5 + 0.5 * ratio
+                        elif ratio <= 2.0:
+                            mi = 1.0 - (ratio - 1.0) / 1.0 * 0.3
+                        else:
+                            mi = max(0.0, 0.7 - (ratio - 2.0) / 2.0 * 0.7)
+                        mi = float(np.clip(mi, 0.0, 1.0))
+                        mix_intel_vals.append(mi)
+                        cue_r["mix_intelligibility"] = round(mi, 3)
+            except Exception as exc2:
+                print(f"[WARN] naturalness cue {cue.get('idx')}: {exc2}", flush=True)
+
+        per_cue.append(cue_r)
+
+    def _avg(vals: list) -> Optional[float]:
+        return float(np.mean(vals)) if vals else None
+
+    metric_vals = {
+        "rhythm_sync": _avg(rhythm_vals),
+        "pause_match": _avg(pause_vals),
+        "isochrony": _avg(isochrony_vals),
+        "sync_cost": _avg(sync_cost_vals),
+        "tone_health": _avg(tone_health_vals),
+        "mix_intelligibility": _avg(mix_intel_vals),
+    }
+
+    total_w = sum(WEIGHTS[k] for k, v in metric_vals.items() if v is not None)
+    if total_w < 0.01:
+        return {"status": "unavailable", "reason": "không đủ dữ liệu tính điểm"}
+
+    weighted_sum = sum(v * WEIGHTS[k] for k, v in metric_vals.items() if v is not None)
+    score = weighted_sum / total_w
+
+    warnings: List[str] = []
+    if metric_vals["isochrony"] is not None and metric_vals["isochrony"] < 0.7:
+        n_bad = sum(1 for v in isochrony_vals if v < 0.7)
+        warnings.append(f"isochrony={metric_vals['isochrony']:.2f}: {n_bad} câu kéo giãn mạnh")
+    if metric_vals["tone_health"] is not None and metric_vals["tone_health"] < 0.7:
+        warnings.append(f"tone_health={metric_vals['tone_health']:.2f}: tempo > 1.3x → thanh điệu có thể bị méo")
+    if metric_vals["rhythm_sync"] is not None and metric_vals["rhythm_sync"] < 0.5:
+        warnings.append(f"rhythm_sync={metric_vals['rhythm_sync']:.2f}: nhịp VI khác xa EN gốc")
+    if metric_vals["sync_cost"] is not None and metric_vals["sync_cost"] < 0.7:
+        warnings.append(f"sync_cost={metric_vals['sync_cost']:.2f}: audio đặt lệch nhiều so với gốc")
+
+    if score >= 0.82:
+        level = "ok"
+    elif score >= 0.70:
+        level = "warning"
+    else:
+        level = "poor"
+
+    return {
+        "status": "ok",
+        "naturalness_score": round(score, 3),
+        "level": level,
+        "metrics": {k: (round(v, 3) if v is not None else None) for k, v in metric_vals.items()},
+        "per_cue": per_cue,
+        "warnings": warnings,
+        "stems_used": stems_ok,
+    }
+
+
 def run_all_quality_metrics(
+
     run_dir: str,
     ffmpeg_exe: str = "ffmpeg",
     whisper_model: str = "small",
@@ -152,9 +451,11 @@ def run_all_quality_metrics(
         "sync_offset": {},
         "tempo_overflow": {},
         "missing_line": {},
+        "translation_quality": {},
         "consistency": {},
         "dialogue_intelligibility": {},
-        "re_asr_wer": {}
+        "re_asr_wer": {},
+        "naturalness": {},
     }
     
     # 1. Load artifacts
@@ -277,7 +578,12 @@ def run_all_quality_metrics(
         "total_cues": total_cues,
         "missing_count": missing_count
     }
-    
+
+    # 3b. Translation-quality (text-only) — TÁI SỬ DỤNG detector của guard để ĐO
+    # đúng thứ guard phải ngăn: english_unchanged / missing / leakage / over_budget.
+    # Nối vòng A↔B: harness chứng minh guard hiệu quả + bắt khi guard trượt.
+    out["translation_quality"] = _measure_translation_quality(cue_timeline, plan_data)
+
     # 4. Tính toán Voice Consistency (RMS variance) & Intelligibility
     vi_dbfs_list: List[float] = []
     intelligibility_ratios: List[float] = []
@@ -333,6 +639,9 @@ def run_all_quality_metrics(
         out["consistency"] = {"status": "unavailable", "reason": _reason}
         out["dialogue_intelligibility"] = {"status": "unavailable", "reason": _reason}
     
+    # 4b. Phase 1 Naturalness Critic Lite (đo nhịp/isochrony/sync/tone, warning-only)
+    out["naturalness"] = _measure_naturalness(cue_timeline, temp_orig_wav, temp_vi_wav)
+
     # 5. Re-ASR WER (chạy Whisper tiếng Việt nếu được kích hoạt)
     if run_wer and os.path.exists(temp_vi_wav):
         try:

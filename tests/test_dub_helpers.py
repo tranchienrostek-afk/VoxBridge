@@ -65,9 +65,73 @@ async def test_synthesize_tts_with_directive(monkeypatch):
     
     assert ok is True
     # Verify pool.submit was called with custom codes and token
-    mock_pool.submit.assert_called_once_with("out.wav", "Xin chào", b"custom_codes", b"custom_token")
+    mock_pool.submit.assert_called_once_with("out.wav", "Xin chào", b"custom_codes", b"custom_token", directive)
     # Verify global voice preset was NOT changed (no race condition)
     mock_set_preset.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_synthesize_tts_uses_job_voice_name_without_directive(monkeypatch):
+    mock_pool = MagicMock()
+    mock_pool.submit = MagicMock()
+
+    mock_future = asyncio.Future()
+    mock_future.set_result(("out.wav", True))
+    mock_pool.submit.return_value = mock_future
+
+    monkeypatch.setattr(dub_helpers, "_get_vieneu_pool", lambda: mock_pool)
+
+    resolved = []
+
+    def mock_resolve_voice_codes(name):
+        resolved.append(name)
+        return b"job_codes", b"job_token"
+
+    monkeypatch.setattr(dub_helpers, "resolve_voice_codes", mock_resolve_voice_codes)
+
+    ok = await dub_helpers.synthesize_tts(
+        text="Xin chao",
+        outfile="out.wav",
+        engine="vieneu",
+        voice_name="Gia Bao",
+    )
+
+    assert ok is True
+    assert resolved == ["Gia Bao"]
+    mock_pool.submit.assert_called_once_with(
+        "out.wav", "Xin chao", b"job_codes", b"job_token", None
+    )
+
+
+def test_stretch_concurrency_defaults_to_low_memory_safe_value(monkeypatch):
+    monkeypatch.delenv("VIENEU_STRETCH_WORKERS", raising=False)
+
+    assert dub_helpers._vieneu_stretch_worker_count(1) == 1
+    assert dub_helpers._vieneu_stretch_worker_count(2) == 2
+    assert dub_helpers._vieneu_stretch_worker_count(4) == 2
+
+
+def test_job_scoped_voice_name_does_not_override_clone_voice():
+    from app import dubbing
+
+    assert dubbing._job_scoped_voice_name(
+        voice="Gia Bao",
+        tts_engine="vieneu",
+        performance_plan=None,
+        clone_voice=False,
+    ) == "Gia Bao"
+    assert dubbing._job_scoped_voice_name(
+        voice="Gia Bao",
+        tts_engine="vieneu",
+        performance_plan=object(),
+        clone_voice=False,
+    ) == "Gia Bao"
+    assert dubbing._job_scoped_voice_name(
+        voice="Gia Bao",
+        tts_engine="vieneu",
+        performance_plan=None,
+        clone_voice=True,
+    ) is None
 
 
 @pytest.mark.asyncio
@@ -75,7 +139,7 @@ async def test_synthesize_and_fit_filename(monkeypatch, tmp_path):
     work_dir = str(tmp_path)
     
     # Mock synthesize_tts to just return True (we don't want to run ONNX)
-    async def mock_synth(text, outfile, engine, voice_directive):
+    async def mock_synth(text, outfile, engine, voice_directive, voice_name=None):
         # Create empty file so it exists
         with open(outfile, "wb") as f:
             f.write(b"dummy wav data")
@@ -87,7 +151,7 @@ async def test_synthesize_and_fit_filename(monkeypatch, tmp_path):
     monkeypatch.setattr(
         prosody,
         "_stretch_then_prosody",
-        lambda temp_path, orig_dur, ffmpeg_exe, max_tempo, rate, segment, ctx: (
+        lambda temp_path, orig_dur, ffmpeg_exe, max_tempo, rate, segment, ctx, voice_directive=None: (
             temp_path,
             orig_dur,
             0.0,
@@ -133,7 +197,7 @@ async def test_synthesize_tts_parallel_auto_translate_populates_translations_out
 
     async def mock_synth_and_fit(idx, seg, vi_text, ffmpeg_exe, work_dir,
                                   stretch_sem, engine, prosody_ctx, max_tempo,
-                                  voice_directive=None):
+                                  voice_directive=None, voice_name=None):
         return (int(seg["start"] * 1000), 500, None, 0,
                 {"required_tempo": 1.0, "applied_tempo": 1.0,
                  "exceeded_cap": False, "overflow_ms": 0})
@@ -164,7 +228,7 @@ async def test_synthesize_tts_parallel_non_auto_does_not_touch_translations_out(
 
     async def mock_synth_and_fit(idx, seg, vi_text, ffmpeg_exe, work_dir,
                                   stretch_sem, engine, prosody_ctx, max_tempo,
-                                  voice_directive=None):
+                                  voice_directive=None, voice_name=None):
         return (0, 500, None, 0, None)
 
     monkeypatch.setattr(dubbing, "synthesize_and_fit", mock_synth_and_fit)
@@ -182,6 +246,59 @@ async def test_synthesize_tts_parallel_non_auto_does_not_touch_translations_out(
 
     # translations_out không được thay đổi trong path non-auto
     assert translations_out == []
+
+
+@pytest.mark.asyncio
+async def test_synthesize_tts_parallel_forwards_single_voice_name(monkeypatch):
+    from app import dubbing
+
+    seen_voice_names = []
+
+    async def mock_synth_and_fit(idx, seg, vi_text, ffmpeg_exe, work_dir,
+                                  stretch_sem, engine, prosody_ctx, max_tempo,
+                                  voice_directive=None, voice_name=None):
+        seen_voice_names.append(voice_name)
+        return (0, 500, None, 0, None)
+
+    monkeypatch.setattr(dubbing, "synthesize_and_fit", mock_synth_and_fit)
+
+    await dubbing.synthesize_tts_parallel(
+        segments=[{"start": 0.0, "end": 1.0, "text": "Hello"}],
+        translations=["Xin chao"],
+        ffmpeg_exe="ffmpeg",
+        work_dir="/tmp",
+        voice_name="Gia Bao",
+    )
+
+    assert seen_voice_names == ["Gia Bao"]
+
+
+@pytest.mark.asyncio
+async def test_synthesize_tts_parallel_auto_translate_forwards_single_voice_name(monkeypatch):
+    from app import dubbing
+
+    monkeypatch.setattr(dubbing, "translate_text_google", lambda translator, text: f"VI:{text}")
+
+    seen_voice_names = []
+
+    async def mock_synth_and_fit(idx, seg, vi_text, ffmpeg_exe, work_dir,
+                                  stretch_sem, engine, prosody_ctx, max_tempo,
+                                  voice_directive=None, voice_name=None):
+        seen_voice_names.append(voice_name)
+        return (0, 500, None, 0, None)
+
+    monkeypatch.setattr(dubbing, "synthesize_and_fit", mock_synth_and_fit)
+
+    await dubbing.synthesize_tts_parallel(
+        segments=[{"start": 0.0, "end": 1.0, "text": "Hello"}],
+        translations=[],
+        ffmpeg_exe="ffmpeg",
+        work_dir="/tmp",
+        auto_translate=True,
+        voice_name="Gia Bao",
+    )
+
+    assert seen_voice_names == ["Gia Bao"]
 
 
 # ---- Tests: worker fallback về giọng đã ghim khi codes=None (bug 1-giọng) ----

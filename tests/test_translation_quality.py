@@ -260,10 +260,78 @@ def test_director_prompt_advertises_drama_mode():
     assert "default|education|coding|documentary|drama" in ai_director._DIRECTOR_SYSTEM
 
 
-def test_ai_auto_path_uses_translation_guard():
-    source = open("app/main.py", "r", encoding="utf-8").read()
-
-    assert "guard_and_refine_translations" in source
-    assert "return cached_trans, cfg" not in source
-    assert "trans = cached_trans" in source
-    assert "trans = await _ai_director.guard_and_refine_translations(segs, trans, content_for_trans)" in source
+@pytest.mark.asyncio
+async def test_acquire_guarded_translations_behavior(monkeypatch):
+    from app.main import acquire_guarded_translations, Job
+    from app import cache as _vcache
+    from app import ai_director as _ai_director
+    
+    # Mock Job
+    job = Job(job_id="test_job", url="http://example.com")
+    job.use_cache = True
+    job.download_url = "http://example.com"
+    job.progress = 50
+    job.metrics = {}
+    
+    segments = [{"start": 0.0, "end": 2.0, "text": "Hello"}]
+    
+    # Track calls to guard_and_refine_translations
+    guard_calls = []
+    async def mock_guard(segs, trans, mode, target_rate=4.8, run_judge=True):
+        guard_calls.append((trans, mode, run_judge))
+        return [t + "_guarded" for t in trans]
+        
+    monkeypatch.setattr(_ai_director, "guard_and_refine_translations", mock_guard)
+    monkeypatch.setattr(_ai_director, "find_translation_quality_issues", lambda segs, trans, mode, target_rate=4.8: [])
+    
+    # 1. Test cache hit path -> run_judge should be False
+    monkeypatch.setattr(_vcache, "get_cached_translations", lambda url, mode, cache_dir: ["Cached Translation"])
+    monkeypatch.setattr(_vcache, "save_translations_cache", lambda *args: None)
+    
+    res = await acquire_guarded_translations(job, segments, "default", ai_mode=False)
+    assert res == ["Cached Translation_guarded"]
+    assert len(guard_calls) == 1
+    assert guard_calls[0] == (["Cached Translation"], "default", False)
+    
+    guard_calls.clear()
+    
+    # 2. Test cache miss + Google Translate path (ai_mode=False) -> run_judge should be True, and guard should be called
+    monkeypatch.setattr(_vcache, "get_cached_translations", lambda url, mode, cache_dir: None)
+    
+    async def mock_translate_concurrently(segs, j, base, r_pct, content_mode=None):
+        return ["Google Translation"]
+        
+    monkeypatch.setattr("app.main.translate_segments_concurrently", mock_translate_concurrently)
+    
+    res = await acquire_guarded_translations(job, segments, "default", ai_mode=False)
+    assert res == ["Google Translation_guarded"]
+    assert len(guard_calls) == 1
+    assert guard_calls[0] == (["Google Translation"], "default", True)
+    
+    guard_calls.clear()
+    
+    # 3. Test cache miss + AI mode (ai_mode=True) -> uses translate_segments_ai
+    async def mock_translate_ai(segs, mode, run_dir=None):
+        return ["AI Translation"]
+    monkeypatch.setattr(_ai_director, "translate_segments_ai", mock_translate_ai)
+    
+    res = await acquire_guarded_translations(job, segments, "default", ai_mode=True)
+    assert res == ["AI Translation_guarded"]
+    assert len(guard_calls) == 1
+    assert guard_calls[0] == (["AI Translation"], "default", True)
+    
+    guard_calls.clear()
+    
+    # 4. Test fail-open when AI is unavailable during translate_segments_ai -> falls back to Google
+    async def mock_translate_ai_none(*args, **kwargs):
+        return None
+    monkeypatch.setattr(_ai_director, "translate_segments_ai", mock_translate_ai_none)
+    
+    async def mock_google_fallback(segs, mode):
+        return ["Fallback Google Translation"]
+    monkeypatch.setattr("app.main._translate_google_fallback", mock_google_fallback)
+    
+    res = await acquire_guarded_translations(job, segments, "default", ai_mode=True)
+    assert res == ["Fallback Google Translation_guarded"]
+    assert len(guard_calls) == 1
+    assert guard_calls[0] == (["Fallback Google Translation"], "default", True)

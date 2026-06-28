@@ -399,6 +399,103 @@ def _has_english_leakage(text: str, content_mode: str, source_text: str = "") ->
     return len(leaked) >= 2
 
 
+# ---------------------------------------------------------------------------
+# Phase 2 — Prosody Ledger / Speakability
+# Đo "đọc được không" TRƯỚC TTS. Tiếng Việt đơn âm tiết → mỗi từ = 1 âm tiết.
+# speakability < 0.72 → bắt AI dịch lại ngắn/khẩu ngữ hơn trước khi tốn TTS.
+# ---------------------------------------------------------------------------
+
+_HEAVY_TONE_RE = re.compile(r'[àằầẫậèềẹẻệìịòồổởỡộùừửữựỳỷ]', re.IGNORECASE)
+_PUNCT_RE = re.compile(r'[,;:.!?]')
+
+
+def _count_vi_syllables(text: str) -> int:
+    """Đếm âm tiết tiếng Việt (tiếng Việt đơn âm tiết → mỗi từ = 1 âm tiết)."""
+    return len([w for w in re.split(r'[\s]+', (text or "").strip()) if w])
+
+
+def check_speakability(
+    seg: dict,
+    vi_text: str,
+    target_rate: float = DEFAULT_TARGET_RATE,
+) -> dict:
+    """Đo khả năng đọc của bản dịch VI trước khi chi phí TTS.
+
+    Trả về dict: {score, ok, syllable_fit, pause_affordance, tone_safety,
+                  emotion_breath, actual_syllables, budget_syllables, reason,
+                  recommend_shorter}.
+    score ≥ 0.72 → ổn; < 0.72 → nên dịch lại ngắn/khẩu ngữ hơn.
+    """
+    dur = max(0.0, float(seg.get("end", 0.0)) - float(seg.get("start", 0.0)))
+    vi = (vi_text or "").strip()
+
+    if not vi or dur < 0.3:
+        return {"score": 1.0, "ok": True, "reason": "câu rỗng hoặc quá ngắn"}
+
+    budget = max(2.0, dur * target_rate)
+    actual = _count_vi_syllables(vi)
+
+    # syllable_fit: vừa ngân sách → 1.0; vượt → giảm
+    syllable_fit = min(1.0, budget / max(actual, 1))
+
+    # pause_affordance: dấu câu tạo điểm nghỉ tự nhiên
+    punct_count = len(_PUNCT_RE.findall(vi))
+    pa = min(1.0, punct_count / max(1, actual / 4.0))
+    pause_affordance = 0.6 + 0.4 * pa
+
+    # tone_safety: tiếng Việt có thanh điệu — tỉ lệ thanh nặng cao + vượt ngân sách → rủi ro méo
+    total_chars = len(vi.replace(" ", ""))
+    heavy = len(_HEAVY_TONE_RE.findall(vi))
+    if total_chars > 0 and syllable_fit < 1.0:
+        tone_risk_factor = (heavy / total_chars) * (1.0 - syllable_fit)
+        tone_safety = max(0.0, 1.0 - tone_risk_factor * 2.0)
+    else:
+        tone_safety = 1.0
+
+    # emotion_breath: chuỗi từ liên tiếp không dấu nghỉ → hụt hơi
+    max_run = 0
+    cur = 0
+    for token in re.split(r'\s+', vi):
+        if _PUNCT_RE.search(token):
+            max_run = max(max_run, cur)
+            cur = 0
+        else:
+            cur += 1
+    max_run = max(max_run, cur)
+    emotion_breath = float(max(0.0, 1.0 - max(0, max_run - 8) / 8.0))
+
+    score = (
+        0.30 * syllable_fit
+        + 0.22 * pause_affordance
+        + 0.18 * tone_safety
+        + 0.15 * emotion_breath
+        + 0.15 * syllable_fit  # semantic_density ≈ syllable_fit (Phase 1 lite)
+    )
+
+    ok = score >= 0.72
+    reason = ""
+    if not ok:
+        if syllable_fit < 0.75:
+            reason = f"quá dài ({actual} âm tiết, ngân sách {budget:.0f})"
+        elif emotion_breath < 0.5:
+            reason = f"thiếu ngắt thở ({max_run} từ liên tiếp)"
+        else:
+            reason = f"điểm đọc thấp ({score:.2f})"
+
+    return {
+        "score": round(score, 3),
+        "ok": ok,
+        "syllable_fit": round(syllable_fit, 3),
+        "pause_affordance": round(pause_affordance, 3),
+        "tone_safety": round(tone_safety, 3),
+        "emotion_breath": round(emotion_breath, 3),
+        "actual_syllables": actual,
+        "budget_syllables": round(budget),
+        "reason": reason,
+        "recommend_shorter": not ok and syllable_fit < 0.85,
+    }
+
+
 def find_translation_quality_issues(
     segments: list[dict],
     translations: list[str],
@@ -516,7 +613,14 @@ async def guard_and_refine_translations(
     translations: list[str],
     content_mode: str = "default",
     target_rate: float = DEFAULT_TARGET_RATE,
+    run_judge: bool = True,
 ) -> list[str]:
+    """Guard bản dịch trước TTS: deterministic detect → AI repair → AI judge.
+
+    ``run_judge=False`` bỏ lượt LLM judge (dùng cho cache hit: bản cache đã được
+    judge trước khi lưu → khỏi trả phí round-trip LLM lại). Vẫn chạy deterministic
+    + repair khi có issue. Fail-open: AI tắt/lỗi → giữ bản tốt nhất hiện có.
+    """
     if not segments:
         return translations
 
@@ -528,8 +632,43 @@ async def guard_and_refine_translations(
             segments, translations, issues, content_mode, target_rate
         )
 
-    if not ai_available:
+    if not ai_available or not run_judge:
         return repaired
+
+    # Phase 2 Speakability pre-check: retranslate câu dài quá ngân sách TRƯỚC judge
+    if ai_available:
+        spk_items = []
+        for idx2, seg2 in enumerate(segments):
+            vi2 = (repaired[idx2] if idx2 < len(repaired) else "") or ""
+            spk = check_speakability(seg2, vi2, target_rate)
+            if spk.get("recommend_shorter"):
+                budget_tight = max(2, int(spk["budget_syllables"] * 0.90))
+                spk_items.append({
+                    "idx": idx2,
+                    "text": seg2.get("text", ""),
+                    "current": vi2,
+                    "budget": budget_tight,
+                    "reason": "speakability_short",
+                })
+        if spk_items:
+            try:
+                spk_fixes = await _retranslate(
+                    spk_items,
+                    content_mode,
+                    "Câu này VƯỢT NGÂN SÁCH ÂM TIẾT — rút NGẮN tối đa, giữ đúng nghĩa, "
+                    "thêm dấu phẩy nếu câu dài để tạo điểm nghỉ thở.",
+                )
+                if spk_fixes:
+                    repaired_list = list(repaired)
+                    while len(repaired_list) < len(segments):
+                        repaired_list.append("")
+                    for idx2, vi2 in spk_fixes.items():
+                        if 0 <= idx2 < len(repaired_list) and vi2.strip():
+                            repaired_list[idx2] = vi2.strip()
+                    repaired = repaired_list
+            except Exception as spk_e:
+                print(f"[AI] speakability retranslate fail-open: {spk_e}", flush=True)
+
     try:
         return await judge_and_refine(segments, repaired, content_mode, target_rate)
     except Exception as e:

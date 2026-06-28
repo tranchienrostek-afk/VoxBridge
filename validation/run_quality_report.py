@@ -128,10 +128,64 @@ def check_success_gates(metrics: Dict[str, Any]) -> Dict[str, Any]:
     else:
         gates["tempo_overflow"] = {"status": "N/A", "value": "N/A", "target": "0 cues (applied > cap)"}
         
+    # 8. Translation English Unchanged == 0
+    t_quality = metrics.get("translation_quality", {})
+    t_status = t_quality.get("status")
+    if t_status == "ok":
+        eng_unchanged = t_quality.get("english_unchanged")
+        if eng_unchanged is not None:
+            gates["translation_english_unchanged"] = {
+                "status": "PASS" if eng_unchanged == 0 else "FAIL",
+                "value": f"{eng_unchanged} cues",
+                "target": "0 cues unchanged"
+            }
+        else:
+            gates["translation_english_unchanged"] = {"status": "N/A", "value": "N/A", "target": "0 cues unchanged"}
+            
+        # 9. Translation Missing == 0
+        missing_tr = t_quality.get("missing")
+        if missing_tr is not None:
+            gates["translation_missing"] = {
+                "status": "PASS" if missing_tr == 0 else "FAIL",
+                "value": f"{missing_tr} cues",
+                "target": "0 cues missing"
+            }
+        else:
+            gates["translation_missing"] = {"status": "N/A", "value": "N/A", "target": "0 cues missing"}
+    else:
+        gates["translation_english_unchanged"] = {"status": "N/A", "value": "N/A", "target": "0 cues unchanged"}
+        gates["translation_missing"] = {"status": "N/A", "value": "N/A", "target": "0 cues missing"}
+        
+    # Naturalness (Phase 1 Lite) — warning-only, NGOÀI CORE_GATES
+    nat = metrics.get("naturalness", {})
+    nat_status = nat.get("status")
+    if nat_status == "ok":
+        nat_score = nat.get("naturalness_score", 0.0)
+        nat_level = nat.get("level", "ok")
+        if nat_level == "poor":
+            gates["naturalness"] = {
+                "status": "WARN",
+                "value": f"{nat_score:.3f}",
+                "target": "≥ 0.70",
+                "note": "WARNING-ONLY — không block release",
+            }
+        else:
+            gates["naturalness"] = {
+                "status": "OK",
+                "value": f"{nat_score:.3f}",
+                "target": "≥ 0.70",
+            }
+    else:
+        gates["naturalness"] = {"status": "N/A", "value": "N/A", "target": "≥ 0.70"}
+
     # Overall Release Decision
     # PASS chỉ khi TẤT CẢ gate cốt lõi được đo thật VÀ đạt.
     # Gate cốt lõi N/A → INSUFFICIENT_DATA (không bao giờ PASS từ dữ liệu rỗng).
-    CORE_GATES = {"loudness", "true_peak", "clipping", "sync_closeup", "sync_normal", "missing_lines", "tempo_overflow"}
+    CORE_GATES = {
+        "loudness", "true_peak", "clipping", "sync_closeup", "sync_normal",
+        "missing_lines", "tempo_overflow", "translation_english_unchanged", "translation_missing"
+        # NOTE: "naturalness" cố ý không nằm trong CORE_GATES (warning-only)
+    }
     has_fail = any(v.get("status") == "FAIL" for k, v in gates.items() if isinstance(v, dict))
     has_insufficient = any(
         v.get("status") == "N/A"
@@ -153,6 +207,30 @@ def generate_html_report(job_id: str, metrics: Dict[str, Any], gates: Dict[str, 
     _decision = gates.get("decision", "FAIL")
     _badge_cls = "pass" if _decision == "PASS" else ("warn" if _decision == "INSUFFICIENT_DATA" else "fail")
 
+    t_quality = metrics.get("translation_quality", {})
+    if t_quality.get("status") == "ok":
+        eng_unchanged = t_quality.get("english_unchanged", 0)
+        missing_tr = t_quality.get("missing", 0)
+        leakage = t_quality.get("leakage", 0)
+        over_budget = t_quality.get("over_budget", 0)
+        
+        t_val = f"{eng_unchanged + missing_tr} lỗi chặn"
+        
+        # Determine status class and message
+        if eng_unchanged > 0 or missing_tr > 0:
+            t_status_class = "fail"
+            t_status_text = f"FAIL: {eng_unchanged} giữ nguyên EN, {missing_tr} thiếu dịch"
+        elif leakage > 0 or over_budget > 0:
+            t_status_class = "warn"
+            t_status_text = f"CẢNH BÁO: {leakage} lọt EN, {over_budget} quá từ"
+        else:
+            t_status_class = "pass"
+            t_status_text = "PASS: Bản dịch sạch & khớp nhịp"
+    else:
+        t_val = "N/A"
+        t_status_class = "warn"
+        t_status_text = "Không có dữ liệu bản dịch (chỉ chạy --video)"
+
     _di = metrics.get("dialogue_intelligibility", {})
     if _di.get("status") == "ok":
         _avg_ratio = f"{_di.get('average_ratio', 0.0):.2f}x"
@@ -166,6 +244,22 @@ def generate_html_report(job_id: str, metrics: Dict[str, Any], gates: Dict[str, 
 
     _wer_data = metrics.get("re_asr_wer", {})
     _wer = f"{_wer_data.get('wer', 0.0) * 100:.1f}%" if _wer_data.get("wer") is not None else "N/A"
+
+    _nat = metrics.get("naturalness", {})
+    if _nat.get("status") == "ok":
+        _nat_score = f"{_nat.get('naturalness_score', 0.0):.3f}"
+        _nat_level = _nat.get("level", "ok")
+        _nat_status_cls = "pass" if _nat_level == "ok" else ("warn" if _nat_level == "warning" else "fail")
+        _nat_warnings = "; ".join(_nat.get("warnings", [])) or "Không có cảnh báo"
+        _iso = _nat.get("metrics", {}).get("isochrony")
+        _tone = _nat.get("metrics", {}).get("tone_health")
+        _rhythm = _nat.get("metrics", {}).get("rhythm_sync")
+        _nat_detail = f"iso={_iso:.2f} tone={_tone:.2f}" + (f" rhythm={_rhythm:.2f}" if _rhythm is not None else " rhythm=N/A")
+    else:
+        _nat_score = "N/A"
+        _nat_status_cls = "warn"
+        _nat_warnings = "Cần QUALITY_KEEP_STEMS=1 để đo rhythm/pause"
+        _nat_detail = "Chưa có stem WAV"
 
     # CSS & Layout
     html = f"""<!DOCTYPE html>
@@ -364,6 +458,30 @@ def generate_html_report(job_id: str, metrics: Dict[str, Any], gates: Dict[str, 
 
         <div class="grid">
             <div class="card">
+                <div class="card-title">Giữ Nguyên English (Translation Unchanged)</div>
+                <div class="card-value">{gates['translation_english_unchanged']['value']}</div>
+                <div class="card-status status-{"pass" if gates['translation_english_unchanged']['status'] == 'PASS' else "fail"}">
+                    Ngưỡng: {gates['translation_english_unchanged']['target']} • {gates['translation_english_unchanged']['status']}
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-title">Thiếu Bản Dịch (Translation Missing)</div>
+                <div class="card-value">{gates['translation_missing']['value']}</div>
+                <div class="card-status status-{"pass" if gates['translation_missing']['status'] == 'PASS' else "fail"}">
+                    Ngưỡng: {gates['translation_missing']['target']} • {gates['translation_missing']['status']}
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-title">Chất Lượng Bản Dịch (Translation Quality)</div>
+                <div class="card-value">{t_val}</div>
+                <div class="card-status status-{t_status_class}">
+                    {t_status_text}
+                </div>
+            </div>
+        </div>
+
+        <div class="grid">
+            <div class="card">
                 <div class="card-title">Nhất Quán Âm Lượng (LRA)</div>
                 <div class="card-value">{_lra}</div>
                 <div class="card-status status-pass">Loudness Range</div>
@@ -377,6 +495,20 @@ def generate_html_report(job_id: str, metrics: Dict[str, Any], gates: Dict[str, 
                 <div class="card-title">Re-ASR WER (Rõ Lời)</div>
                 <div class="card-value">{_wer}</div>
                 <div class="card-status status-warn">Độ sai lệch từ (WER)</div>
+            </div>
+        </div>
+
+        <div class="section-title">Độ Tự Nhiên (Naturalness — Phase 1 Critic Lite)</div>
+        <div class="grid">
+            <div class="card">
+                <div class="card-title">Naturalness Score (WARNING-ONLY)</div>
+                <div class="card-value">{_nat_score}</div>
+                <div class="card-status status-{_nat_status_cls}">{_nat_detail} · ngưỡng ≥ 0.70</div>
+            </div>
+            <div class="card">
+                <div class="card-title">Cảnh Báo Tự Nhiên</div>
+                <div class="card-value" style="font-size:14px;line-height:1.4">{_nat_warnings}</div>
+                <div class="card-status status-{_nat_status_cls}">Không block release</div>
             </div>
         </div>
 
@@ -539,6 +671,10 @@ def main():
     print(f" - Sync Violations (closeup/normal): {gates['sync_closeup']['value']} / {gates['sync_normal']['value']}")
     print(f" - Missing Cues: {gates['missing_lines']['value']}")
     print(f" - Tempo Overflow Cues: {gates['tempo_overflow']['value']}")
+    print(f" - Translation Unchanged: {gates['translation_english_unchanged']['value']} (Status: {gates['translation_english_unchanged']['status']})")
+    print(f" - Translation Missing: {gates['translation_missing']['value']} (Status: {gates['translation_missing']['status']})")
+    nat_gate = gates.get("naturalness", {})
+    print(f" - Naturalness Score: {nat_gate.get('value', 'N/A')} (WARNING-ONLY, không block)")
     print("==================================================")
     print(f"[*] JSON report saved to: {json_path}")
     print(f"[*] HTML report saved to: {html_path}")

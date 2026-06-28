@@ -62,13 +62,21 @@ Shared download + dub flow, mirrored between root scripts and `app/`:
 6. **Translation** — two modes:
    - **Manual (default)**: Pipeline pauses, exports `transcript_en.txt` + `PROMPT_DICH.txt`. User copies into Claude for high-quality translation, pastes back into `transcript_vi.txt` (CLI) or the web translation panel. Missing lines fall back to Google Translate individually.
    - **Auto (`--auto` CLI / checkbox web)**: All segments translated via `deep_translator.GoogleTranslator(en→vi)` with retries + staggered delays.
-7. **TTS** (`synthesize_tts` in `dub_helpers.py`): **VieNeu-TTS v3 Turbo** (ONNX CPU, 48 kHz) as primary engine; **edge_tts `vi-VN-HoaiMyNeural`** as fallback on any VieNeu error. `asyncio.Semaphore(8)` bounds concurrency.
+7. **TTS** (`synthesize_tts` in `dub_helpers.py`): **VieNeu-TTS v3 Turbo** (ONNX CPU, 48 kHz) as primary engine; **edge_tts `vi-VN-HoaiMyNeural`** as fallback on any VieNeu error. VieNeu submit concurrency is bounded by `VIENEU_WORKERS`; stretch concurrency is bounded by `VIENEU_STRETCH_WORKERS`.
 8. **Fit to timing** — `trim_silence` removes TTS padding, then ffmpeg `atempo` time-stretches to fit the original segment duration, **capped at 1.5x**.
 9. **Overlay (anti-drift)** (`overlay_segments` in `dub_helpers.py`):
    - **Snap to original start** when there's a gap (speaker pause) — prevents cascade drift.
    - **Shift forward minimally** only when segments would overlap.
    - Preserves natural pauses between segments.
 10. **Merge** — ffmpeg **sidechain compress**: original audio at `volume=0.45` auto-ducks when Vietnamese track is active (`sidechaincompress threshold=0.05, ratio=8, attack=15ms, release=300ms`), then `amix` with the Vietnamese track. `-c:v copy` (video stream untouched).
+
+### VieNeu worker / voice stability memory
+
+- The old "multiple workers mix voices" symptom was not caused by parallelism itself. In single-voice preset mode, passing `codes=None` let VieNeu sample a speaker per sentence; each job must pass an explicit `voice_name` or resolved preset codes into every TTS submit.
+- Do not rely on mutable global `set_preset_voice()` for normal preset jobs. Keep global `_T_CODES` / `_W_CODES` as clone/fallback state only; preset web and CLI jobs should resolve voice codes per job.
+- Clone voice takes priority over preset voice. Clone jobs need source audio first, so web background pre-synthesis should be skipped when clone voice is requested.
+- Local Windows defaults live in `start.bat`: `VIENEU_WORKERS=2` and `VIENEU_STRETCH_WORKERS=1`. Docker can run with a higher VieNeu worker count, but keep stretch concurrency conservative while ONNX engines are resident.
+- For this area, prefer focused verification first: `python -m pytest tests/test_dub_helpers.py -q`, then `python -m pytest tests -q`. Repo-root `pytest` can discover ad-hoc root scripts and hang or fail for reasons unrelated to the app tests.
 
 ### Web service specifics (`app/main.py`)
 - Jobs live in an **in-memory `jobs` dict** (lost on restart); `run_job` is launched with `asyncio.create_task`.
@@ -81,6 +89,165 @@ Shared download + dub flow, mirrored between root scripts and `app/`:
 ## Dependencies
 
 - **VieNeu-TTS**: requires **eSpeak NG** for phonemization. Docker image installs `espeak-ng` via apt. On Windows, install the `.msi` from [eSpeak NG releases](https://github.com/espeak-ng/espeak-ng/releases). Windows pip install: `pip install vieneu --extra-index-url https://pnnbao97.github.io/llama-cpp-python-v0.3.16/cpu/`.
+
+## Product memory: dubbing naturalness research
+
+Long-term direction: treat the system as an AI dubbing director, not only as
+`translate -> TTS -> overlay`. The useful architecture is:
+
+```text
+AI Director -> Dub Controller -> MultiTake TTS -> Naturalness Critic -> Performance Memory
+```
+
+The quality target is Vietnamese speech that is semantically correct, rhythmic,
+emotionally plausible, tone-safe, and fast enough for long videos.
+
+### Naturalness score idea
+
+Use a measurable score instead of judging only by ear:
+
+```text
+NaturalnessScore =
+  0.18 * rhythm_sync
++ 0.14 * pause_match
++ 0.14 * isochrony
++ 0.12 * sync_cost
++ 0.12 * audio_mos
++ 0.10 * emotion_match
++ 0.10 * voice_consistency
++ 0.06 * tone_health
++ 0.04 * mix_intelligibility
+```
+
+Practical thresholds:
+
+- `>= 0.82`: release-ready for normal educational content.
+- `0.70 - 0.82`: usable but repair important cues.
+- `< 0.70`: not release-ready; retry translation, TTS, timing, or voice choice.
+
+The first implementation should be `Naturalness Critic Lite`, using only current
+artifacts: cue timeline, original audio stem, Vietnamese audio stem, required
+tempo, applied tempo, sync shift, clipping/loudness, and existing translation
+metrics. Add heavier models such as NISQA, DNSMOS, WhisperX, pyannote, speaker
+embeddings, PESQ/STOI later.
+
+### Performance fingerprint / memory
+
+Save a compact record per cue/take so future runs learn which choices work:
+
+```json
+{
+  "cue_fingerprint": {
+    "duration_ms": 1800,
+    "word_count_en": 8,
+    "word_count_vi": 7,
+    "content_mode": "drama",
+    "emotion": "calm",
+    "pause_ratio_en": 0.18,
+    "energy_shape": "rising",
+    "tempo_pressure": 1.22
+  },
+  "action": {
+    "voice": "Ngoc Linh",
+    "translation_style": "spoken_short",
+    "take_index": 2,
+    "prosody_strength": 0.55,
+    "max_tempo": 1.35
+  },
+  "reward": {
+    "naturalness_score": 0.84,
+    "rhythm_sync": 0.81,
+    "pause_match": 0.88,
+    "tone_health": 0.93,
+    "wer": 0.07
+  }
+}
+```
+
+Think of the Naturalness Critic as the ear, and Performance Memory as the
+professional memory that remembers which voice/style/timing choices worked.
+
+### Key implementation traps
+
+- MultiTake needs unique output names such as
+  `temp_vi_{idx}_{voice_slug}_{take_id}_{variant_hash}.wav`; the current
+  `temp_vi_{idx}_{voice_slug}.wav` pattern can accidentally reuse the first
+  take for the same cue and voice.
+- Score or preserve selected take metadata before `overlay_segments` deletes
+  per-segment WAV files.
+- Score raw and fitted audio separately because `check_and_stretch` modifies
+  the WAV in place.
+- `synthesize_tts` should eventually return `engine_used` and failure/fallback
+  metadata. If VieNeu fails and edge_tts is used, the chosen voice has drifted
+  and voice consistency should be penalized.
+- Persist `naturalness.json`, `take_manifest.json`, and performance fingerprints
+  outside the temporary run directory before `app/main.py` cleans successful
+  `run_dir` artifacts.
+
+### ToneGuard
+
+Vietnamese tone safety deserves a first-class gate. Current casting can reuse
+the same base voice by applying pitch shifts such as `-1.2`, `+1.2`, `-2.0`,
+`+2.0` semitones, and `check_and_stretch` applies pitch shift through ffmpeg
+`asetrate`. This may make characters sound distinct, but it can damage lexical
+tones. A rough gate:
+
+```text
+tone_health =
+  1.0
+- 0.18 * min(abs(pitch_shift_semitones) / 1.2, 1.0)
+- 0.22 * max(0, applied_tempo - 1.20) / 0.30
+- 0.18 * max(0, required_tempo - 1.35) / 0.35
+- 0.12 * int(engine_used == "edge_tts" and requested_voice != "HoaiMy")
+- 0.10 * int(prosody_energy_strength > 0.75)
+```
+
+Controller repair actions should prefer `DISABLE_PITCH_SHIFT`, `RECAST_VOICE`,
+or `RETRANSLATE_SHORTER` before accepting tone damage. For Vietnamese, "smooth
+but wrong tone" is worse than a small sync drift.
+
+### Dub controller repair policy
+
+State machine:
+
+```text
+DRAFT_TRANSLATION -> TTS_TAKE -> SCORE_TAKE -> REPAIR_DECISION -> SELECT_OR_RETRY -> PLACE_ON_TIMELINE
+```
+
+Useful actions:
+
+```text
+KEEP_TAKE
+RETRANSLATE_SHORTER
+RETRANSLATE_MORE_SPOKEN
+SYNTH_NEW_TAKE
+LOWER_EMOTION_INTENSITY
+DISABLE_PITCH_SHIFT
+SHIFT_TIMELINE
+SPLIT_CUE
+MERGE_CUE
+```
+
+Reward should balance quality and speed:
+
+```text
+reward =
+  naturalness_score
++ semantic_score
++ voice_consistency
+- tempo_pressure_cost
+- sync_shift_cost
+- tone_damage_cost
+- retry_time_cost
+```
+
+Suggested implementation order:
+
+1. Add Naturalness Critic Lite and report-only scoring.
+2. Persist take manifests and performance fingerprints before cleanup.
+3. Add MultiTake TTS for only low-score cues.
+4. Add controller repair decisions with a strict retry budget.
+5. Add heavier external quality models only after the lightweight loop works.
 
 ## ffmpeg resolution
 

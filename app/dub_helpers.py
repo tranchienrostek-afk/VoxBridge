@@ -876,6 +876,7 @@ async def synthesize_and_fit(
     max_tempo: float = MAX_TEMPO,
     voice_directive: Optional["VoiceDirective"] = None,
     voice_name: Optional[str] = None,
+    take_id: int = 0,
 ) -> Optional[Tuple[int, int, str, float, dict]]:
     """Synthesize one segment then time-stretch to fit the original slot.
 
@@ -910,10 +911,12 @@ async def synthesize_and_fit(
 
     selected_voice_name = voice_directive.voice_name if (voice_directive and voice_directive.voice_name) else voice_name
     voice_slug = get_voice_slug(selected_voice_name) if selected_voice_name else None
+    # take_id > 0 → MultiTake mode: dùng suffix khác để tránh reuse file take-0
+    take_suffix = f"_t{take_id}" if take_id > 0 else ""
     if voice_slug:
-        temp_vi_out = os.path.join(work_dir, f"temp_vi_{idx}_{voice_slug}.wav")
+        temp_vi_out = os.path.join(work_dir, f"temp_vi_{idx}_{voice_slug}{take_suffix}.wav")
     else:
-        temp_vi_out = os.path.join(work_dir, f"temp_vi_{idx}.wav")
+        temp_vi_out = os.path.join(work_dir, f"temp_vi_{idx}{take_suffix}.wav")
 
     if os.path.exists(temp_vi_out) and os.path.getsize(temp_vi_out) > 0:
         tts_success = True
@@ -938,9 +941,9 @@ async def synthesize_and_fit(
     # edge_tts produces MP3; convert to WAV before stretching.
     if temp_vi_out.endswith(".mp3"):
         if voice_slug:
-            wav_path = os.path.join(work_dir, f"temp_vi_{idx}_{voice_slug}_conv.wav")
+            wav_path = os.path.join(work_dir, f"temp_vi_{idx}_{voice_slug}{take_suffix}_conv.wav")
         else:
-            wav_path = os.path.join(work_dir, f"temp_vi_{idx}_conv.wav")
+            wav_path = os.path.join(work_dir, f"temp_vi_{idx}{take_suffix}_conv.wav")
         cmd = [
             ffmpeg_exe, "-i", temp_vi_out,
             "-ar", str(DUBBED_SAMPLE_RATE), "-ac", "1",
@@ -1078,6 +1081,7 @@ def check_and_stretch(
 def overlay_segments(
     dubbed_audio: AudioSegment,
     valid_results: list,
+    keep_selected_wav: bool = False,
 ) -> Tuple[AudioSegment, int, int, list[dict]]:
     """Place TTS segments onto *dubbed_audio* with anti-drift snap logic.
 
@@ -1101,29 +1105,71 @@ def overlay_segments(
     overlap_shifts = 0
     placements = []
 
+    # Phase 5: Timeline Solver (kích hoạt bằng TIMELINE_SOLVER=1)
+    _use_solver = False
+    _solver_plan: dict = {}
+    try:
+        from app.timeline_solver import is_enabled as _ts_enabled, TimelineSlot, solve_timeline as _solve_tl
+        if _ts_enabled():
+            _use_solver = True
+            # Đọc vi_dur trước từng item (cần đọc file thật)
+            _pre_slots = []
+            _wav_dur_cache: dict = {}
+            for _item in valid_results:
+                if len(_item) < 3:
+                    continue
+                _wav = _item[2]
+                try:
+                    _snd = AudioSegment.from_file(_wav)
+                    _wav_dur_cache[_wav] = len(_snd)
+                except Exception:
+                    _wav_dur_cache[_wav] = int(_item[1])
+                _en_onset = float(_item[3]) if len(_item) > 3 else 0.0
+                _idx_v = _item[5] if len(_item) > 5 else None
+                _pre_slots.append(TimelineSlot(
+                    idx=_idx_v if _idx_v is not None else len(_pre_slots),
+                    seg_start_ms=int(_item[0]),
+                    seg_end_ms=int(_item[0]) + int(_item[1]),
+                    vi_dur_ms=_wav_dur_cache[_wav],
+                    en_onset_ms=_en_onset,
+                ))
+            _solver_placements = _solve_tl(_pre_slots, len(dubbed_audio))
+            _solver_plan = {p["idx"]: p for p in _solver_placements}
+    except Exception as _ts_exc:
+        print(f"[WARN] timeline_solver fail-open: {_ts_exc}", flush=True)
+        _use_solver = False
+
     for item in valid_results:
         start_ms, orig_dur, wav_path = item[0], item[1], item[2]
         en_onset_ms = item[3] if len(item) > 3 else 0.0
+        item_idx = item[5] if len(item) > 5 else None
         try:
             vi_sound = AudioSegment.from_file(wav_path)
             vi_sound = vi_sound.fade_in(20).fade_out(20)
             vi_dur = len(vi_sound)
 
-            # --- Anti-drift: snap vs shift ---
-            if start_ms >= last_end_ms:
-                # There's a gap (pause) → snap to original start, then nudge in
-                # by the English onset. Clamp so the clip still ends within the
-                # original slot → next segment's last_end_ms is unchanged → no
-                # drift cascade.
-                slack = max(0, orig_dur - vi_dur)
-                onset = int(max(0.0, min(en_onset_ms, float(slack))))
-                actual_start = start_ms + onset
-                shift_reason = "snap" if onset == 0 else "onset_nudge"
+            if _use_solver and item_idx is not None and item_idx in _solver_plan:
+                sp = _solver_plan[item_idx]
+                actual_start = max(0, min(sp["start_ms"], len(dubbed_audio) - vi_dur))
+                shift_reason = sp.get("shift_reason", "solver_shift")
+                if actual_start != start_ms:
+                    overlap_shifts += 1
             else:
-                # Would overlap → shift forward minimally.
-                actual_start = last_end_ms
-                overlap_shifts += 1
-                shift_reason = "overlap_shift"
+                # --- Anti-drift: snap vs shift ---
+                if start_ms >= last_end_ms:
+                    # There's a gap (pause) → snap to original start, then nudge in
+                    # by the English onset. Clamp so the clip still ends within the
+                    # original slot → next segment's last_end_ms is unchanged → no
+                    # drift cascade.
+                    slack = max(0, orig_dur - vi_dur)
+                    onset = int(max(0.0, min(en_onset_ms, float(slack))))
+                    actual_start = start_ms + onset
+                    shift_reason = "snap" if onset == 0 else "onset_nudge"
+                else:
+                    # Would overlap → shift forward minimally.
+                    actual_start = last_end_ms
+                    overlap_shifts += 1
+                    shift_reason = "overlap_shift"
 
             # Safety: don't exceed track length.
             if actual_start + vi_dur > len(dubbed_audio):
@@ -1137,24 +1183,55 @@ def overlay_segments(
             count += 1
 
             # Track placements for subtitle alignment
-            idx = item[5] if len(item) > 5 else None
-            placements.append({
-                "idx": idx,
+            pl: dict = {
+                "idx": item_idx,
                 "start_ms": actual_start,
                 "end_ms": last_end_ms,
                 "wav_dur_ms": vi_dur,
                 "shift_reason": shift_reason,
-            })
+            }
+            # Phase 3: giữ đường dẫn WAV trước cleanup để Critic có thể score
+            if keep_selected_wav:
+                pl["wav_path"] = wav_path
+            placements.append(pl)
         except Exception:
             pass
 
-        # Cleanup temp WAV.
-        try:
-            os.remove(wav_path)
-        except Exception:
-            pass
+        # Cleanup temp WAV (bỏ qua nếu Critic cần giữ)
+        if not keep_selected_wav:
+            try:
+                os.remove(wav_path)
+            except Exception:
+                pass
 
     return dubbed_audio, count, overlap_shifts, placements
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 — Naturalness score nhanh từ fit data (không cần stem WAV)
+# Dùng trước overlay để chọn take tốt nhất.
+# ---------------------------------------------------------------------------
+
+def score_lite_naturalness(fit: Optional[dict]) -> float:
+    """Điểm tự nhiên nhanh từ fit dict (isochrony + tone_health + fit_success).
+
+    Trả 0–1. fit=None hoặc thiếu key → 0.5 (neutral, không phạt không thưởng).
+    """
+    if not fit or not isinstance(fit, dict):
+        return 0.5
+    app_tempo = float(fit.get("applied_tempo") or 1.0)
+    exceeded = bool(fit.get("exceeded_cap", False))
+
+    isochrony = float(min(1.0, max(0.0, 1.0 - (app_tempo - 1.0) / 0.5)))
+    if app_tempo <= 1.1:
+        tone_health = 1.0
+    elif app_tempo <= 1.3:
+        tone_health = 1.0 - (app_tempo - 1.1) / 0.2 * 0.2
+    else:
+        tone_health = max(0.0, 0.8 - (app_tempo - 1.3) / 0.2 * 0.4)
+    fit_success = 0.0 if exceeded else 1.0
+
+    return float(0.40 * isochrony + 0.30 * tone_health + 0.30 * fit_success)
 
 
 # ---------------------------------------------------------------------------

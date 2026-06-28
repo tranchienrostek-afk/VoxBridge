@@ -13,10 +13,12 @@ from typing import Optional, Callable, Tuple, Any
 
 from pydub import AudioSegment
 from app.dub_helpers import (
+    _vieneu_stretch_worker_count,
     _vieneu_worker_count,
     build_segments_from_words,
     merge_short_segments,
     overlay_segments,
+    score_lite_naturalness,
     split_long_segments,
     synthesize_and_fit,
     transcribe_audio,
@@ -25,7 +27,6 @@ from app.dub_helpers import (
     force_thread_pool,
     prepare_clone_reference,
     set_clone_voice,
-    set_preset_voice,
     write_bilingual_srt,
     DUBBED_SAMPLE_RATE,
     MAX_TEMPO,
@@ -33,6 +34,17 @@ from app.dub_helpers import (
 )
 from app.run_context import create_run_dir, cleanup_run_dir
 from app import prosody
+
+
+def _job_scoped_voice_name(
+    voice: Optional[str],
+    tts_engine: str,
+    performance_plan: Optional["TurnPerformancePlan"] = None,
+    clone_voice: bool = False,
+) -> Optional[str]:
+    if clone_voice or tts_engine != "vieneu":
+        return None
+    return voice or None
 
 
 async def synthesize_tts_parallel(
@@ -48,6 +60,7 @@ async def synthesize_tts_parallel(
     only_indices: Optional[set] = None,
     performance_plan: Optional["TurnPerformancePlan"] = None,
     translations_out: Optional[list] = None,
+    voice_name: Optional[str] = None,
 ) -> list:
     """Synthesize TTS for all segments, returning a list aligned by index of
     ``(start_ms, dur, path, onset_ms, fit)`` or ``None``.
@@ -73,7 +86,7 @@ async def synthesize_tts_parallel(
     # simultaneous submissions.
     tts_sem = asyncio.Semaphore(workers * 2)
     # Inner semaphore: limits concurrent ffmpeg stretch processes only.
-    stretch_sem = asyncio.Semaphore(max(4, workers))
+    stretch_sem = asyncio.Semaphore(_vieneu_stretch_worker_count(workers))
     completed_count = 0
 
     async def emit(stage, pct, msg):
@@ -85,7 +98,7 @@ async def synthesize_tts_parallel(
         # then fire all TTS in parallel with the already-warm pool (~17s).
         from deep_translator import GoogleTranslator
         loop = asyncio.get_running_loop()
-        translator = GoogleTranslator(source="en", target="vi")
+        translator = GoogleTranslator(source="auto", target="vi")
         translations_auto: list[str] = []
         for i, seg in enumerate(segments):
             try:
@@ -106,7 +119,8 @@ async def synthesize_tts_parallel(
             async with tts_sem:
                 res = await synthesize_and_fit(
                     i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem,
-                    engine, prosody_ctx, max_tempo, voice_directive=directive
+                    engine, prosody_ctx, max_tempo,
+                    voice_directive=directive, voice_name=voice_name
                 )
             completed_count += 1
             pct = int(56 + (completed_count / n) * 29)
@@ -145,7 +159,8 @@ async def synthesize_tts_parallel(
             async with tts_sem:
                 res = await synthesize_and_fit(
                     i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem,
-                    engine, prosody_ctx, max_tempo, voice_directive=directive
+                    engine, prosody_ctx, max_tempo,
+                    voice_directive=directive, voice_name=voice_name
                 )
             completed_count += 1
             pct = int(56 + (completed_count / denom) * 29)
@@ -159,6 +174,81 @@ async def synthesize_tts_parallel(
         for i, res in done:
             out[i] = res
         return out
+
+
+async def _retake_weak_cues(
+    results: list,
+    segments: list[dict],
+    translations: list[str],
+    *,
+    ffmpeg_exe: str,
+    work_dir: str,
+    engine: str,
+    prosody_ctx,
+    max_tempo: float,
+    performance_plan: Optional["TurnPerformancePlan"] = None,
+    voice_name: Optional[str] = None,
+    score_threshold: float = 0.55,
+) -> list:
+    """Phase 3 MultiTake: sinh take-1 cho câu có lite-naturalness thấp, giữ take tốt hơn.
+
+    Gated bằng env var MULTITAKE=1. Fail-open: lỗi bất kỳ → giữ results gốc.
+    Take-1 dùng take_id=1 → filename khác (trap 1 đã fix).
+    So sánh score(take-0) vs score(take-1) → giữ take cao điểm.
+    """
+    if os.environ.get("MULTITAKE", "").strip() != "1":
+        return results
+
+    workers = _vieneu_worker_count()
+    tts_sem = asyncio.Semaphore(workers * 2)
+    stretch_sem_mt = asyncio.Semaphore(_vieneu_stretch_worker_count(workers))
+
+    weak_indices = [
+        i for i, r in enumerate(results)
+        if r and len(r) > 4 and score_lite_naturalness(r[4]) < score_threshold
+    ]
+    if not weak_indices:
+        return results
+
+    print(f"[MULTITAKE] {len(weak_indices)} câu điểm thấp → sinh take-1", flush=True)
+
+    async def retake_one(i: int):
+        seg = segments[i]
+        vi_text = translations[i] if i < len(translations) else ""
+        directive = performance_plan.directive_for(i) if performance_plan else None
+        async with tts_sem:
+            try:
+                res1 = await synthesize_and_fit(
+                    i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem_mt,
+                    engine, prosody_ctx, max_tempo,
+                    voice_directive=directive, voice_name=voice_name,
+                    take_id=1,
+                )
+                return i, res1
+            except Exception as exc:
+                print(f"[MULTITAKE] retake câu {i} lỗi: {exc}", flush=True)
+                return i, None
+
+    retake_tasks = [asyncio.create_task(retake_one(i)) for i in weak_indices]
+    retake_done = await asyncio.gather(*retake_tasks)
+
+    for i, res1 in retake_done:
+        if res1 is None:
+            continue
+        score0 = score_lite_naturalness(results[i][4]) if results[i] and len(results[i]) > 4 else 0.0
+        score1 = score_lite_naturalness(res1[4]) if len(res1) > 4 else 0.0
+        if score1 > score0:
+            print(f"[MULTITAKE] câu {i}: take-1 tốt hơn ({score1:.2f} > {score0:.2f})", flush=True)
+            results[i] = res1
+        else:
+            # take-0 giữ nguyên; dọn file take-1 không dùng
+            try:
+                if len(res1) > 2 and res1[2] and os.path.exists(res1[2]):
+                    os.remove(res1[2])
+            except Exception:
+                pass
+
+    return results
 
 
 async def _refine_fit_loop(
@@ -176,6 +266,7 @@ async def _refine_fit_loop(
     target_rate: float = 5.5,
     max_rounds: int = 2,
     performance_plan: Optional["TurnPerformancePlan"] = None,
+    voice_name: Optional[str] = None,
 ) -> list:
     """Vòng lặp fit: dịch lại NGẮN HƠN + re-TTS các câu bị nén quá trần tempo.
 
@@ -235,6 +326,7 @@ async def _refine_fit_loop(
             progress_callback=progress_callback, engine=engine,
             prosody_ctx=prosody_ctx, max_tempo=max_tempo,
             only_indices=set(changed), performance_plan=performance_plan,
+            voice_name=voice_name,
         )
         for i in changed:
             if i < len(re_results) and re_results[i] is not None:
@@ -250,6 +342,7 @@ async def dub_video(
     output_path: str,
     ffmpeg_exe: str = "ffmpeg",
     whisper_model: str = "small",
+    language: Optional[str] = "en",
     progress_callback: Optional[Callable] = None,
     translations: Optional[list[str]] = None,
     wait_translation_cb: Optional[Callable] = None,
@@ -363,7 +456,7 @@ async def dub_video(
                 )
             else:
                 await emit("transcribing", 45, f"Không tìm thấy phụ đề, đang nhận diện giọng nói ({whisper_model}) bằng faster-whisper...")
-                result = await loop.run_in_executor(None, transcribe_audio, temp_audio, whisper_model)
+                result = await loop.run_in_executor(None, transcribe_audio, temp_audio, whisper_model, language)
                 segments = build_segments_from_words(result)
                 await emit(
                     "transcribing",
@@ -482,7 +575,6 @@ async def dub_video(
                     await loop.run_in_executor(None, set_clone_voice, ref_path)
             elif voice and tts_engine == "vieneu":
                 await loop.run_in_executor(None, _warm_thread.join)
-                await loop.run_in_executor(None, set_preset_voice, voice)
 
             # If multi-voice cast is active and we don't have a performance plan yet, run the casting pipeline
             if performance_plan is None and content_mode == "drama" and job and getattr(job, "multi_voice_cast", False):
@@ -503,6 +595,9 @@ async def dub_video(
             prosody_ctx = prosody.build_context(temp_audio, segments, prosody_cfg)
             await emit("translating", 56, "Đang tổng hợp giọng nói song song...")
             _auto_translations: list = []
+            single_voice_name = _job_scoped_voice_name(
+                voice, tts_engine, performance_plan, clone_voice
+            )
             results = await synthesize_tts_parallel(
                 segments, translations, ffmpeg_exe, work_dir,
                 progress_callback=progress_callback,
@@ -512,6 +607,7 @@ async def dub_video(
                 max_tempo=_effective_max_tempo,
                 performance_plan=performance_plan,
                 translations_out=_auto_translations if auto_translate else None,
+                voice_name=single_voice_name,
             )
             if auto_translate and _auto_translations:
                 translations = _auto_translations
@@ -528,7 +624,16 @@ async def dub_video(
                     engine=tts_engine, prosody_ctx=prosody_ctx,
                     max_tempo=_effective_max_tempo,
                     performance_plan=performance_plan,
+                    voice_name=single_voice_name,
                 )
+
+        # ─── Phase 3: MultiTake — retake các cue điểm naturalness thấp ───
+        results = await _retake_weak_cues(
+            results, segments, translations,
+            ffmpeg_exe=ffmpeg_exe, work_dir=work_dir,
+            engine=tts_engine,
+            voice_name=locals().get("single_voice_name"),
+        )
 
         # ─── QC + artifact điện ảnh (chỉ chế độ drama; fail-open) ───
         # Lớp quan sát thuần: dựng EpisodePlan, chấm QC, lưu artifact dưới work_dir.
