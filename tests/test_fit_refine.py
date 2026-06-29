@@ -5,6 +5,8 @@ Không cần Azure / audio thật: AI fail-open được kiểm bằng cách ép
 monkeypatch ``synthesize_tts_parallel`` để trả kết quả có kiểm soát.
 """
 
+import os
+
 import pytest
 
 from app import ai_director
@@ -120,6 +122,69 @@ async def test_fit_loop_retranslates_and_splices_overflow(monkeypatch):
     assert translations[0] == "ngắn"          # bản dịch đã thay
     assert out[0][2] == "fixed.wav"           # kết quả câu 0 đã splice
     assert out[1] == results[1]               # câu 1 giữ nguyên
+
+
+@pytest.mark.asyncio
+async def test_retake_weak_cues_enabled_by_cinematic_profile(monkeypatch, tmp_path):
+    monkeypatch.setenv("TTS_QUALITY_PROFILE", "cinematic")
+    monkeypatch.delenv("MULTITAKE", raising=False)
+    calls = []
+
+    async def fake_synthesize_and_fit(i, seg, vi_text, *args, take_id=0, **kwargs):
+        calls.append((i, take_id))
+        return _res(i * 1000, False, path=str(tmp_path / f"take{i}_{take_id}.wav"))
+
+    monkeypatch.setattr(dubbing, "synthesize_and_fit", fake_synthesize_and_fit)
+
+    weak = _res(0, True, path=str(tmp_path / "weak.wav"))
+    strong = _res(1000, False, path=str(tmp_path / "strong.wav"))
+    for p in [weak[2], strong[2]]:
+        tmp_path.joinpath(os.path.basename(p)).write_bytes(b"wav")
+
+    out = await dubbing._retake_weak_cues(
+        [weak, strong],
+        [{"start": 0, "end": 1, "text": "a"}, {"start": 1, "end": 2, "text": "b"}],
+        ["A", "B"],
+        ffmpeg_exe="ffmpeg",
+        work_dir=str(tmp_path),
+        engine="vieneu",
+        prosody_ctx=None,
+        max_tempo=1.5,
+    )
+
+    assert calls == [(0, 1)]
+    assert out[0][2].endswith("take0_1.wav")
+    assert out[1] == strong
+
+
+@pytest.mark.asyncio
+async def test_retake_weak_cues_can_be_disabled_in_cinematic_profile(monkeypatch, tmp_path):
+    monkeypatch.setenv("TTS_QUALITY_PROFILE", "cinematic")
+    monkeypatch.setenv("TTS_RETAKE", "0")
+    monkeypatch.delenv("MULTITAKE", raising=False)
+    calls = []
+
+    async def fake_synthesize_and_fit(i, seg, vi_text, *args, take_id=0, **kwargs):
+        calls.append((i, take_id))
+        return _res(i * 1000, False, path=str(tmp_path / f"take{i}_{take_id}.wav"))
+
+    monkeypatch.setattr(dubbing, "synthesize_and_fit", fake_synthesize_and_fit)
+
+    weak = _res(0, True, path=str(tmp_path / "weak.wav"))
+
+    out = await dubbing._retake_weak_cues(
+        [weak],
+        [{"start": 0, "end": 1, "text": "a"}],
+        ["A"],
+        ffmpeg_exe="ffmpeg",
+        work_dir=str(tmp_path),
+        engine="vieneu",
+        prosody_ctx=None,
+        max_tempo=1.5,
+    )
+
+    assert calls == []
+    assert out == [weak]
 
 
 @pytest.mark.asyncio

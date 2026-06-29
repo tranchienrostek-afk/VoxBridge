@@ -16,10 +16,14 @@ from app.dub_helpers import (
     _vieneu_stretch_worker_count,
     _vieneu_worker_count,
     build_segments_from_words,
+    fit_needs_quality_retake,
+    is_cinematic_quality_enabled,
     merge_short_segments,
     overlay_segments,
+    record_tts_quality_event,
     score_lite_naturalness,
     split_long_segments,
+    summarize_tts_quality_events,
     synthesize_and_fit,
     transcribe_audio,
     translate_text_google,
@@ -45,6 +49,41 @@ def _job_scoped_voice_name(
     if clone_voice or tts_engine != "vieneu":
         return None
     return voice or None
+
+
+def _build_quality_event_meta(work_dir: str) -> dict:
+    return summarize_tts_quality_events(work_dir)
+
+
+def _should_run_quality_metrics(content_mode: str) -> bool:
+    if os.environ.get("QUALITY_RUN_METRICS", "").strip() == "1":
+        return True
+    return content_mode == "drama" or is_cinematic_quality_enabled()
+
+
+def _env_switch(name: str) -> bool | None:
+    value = os.environ.get(name, "").strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    return None
+
+
+def _should_retake_weak_cues() -> bool:
+    if os.environ.get("MULTITAKE", "").strip() == "1":
+        return True
+    configured = _env_switch("TTS_RETAKE")
+    if configured is not None:
+        return configured
+    return is_cinematic_quality_enabled()
+
+
+def _quality_event_meta_for_emit(work_dir: str, content_mode: str) -> dict:
+    meta = _build_quality_event_meta(work_dir)
+    if meta.get("tts_quality_event_count") or _should_run_quality_metrics(content_mode):
+        return meta
+    return {}
 
 
 async def synthesize_tts_parallel(
@@ -196,7 +235,7 @@ async def _retake_weak_cues(
     Take-1 dùng take_id=1 → filename khác (trap 1 đã fix).
     So sánh score(take-0) vs score(take-1) → giữ take cao điểm.
     """
-    if os.environ.get("MULTITAKE", "").strip() != "1":
+    if not _should_retake_weak_cues():
         return results
 
     workers = _vieneu_worker_count()
@@ -205,7 +244,7 @@ async def _retake_weak_cues(
 
     weak_indices = [
         i for i, r in enumerate(results)
-        if r and len(r) > 4 and score_lite_naturalness(r[4]) < score_threshold
+        if r and len(r) > 4 and fit_needs_quality_retake(r[4], score_threshold)
     ]
     if not weak_indices:
         return results
@@ -239,6 +278,16 @@ async def _retake_weak_cues(
         score1 = score_lite_naturalness(res1[4]) if len(res1) > 4 else 0.0
         if score1 > score0:
             print(f"[MULTITAKE] câu {i}: take-1 tốt hơn ({score1:.2f} > {score0:.2f})", flush=True)
+            record_tts_quality_event(
+                work_dir,
+                {
+                    "idx": i,
+                    "event": "retake",
+                    "engine": engine,
+                    "score_before": round(score0, 3),
+                    "score_after": round(score1, 3),
+                },
+            )
             results[i] = res1
         else:
             # take-0 giữ nguyên; dọn file take-1 không dùng
@@ -638,6 +687,15 @@ async def dub_video(
             max_tempo=_effective_max_tempo,
             voice_name=locals().get("single_voice_name"),
         )
+        if work_dir:
+            quality_meta = _quality_event_meta_for_emit(work_dir, content_mode)
+            if quality_meta:
+                quality_msg = (
+                    "TTS quality events recorded."
+                    if quality_meta.get("tts_quality_event_count")
+                    else "TTS quality summary ready."
+                )
+                await emit("dubbing", 86, quality_msg, quality_meta)
 
         # ─── QC + artifact điện ảnh (chỉ chế độ drama; fail-open) ───
         # Lớp quan sát thuần: dựng EpisodePlan, chấm QC, lưu artifact dưới work_dir.
@@ -758,8 +816,11 @@ async def dub_video(
         # Keep the dialogue stems when the quality harness needs them. The harness
         # reads run_dir/temp_original_audio.wav + temp_vietnamese_audio.wav; deleting
         # them here is exactly why loudness/clipping/consistency went unmeasurable.
-        # Default-on for drama; opt-in elsewhere via QUALITY_KEEP_STEMS=1.
-        _keep_stems = os.environ.get("QUALITY_KEEP_STEMS", "").strip() == "1" or content_mode == "drama"
+        # Default-on for drama/cinematic quality; opt-in elsewhere via QUALITY_KEEP_STEMS=1.
+        _keep_stems = (
+            os.environ.get("QUALITY_KEEP_STEMS", "").strip() == "1"
+            or _should_run_quality_metrics(content_mode)
+        )
         for f in ([] if _keep_stems else [temp_audio, temp_dubbed]):
             if os.path.exists(f):
                 try:
@@ -768,6 +829,27 @@ async def dub_video(
                     pass
 
         if os.path.exists(output_path):
+            if work_dir and _should_run_quality_metrics(content_mode):
+                try:
+                    from app.quality_metrics import run_all_quality_metrics
+                    quality_report = await loop.run_in_executor(
+                        None,
+                        lambda: run_all_quality_metrics(
+                            work_dir,
+                            ffmpeg_exe=ffmpeg_exe,
+                            whisper_model=whisper_model,
+                            run_wer=False,
+                        ),
+                    )
+                    await emit(
+                        "merging",
+                        96,
+                        "Quality metrics ready.",
+                        {"quality_metrics": quality_report},
+                    )
+                except Exception as _qm_err:
+                    print(f"[QUALITY] metrics skipped: {_qm_err}", flush=True)
+
             # Xuất phụ đề song ngữ EN+VI cạnh video output
             srt_path = output_path.rsplit(".", 1)[0] + ".srt"
             try:
