@@ -496,6 +496,28 @@ def check_speakability(
     }
 
 
+def build_speakability_rewrite_items(
+    segments: list[dict],
+    translations: list[str],
+    content_mode: str = "default",
+    target_rate: float = DEFAULT_TARGET_RATE,
+) -> list[dict]:
+    items: list[dict] = []
+    for idx, seg in enumerate(segments):
+        vi = (translations[idx] if idx < len(translations) else "") or ""
+        spk = check_speakability(seg, vi, target_rate)
+        if spk.get("recommend_shorter"):
+            budget_tight = max(2, int(spk["budget_syllables"] * 0.90))
+            items.append({
+                "idx": idx,
+                "text": seg.get("text", ""),
+                "current": vi,
+                "budget": budget_tight,
+                "reason": "speakability_short",
+            })
+    return items
+
+
 def find_translation_quality_issues(
     segments: list[dict],
     translations: list[str],
@@ -637,19 +659,9 @@ async def guard_and_refine_translations(
 
     # Phase 2 Speakability pre-check: retranslate câu dài quá ngân sách TRƯỚC judge
     if ai_available:
-        spk_items = []
-        for idx2, seg2 in enumerate(segments):
-            vi2 = (repaired[idx2] if idx2 < len(repaired) else "") or ""
-            spk = check_speakability(seg2, vi2, target_rate)
-            if spk.get("recommend_shorter"):
-                budget_tight = max(2, int(spk["budget_syllables"] * 0.90))
-                spk_items.append({
-                    "idx": idx2,
-                    "text": seg2.get("text", ""),
-                    "current": vi2,
-                    "budget": budget_tight,
-                    "reason": "speakability_short",
-                })
+        spk_items = build_speakability_rewrite_items(
+            segments, repaired, content_mode, target_rate
+        )
         if spk_items:
             try:
                 spk_fixes = await _retranslate(

@@ -10,6 +10,25 @@ def test_translation_budget_uses_speakable_vietnamese_rate():
     assert ai_director.translation_budget(seg) < 17
 
 
+def test_build_speakability_rewrite_items_flags_long_lines():
+    segments = [{"start": 0.0, "end": 1.0, "text": "Welcome to the course"}]
+    translations = ["chao mung ban den voi khoa hoc rat thu vi va huu ich nay"]
+
+    items = ai_director.build_speakability_rewrite_items(segments, translations, "default")
+
+    assert len(items) == 1
+    assert items[0]["idx"] == 0
+    assert items[0]["reason"] == "speakability_short"
+    assert items[0]["budget"] < len(translations[0].split())
+
+
+def test_build_speakability_rewrite_items_keeps_good_lines():
+    segments = [{"start": 0.0, "end": 3.0, "text": "Welcome"}]
+    translations = ["chao ban"]
+
+    assert ai_director.build_speakability_rewrite_items(segments, translations, "default") == []
+
+
 def test_find_translation_quality_issues_flags_identical_english():
     segments = [{"start": 0.0, "end": 2.0, "text": "Caillou had enjoyed a long summer break"}]
     translations = ["Caillou had enjoyed a long summer break"]
