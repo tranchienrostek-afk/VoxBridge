@@ -1,7 +1,10 @@
-import pytest
-import os
 import asyncio
+import json
+import os
 from unittest.mock import MagicMock, AsyncMock
+
+import pytest
+
 from app.voice_models import VoiceDirective
 from app import dub_helpers
 
@@ -111,6 +114,128 @@ def test_stretch_concurrency_defaults_to_low_memory_safe_value(monkeypatch):
     assert dub_helpers._vieneu_stretch_worker_count(4) == 2
 
 
+def test_quality_profile_detects_cinematic(monkeypatch):
+    monkeypatch.setenv("TTS_QUALITY_PROFILE", "cinematic")
+
+    assert dub_helpers.tts_quality_profile() == "cinematic"
+    assert dub_helpers.is_cinematic_quality_enabled()
+
+
+def test_worker_count_quality_profile_can_use_more_than_one_worker(monkeypatch):
+    monkeypatch.delenv("VIENEU_WORKERS", raising=False)
+    monkeypatch.setenv("VIENEU_AUTOSCALE", "1")
+    monkeypatch.setenv("TTS_QUALITY_PROFILE", "cinematic")
+    monkeypatch.setattr(dub_helpers.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(dub_helpers, "_total_memory_gb", lambda: 32.0)
+    monkeypatch.setattr(dub_helpers, "_memory_headroom_gb", lambda: 12.0)
+
+    assert dub_helpers._vieneu_worker_count() == 3
+
+
+def test_worker_count_cinematic_requires_explicit_autoscale(monkeypatch):
+    monkeypatch.delenv("VIENEU_WORKERS", raising=False)
+    monkeypatch.delenv("VIENEU_AUTOSCALE", raising=False)
+    monkeypatch.setenv("TTS_QUALITY_PROFILE", "cinematic")
+    monkeypatch.setattr(dub_helpers.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(dub_helpers, "_total_memory_gb", lambda: 32.0)
+    monkeypatch.setattr(dub_helpers, "_memory_headroom_gb", lambda: 12.0)
+
+    assert dub_helpers._vieneu_worker_count() == 1
+
+
+def test_worker_count_autoscale_requires_memory_headroom(monkeypatch):
+    monkeypatch.delenv("VIENEU_WORKERS", raising=False)
+    monkeypatch.setenv("VIENEU_AUTOSCALE", "1")
+    monkeypatch.setenv("TTS_QUALITY_PROFILE", "cinematic")
+    monkeypatch.setattr(dub_helpers.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(dub_helpers, "_total_memory_gb", lambda: 32.0)
+    monkeypatch.setattr(dub_helpers, "_memory_headroom_gb", lambda: 3.0)
+
+    assert dub_helpers._vieneu_worker_count() == 1
+
+
+def test_worker_count_cinematic_stays_safe_on_low_memory(monkeypatch):
+    monkeypatch.delenv("VIENEU_WORKERS", raising=False)
+    monkeypatch.setenv("VIENEU_AUTOSCALE", "1")
+    monkeypatch.setenv("TTS_QUALITY_PROFILE", "cinematic")
+    monkeypatch.setattr(dub_helpers.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(dub_helpers, "_total_memory_gb", lambda: 8.0)
+    monkeypatch.setattr(dub_helpers, "_memory_headroom_gb", lambda: 12.0)
+
+    assert dub_helpers._vieneu_worker_count() == 1
+
+
+def test_worker_count_env_override_still_wins(monkeypatch):
+    monkeypatch.setenv("VIENEU_WORKERS", "2")
+    monkeypatch.setenv("TTS_QUALITY_PROFILE", "cinematic")
+
+    assert dub_helpers._vieneu_worker_count() == 2
+
+
+def test_fit_needs_quality_retake_when_lite_score_low():
+    fit = {"required_tempo": 1.5, "applied_tempo": 1.5, "exceeded_cap": True}
+
+    assert dub_helpers.fit_needs_quality_retake(fit, threshold=0.55)
+
+
+def test_fit_does_not_retake_good_score():
+    fit = {"required_tempo": 1.0, "applied_tempo": 1.0, "exceeded_cap": False}
+
+    assert not dub_helpers.fit_needs_quality_retake(fit, threshold=0.55)
+
+
+def test_record_tts_quality_event_writes_jsonl(tmp_path):
+    event_path = dub_helpers.record_tts_quality_event(
+        str(tmp_path),
+        {"idx": 3, "event": "fallback", "engine": "edge_tts"},
+    )
+
+    assert event_path.endswith("tts_quality_events.jsonl")
+    data = json.loads((tmp_path / "tts_quality_events.jsonl").read_text(encoding="utf-8").strip())
+    assert data["idx"] == 3
+    assert data["event"] == "fallback"
+
+
+def test_summarize_tts_quality_events_counts_fallbacks(tmp_path):
+    dub_helpers.record_tts_quality_event(
+        str(tmp_path),
+        {"idx": 1, "event": "fallback", "engine": "edge_tts"},
+    )
+    dub_helpers.record_tts_quality_event(
+        str(tmp_path),
+        {"idx": 2, "event": "retake", "engine": "vieneu"},
+    )
+
+    summary = dub_helpers.summarize_tts_quality_events(str(tmp_path))
+
+    assert summary == {
+        "tts_quality_event_count": 2,
+        "tts_fallback_count": 1,
+        "tts_retake_count": 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_synthesize_tts_records_fallback_event(monkeypatch, tmp_path):
+    monkeypatch.setattr(dub_helpers, "_get_vieneu_pool", lambda: None)
+
+    async def fake_edge_tts(text, outfile):
+        return True
+
+    monkeypatch.setattr(dub_helpers, "_synthesize_edge_tts", fake_edge_tts)
+
+    ok = await dub_helpers.synthesize_tts(
+        text="xin chao",
+        outfile=str(tmp_path / "out.wav"),
+        engine="vieneu",
+        quality_context={"work_dir": str(tmp_path), "idx": 7},
+    )
+
+    assert ok is True
+    summary = dub_helpers.summarize_tts_quality_events(str(tmp_path))
+    assert summary["tts_fallback_count"] == 1
+
+
 def test_job_scoped_voice_name_does_not_override_clone_voice():
     from app import dubbing
 
@@ -139,7 +264,7 @@ async def test_synthesize_and_fit_filename(monkeypatch, tmp_path):
     work_dir = str(tmp_path)
     
     # Mock synthesize_tts to just return True (we don't want to run ONNX)
-    async def mock_synth(text, outfile, engine, voice_directive, voice_name=None):
+    async def mock_synth(text, outfile, engine, voice_directive, voice_name=None, quality_context=None):
         # Create empty file so it exists
         with open(outfile, "wb") as f:
             f.write(b"dummy wav data")

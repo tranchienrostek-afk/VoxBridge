@@ -52,6 +52,75 @@ MAX_TEMPO = 1.5
 # 24 kHz as a good compromise between quality and file size.
 DUBBED_SAMPLE_RATE = 24000
 
+QUALITY_PROFILE_BALANCED = "balanced"
+QUALITY_PROFILE_CINEMATIC = "cinematic"
+
+
+def tts_quality_profile() -> str:
+    profile = os.environ.get("TTS_QUALITY_PROFILE", QUALITY_PROFILE_BALANCED).strip().lower()
+    if profile in {QUALITY_PROFILE_BALANCED, QUALITY_PROFILE_CINEMATIC}:
+        return profile
+    return QUALITY_PROFILE_BALANCED
+
+
+def is_cinematic_quality_enabled() -> bool:
+    return tts_quality_profile() == QUALITY_PROFILE_CINEMATIC
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _memory_status_gb() -> dict[str, float]:
+    try:
+        import ctypes
+
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = MEMORYSTATUSEX()
+        status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            gb = float(1024 ** 3)
+            return {
+                "total_physical": status.ullTotalPhys / gb,
+                "available_physical": status.ullAvailPhys / gb,
+                "available_page_file": status.ullAvailPageFile / gb,
+            }
+    except Exception:
+        pass
+
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        return {"total_physical": (pages * page_size) / float(1024 ** 3)}
+    except (AttributeError, ValueError, OSError):
+        return {}
+
+
+def _total_memory_gb() -> Optional[float]:
+    return _memory_status_gb().get("total_physical")
+
+
+def _memory_headroom_gb() -> Optional[float]:
+    status = _memory_status_gb()
+    headroom = [
+        status[key]
+        for key in ("available_physical", "available_page_file")
+        if status.get(key) is not None and status[key] > 0
+    ]
+    return min(headroom) if headroom else None
+
 # ---------------------------------------------------------------------------
 # Silence trimming
 # ---------------------------------------------------------------------------
@@ -331,11 +400,20 @@ def _vieneu_worker_count() -> int:
         except ValueError:
             pass
     cpu = os.cpu_count() or 4
-    # Cap at 1 by default: each ONNX engine ~1.1 GB RAM; spawning ffmpeg while
-    # the pool is live can hit WinError 1455 (paging file too small) if more
-    # than 1 engine is loaded. Set VIENEU_WORKERS=2 or =3 on machines with
-    # ≥16 GB RAM + large paging file.
-    return max(1, min(cpu // 2, 1))
+    # Each VieNeu engine is heavy. Keep cinematic quality decoupled from worker
+    # autoscaling unless the operator explicitly opts in with VIENEU_AUTOSCALE=1.
+    if is_cinematic_quality_enabled() and _env_flag("VIENEU_AUTOSCALE"):
+        mem_gb = _total_memory_gb()
+        if mem_gb is None or mem_gb < 16:
+            return 1
+        headroom_gb = _memory_headroom_gb()
+        if headroom_gb is not None and headroom_gb < 6:
+            return 1
+        mem_cap = 3 if mem_gb >= 24 else 2
+        if headroom_gb is not None and headroom_gb < 9:
+            mem_cap = min(mem_cap, 2)
+        return max(1, min(cpu // 2, mem_cap))
+    return 1
 
 
 def _vieneu_stretch_worker_count(tts_workers: Optional[int] = None) -> int:
@@ -838,6 +916,7 @@ async def synthesize_tts(
     engine: str = "vieneu",
     voice_directive: Optional["VoiceDirective"] = None,
     voice_name: Optional[str] = None,
+    quality_context: Optional[dict] = None,
 ) -> bool:
     """Synthesize Vietnamese speech to *outfile* (48 kHz WAV).
 
@@ -874,7 +953,19 @@ async def synthesize_tts(
         # Fall through to edge_tts.
         print(f"[WARN] VieNeu synthesis failed/fallback to edge_tts for text: {text[:60]}...", flush=True)
 
-    return await _synthesize_edge_tts(text, outfile)
+    ok = await _synthesize_edge_tts(text, outfile)
+    if ok and engine == "vieneu" and quality_context and quality_context.get("work_dir"):
+        record_tts_quality_event(
+            quality_context["work_dir"],
+            {
+                "idx": quality_context.get("idx"),
+                "event": "fallback",
+                "engine": "edge_tts",
+                "requested_engine": engine,
+                "voice_name": voice_name or getattr(voice_directive, "voice_name", None),
+            },
+        )
+    return ok
 
 
 async def _synthesize_edge_tts(text: str, outfile: str) -> bool:
@@ -959,6 +1050,7 @@ async def synthesize_and_fit(
                 engine=engine,
                 voice_directive=voice_directive,
                 voice_name=voice_name,
+                quality_context={"work_dir": work_dir, "idx": idx},
             )
             if ok:
                 tts_success = True
@@ -1262,6 +1354,44 @@ def score_lite_naturalness(fit: Optional[dict]) -> float:
     fit_success = 0.0 if exceeded else 1.0
 
     return float(0.40 * isochrony + 0.30 * tone_health + 0.30 * fit_success)
+
+
+def fit_needs_quality_retake(fit: Optional[dict], threshold: float = 0.55) -> bool:
+    if not fit or not isinstance(fit, dict):
+        return False
+    return score_lite_naturalness(fit) < threshold
+
+
+def record_tts_quality_event(work_dir: str, event: dict) -> str:
+    path = os.path.join(work_dir, "tts_quality_events.jsonl")
+    payload = dict(event)
+    payload.setdefault("time", time.time())
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    return path
+
+
+def load_tts_quality_events(work_dir: str) -> list[dict]:
+    path = os.path.join(work_dir, "tts_quality_events.jsonl")
+    if not os.path.exists(path):
+        return []
+    events: list[dict] = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return events
+
+
+def summarize_tts_quality_events(work_dir: str) -> dict:
+    events = load_tts_quality_events(work_dir)
+    return {
+        "tts_quality_event_count": len(events),
+        "tts_fallback_count": sum(1 for e in events if e.get("event") == "fallback"),
+        "tts_retake_count": sum(1 for e in events if e.get("event") == "retake"),
+    }
 
 
 # ---------------------------------------------------------------------------
