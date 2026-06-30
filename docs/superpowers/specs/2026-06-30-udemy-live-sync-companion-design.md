@@ -91,6 +91,18 @@ Manual offset controls should adjust `offsetSeconds` in 100 ms steps and persist
 7. The user clicks `Connect`.
 8. The user presses play on Udemy; Vietnamese narration follows the player.
 
+## Persistence And Reuse
+
+Live-sync artifacts should be persistent by default. A completed live-sync run should not be treated as a throwaway job.
+
+Store generated audio and manifests under a stable live-sync artifact directory such as `output/live_sync/<sync_id>/`. The `sync_id` should be derived from the Udemy lecture ID plus the settings that affect audio output: source URL host, subtitle checksum, target language, TTS engine, selected voice, content mode, AI/manual translation mode, and translation text hash when manual translation is used.
+
+Maintain a small index file, such as `output/live_sync/index.json`, mapping `(lecture_id, config_hash)` to the latest manifest path. When the user creates a new live-sync job for the same lecture with the same settings, the backend should reuse the existing audio and manifest instead of downloading subtitles, translating, and synthesizing TTS again. The UI should show this as a cache hit.
+
+The extension should also remember the last connected `sync_id` per Udemy lecture URL in `chrome.storage.local`. When the user returns to the same lecture days later, the panel can suggest the previous narration track. The local FastAPI app still needs to be running; if it is not, the extension should show `Local app offline`. The extension should not autoplay narration on page load without user action, because browser autoplay policies may block audio; clicking `Connect` unlocks the local audio for that session.
+
+Users should have a clear `Rebuild Vietnamese audio` action when they change voice, translation style, or want to regenerate the narration.
+
 ## Error Handling
 
 - If subtitles are unavailable, the live-sync job fails with a clear message: this mode needs timed text because it does not download video/audio for Whisper.
@@ -146,6 +158,7 @@ Manual acceptance:
 
 - A user can create a live-sync job from a Udemy lecture that has downloadable subtitles.
 - The app produces a Vietnamese narration audio file and a manifest for the extension.
+- Returning to the same lecture with the same settings reuses the persisted live-sync artifact instead of regenerating translation and TTS.
 - The extension can connect to the local app, find the Udemy player, and sync audio to play/pause/seek/rate changes.
 - The feature does not save, record, download, or transform the Udemy video.
 - Existing normal dubbing jobs and subtitle rendering continue to work.
