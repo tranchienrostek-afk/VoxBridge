@@ -27,6 +27,7 @@ builtins.print = safe_print
 
 import json
 import os
+import shutil
 import time
 import traceback
 import uuid
@@ -35,6 +36,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sse_starlette.sse import EventSourceResponse
@@ -79,6 +81,13 @@ for directory in [DOWNLOADS_DIR, OUTPUT_DIR, COOKIES_DIR]:
     os.makedirs(directory, exist_ok=True)
 
 app = FastAPI(title="Udemy Video Dubber", version="2.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"(chrome-extension://.*|https://.*\.udemy\.com)",
+    allow_origins=["http://127.0.0.1", "http://localhost"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
 
 jobs: dict = {}
 cookie_refs: dict = {}
@@ -106,11 +115,15 @@ class Job:
         voice_cast_strictness: str = "balanced",
         voice_fallback: str = "Ngọc Linh",
         use_cache: bool = False,
+        output_mode: str = "video",
+        force_rebuild_live_sync: bool = False,
     ):
         self.id = job_id
         self.download_url = url
         self.url = sanitize_url_for_display(url)
         self.source = source
+        self.output_mode = output_mode
+        self.force_rebuild_live_sync = force_rebuild_live_sync
         self.cookies_file = cookies_file
         self.browser_name = browser_name
         self.user_agent = user_agent
@@ -135,6 +148,10 @@ class Job:
         self.metrics: dict = {}
         self.output_file: Optional[str] = None
         self.video_filename: Optional[str] = None
+        self.live_sync_id: Optional[str] = None
+        self.live_sync_audio_url: Optional[str] = None
+        self.live_sync_manifest_url: Optional[str] = None
+        self.live_sync_cache_hit: bool = False
         self.error: Optional[str] = None
         self.logs: list[dict] = []
         self._event = asyncio.Event()
@@ -193,6 +210,7 @@ class Job:
             "id": self.id,
             "url": self.url,
             "ai_auto": self.ai_auto,
+            "output_mode": self.output_mode,
             "status": self.status,
             "progress": self.progress,
             "message": self.message,
@@ -212,6 +230,14 @@ class Job:
             "voice_cast_strictness": self.voice_cast_strictness,
             "voice_fallback": self.voice_fallback,
         }
+        if self.live_sync_id:
+            d["live_sync"] = {
+                "sync_id": self.live_sync_id,
+                "audio_url": self.live_sync_audio_url,
+                "manifest_url": self.live_sync_manifest_url,
+                "cache_hit": self.live_sync_cache_hit,
+                "source_url": self.url,
+            }
         # Expose transcript when awaiting translation.
         if self.status == "awaiting_translation" and self.transcript_en:
             d["transcript_en"] = self.transcript_en
@@ -408,6 +434,211 @@ async def acquire_guarded_translations(
     return trans
 
 
+def _live_sync_settings(job: Job, translation_hash: Optional[str] = None) -> dict:
+    mode = "ai_auto" if job.ai_auto else ("auto" if job.auto_translate else "manual")
+    settings = {
+        "target_language": "vi",
+        "tts_engine": job.tts_engine,
+        "voice": job.voice or "",
+        "content_mode": job.content_mode,
+        "translation_mode": mode,
+    }
+    if translation_hash:
+        settings["translation_hash"] = translation_hash
+    return settings
+
+
+def _set_live_sync_result(job: Job, manifest: dict, cache_hit: bool) -> None:
+    sync_id = manifest["sync_id"]
+    job.live_sync_id = sync_id
+    job.live_sync_audio_url = f"/api/live-sync/{sync_id}/audio"
+    job.live_sync_manifest_url = f"/api/live-sync/{sync_id}/manifest"
+    job.live_sync_cache_hit = cache_hit
+    job.metrics["live_sync"] = {
+        "sync_id": sync_id,
+        "audio_url": job.live_sync_audio_url,
+        "manifest_url": job.live_sync_manifest_url,
+        "cache_hit": cache_hit,
+        "duration_seconds": manifest.get("duration_seconds"),
+    }
+
+
+def _public_live_sync_manifest(manifest: dict, sync_id: Optional[str] = None) -> dict:
+    public_manifest = {
+        key: value
+        for key, value in manifest.items()
+        if key not in {"audio_path", "manifest_path"}
+    }
+    resolved_sync_id = sync_id or str(public_manifest.get("sync_id") or "")
+    public_manifest["audio_url"] = f"/api/live-sync/{resolved_sync_id}/audio"
+    public_manifest["manifest_url"] = f"/api/live-sync/{resolved_sync_id}/manifest"
+    return public_manifest
+
+
+async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
+    """Build or reuse a persistent narration track for the Udemy browser companion."""
+    from app import live_sync as _live_sync
+    from app.downloader import download_subtitles_only
+    from app.dub_helpers import (
+        force_thread_pool,
+        merge_short_segments,
+        parse_subtitle_file,
+        split_long_segments,
+        warm_vieneu_pool,
+    )
+    from app.dubbing import _job_scoped_voice_name, synthesize_tts_parallel
+
+    job.update("downloading", 3, "Dang chuan bi live sync audio...")
+    job_download_dir = os.path.join(DOWNLOADS_DIR, job.id)
+    os.makedirs(job_download_dir, exist_ok=True)
+
+    try:
+        settings = _live_sync_settings(job)
+        if not job.force_rebuild_live_sync and (job.auto_translate or job.ai_auto):
+            cached = _live_sync.get_cached_manifest(OUTPUT_DIR, job.download_url, settings)
+            if cached:
+                _set_live_sync_result(job, cached, cache_hit=True)
+                job.update("done", 100, f"Live sync da san sang tu cache: {cached['sync_id']}")
+                return
+
+        job.update("downloading", 8, "Dang tai phu de tieng Anh (khong tai video)...")
+        sub_file = await download_subtitles_only(
+            url=job.download_url,
+            cookies_file=job.cookies_file,
+            user_agent=job.user_agent,
+            source=job.source,
+            output_dir=job_download_dir,
+            ffmpeg_path=FFMPEG_EXE,
+        )
+        if not sub_file:
+            job.update("error", 20, "Live sync can phu de co timestamp; bai nay chua lay duoc phu de.")
+            job.error = "Missing subtitles for live sync"
+            return
+
+        segments = parse_subtitle_file(sub_file)
+        if segments:
+            segments = split_long_segments(segments, max_ms=12_000)
+            segments = merge_short_segments(segments)
+        if not segments:
+            job.update("error", 20, "Khong doc duoc phu de de tao live sync.")
+            job.error = "Subtitle parse failed"
+            return
+
+        job.transcript_en = segments
+        subtitle_checksum = _live_sync.file_sha256(sub_file)
+
+        if job.auto_translate or job.ai_auto:
+            translations = await acquire_guarded_translations(
+                job, segments, job.content_mode, ai_mode=job.ai_auto, run_dir=run_dir
+            )
+            job.transcript_vi = translations
+        else:
+            formatted_segments = [{"idx": i + 1, "text": s["text"]} for i, s in enumerate(segments)]
+            job.transcript_en = formatted_segments
+            job.update(
+                "awaiting_translation",
+                45,
+                "Cho ban dich tieng Viet de tao live sync...",
+                {
+                    "segment_total": len(segments),
+                    "segments": formatted_segments,
+                },
+            )
+            await job._resume_event.wait()
+            translations = job.transcript_vi or []
+            import hashlib as _hashlib
+            translation_hash = _hashlib.sha256(
+                json.dumps(translations, ensure_ascii=True, sort_keys=True).encode("utf-8")
+            ).hexdigest()[:16]
+            settings = _live_sync_settings(job, translation_hash=translation_hash)
+
+        key = _live_sync.build_settings_key(job.download_url, settings)
+        target_dir = _live_sync.artifact_dir(OUTPUT_DIR, key.sync_id)
+        if target_dir is None:
+            raise RuntimeError("Invalid live sync artifact id")
+        audio_filename = "audio.mp3"
+        audio_path = target_dir / audio_filename
+
+        if job.tts_engine == "vieneu":
+            force_thread_pool()
+            await asyncio.get_running_loop().run_in_executor(None, warm_vieneu_pool)
+
+        voice_name = _job_scoped_voice_name(job.voice, job.tts_engine, None, False)
+        job.update("translating", 55, "Dang tong hop audio tieng Viet cho live sync...")
+        results = await synthesize_tts_parallel(
+            segments=segments,
+            translations=translations,
+            ffmpeg_exe=FFMPEG_EXE,
+            work_dir=run_dir,
+            progress_callback=progress_cb,
+            engine=job.tts_engine,
+            voice_name=voice_name,
+        )
+
+        duration_ms = _live_sync.export_timeline_audio(segments, results, str(audio_path))
+        manifest = {
+            "manifest_version": 1,
+            "sync_id": key.sync_id,
+            "lecture_id": key.lecture_id,
+            "settings_hash": key.settings_hash,
+            "source_url": _live_sync.normalize_lecture_url(job.download_url),
+            "source_host": _live_sync.source_host(job.download_url),
+            "normalized_lecture_url": _live_sync.normalize_lecture_url(job.download_url),
+            "created_at": datetime.now().isoformat(),
+            "audio_filename": audio_filename,
+            "duration_seconds": round(duration_ms / 1000, 3),
+            "subtitle_checksum": subtitle_checksum,
+            "segments": [
+                {
+                    "start": float(seg.get("start", 0.0)),
+                    "end": float(seg.get("end", 0.0)),
+                    "text": str(seg.get("text", "")),
+                    "translation": translations[i] if i < len(translations) else "",
+                }
+                for i, seg in enumerate(segments)
+            ],
+            "ambient": {
+                "enabled": True,
+                "speaking_volume": 0.15,
+                "gap_volume": 0.45,
+            },
+        }
+        _live_sync.save_manifest(OUTPUT_DIR, manifest)
+        loaded = _live_sync.load_manifest(OUTPUT_DIR, key.sync_id) or manifest
+        _set_live_sync_result(job, loaded, cache_hit=False)
+        job.update("done", 100, f"Live sync da san sang: {key.sync_id}")
+    finally:
+        cleanup_run_dir(run_dir)
+        if os.path.isdir(job_download_dir):
+            try:
+                shutil.rmtree(job_download_dir)
+            except Exception as err:
+                print(f"[WARN] Khong xoa duoc live sync temp dir {job_download_dir}: {err}", flush=True)
+
+
+def _mark_video_download_failed(job: Job, fallback_message: str, percent: int = 40) -> None:
+    """Preserve downloader-specific errors and point protected Udemy lectures to live sync."""
+    existing_message = ""
+    if job.status == "error":
+        existing_message = (job.message or job.error or "").strip()
+    if not existing_message:
+        for entry in reversed(job.logs):
+            if entry.get("stage") == "error" and entry.get("message"):
+                existing_message = str(entry["message"]).strip()
+                break
+
+    message = existing_message or fallback_message
+    if job.source == "udemy" and "live sync" not in message.lower():
+        message = (
+            f"{message} Neu bai hoc bi chan tai hoac DRM, chon che do "
+            "Live sync Udemy de tao voice Viet tu phu de va dong bo ngay tren browser."
+        )
+
+    progress = job.progress if job.status == "error" else percent
+    job.update("error", progress, message)
+    job.error = message
+
+
 async def run_job(job: Job):
     """Execute the full download + dub pipeline."""
     try:
@@ -444,6 +675,10 @@ async def run_job(job: Job):
                 )
                 job.error = "Cookies missing access_token (not logged in)"
                 return
+
+        if job.output_mode == "live_sync":
+            await run_live_sync_job(job, run_dir, progress_cb)
+            return
 
         job_download_dir = os.path.join(DOWNLOADS_DIR, job.id)
         os.makedirs(job_download_dir, exist_ok=True)
@@ -601,8 +836,7 @@ async def run_job(job: Job):
                 job.transcript_vi = translations
 
                 if not video_path:
-                    job.update("error", 40, "Tải video thất bại.")
-                    job.error = "Download failed"
+                    _mark_video_download_failed(job, "Tai video that bai.")
                     return
 
                 basename = os.path.splitext(os.path.basename(video_path))[0]
@@ -642,8 +876,7 @@ async def run_job(job: Job):
                 job.update("downloading", 5, "🤖 AI Auto: thiếu phụ đề → tải trước rồi suy luận sau nhận diện...")
                 video_path = await _download_with_cache()
                 if not video_path:
-                    job.update("error", 40, "Tải video thất bại.")
-                    job.error = "Download failed"
+                    _mark_video_download_failed(job, "Tai video that bai.")
                     return
 
                 basename = os.path.splitext(os.path.basename(video_path))[0]
@@ -748,8 +981,7 @@ async def run_job(job: Job):
             video_path, tts_results = await asyncio.gather(download_task, tts_task)
 
             if not video_path:
-                job.update("error", 40, "Tải video ngầm thất bại.")
-                job.error = "Download failed"
+                _mark_video_download_failed(job, "Tai video ngam that bai.")
                 return
 
             basename = os.path.splitext(os.path.basename(video_path))[0]
@@ -784,8 +1016,7 @@ async def run_job(job: Job):
             video_path = await _download_with_cache()
 
             if not video_path:
-                job.update("error", 40, "Tải video thất bại. Kiểm tra lại link và cookies.")
-                job.error = "Download failed"
+                _mark_video_download_failed(job, "Tai video that bai. Kiem tra lai link va cookies.")
                 return
 
             basename = os.path.splitext(os.path.basename(video_path))[0]
@@ -838,7 +1069,35 @@ async def run_job(job: Job):
             if job.metrics.get("styled_video_file"):
                 job.subtitle_styled_video_filename = job.metrics["styled_video_file"]
             job.update("done", 100, f"Hoan thanh! Video: {output_filename}")
+            # Persist TTS quality events (fallback/retake records) next to the
+            # output BEFORE cleanup wipes run_dir, so voice-drift complaints stay
+            # diagnosable (which cue used which engine). Fail-open.
+            try:
+                from app.dub_helpers import summarize_tts_quality_events
+                _ev_src = os.path.join(run_dir, "tts_quality_events.jsonl")
+                if os.path.exists(_ev_src):
+                    _ev_dst = os.path.join(
+                        OUTPUT_DIR, output_filename.rsplit(".", 1)[0] + ".tts_quality_events.jsonl"
+                    )
+                    shutil.copyfile(_ev_src, _ev_dst)
+                _ev_summary = summarize_tts_quality_events(run_dir)
+                if _ev_summary.get("tts_quality_event_count"):
+                    job.metrics["tts_quality_events"] = _ev_summary
+            except Exception as _ev_err:
+                print(f"[QUALITY] persist events skipped: {_ev_err}", flush=True)
             cleanup_run_dir(run_dir)
+            # Auto-delete downloads/<job_id>/ to prevent disk bloat.
+            # Skip when caching is on (other jobs may reuse the same download).
+            # Set CLEANUP_DOWNLOADS=0 in env to disable.
+            _cleanup_dl = os.environ.get("CLEANUP_DOWNLOADS", "1").strip() not in ("0", "false", "no")
+            if _cleanup_dl and not job.use_cache:
+                _dl_dir = os.path.join(DOWNLOADS_DIR, job.id)
+                if os.path.isdir(_dl_dir):
+                    try:
+                        shutil.rmtree(_dl_dir)
+                        print(f"[CLEANUP] Đã xóa download dir: {_dl_dir}", flush=True)
+                    except Exception as _dl_err:
+                        print(f"[WARN] Không xóa được download dir {_dl_dir}: {_dl_err}", flush=True)
         else:
             # Preserve the specific error dub_video already emitted, if any.
             if job.status != "error":
@@ -926,6 +1185,8 @@ async def create_job(
     voice_cast_strictness: Optional[str] = Form(None),
     voice_fallback: Optional[str] = Form(None),
     use_cache: Optional[str] = Form(None),
+    output_mode: Optional[str] = Form(None),
+    force_rebuild_live_sync: Optional[str] = Form(None),
 ):
     """Create a new dubbing job."""
     if not url or not url.strip():
@@ -940,6 +1201,13 @@ async def create_job(
         raise HTTPException(
             status_code=400,
             detail="URL phai thuoc udemy.com/fpt.udemy.com hoac youtube.com.",
+        )
+
+    chosen_output_mode = output_mode if output_mode in ("video", "live_sync") else "video"
+    if chosen_output_mode == "live_sync" and source != "udemy":
+        raise HTTPException(
+            status_code=400,
+            detail="Live sync chi ho tro link Udemy trong milestone nay.",
         )
 
     job_id = str(uuid.uuid4())[:8]
@@ -1036,6 +1304,8 @@ async def create_job(
         voice_cast_strictness=chosen_strictness,
         voice_fallback=fb_voice,
         use_cache=use_cache in ("on", "true", "1", True),
+        output_mode=chosen_output_mode,
+        force_rebuild_live_sync=force_rebuild_live_sync in ("on", "true", "1", True),
     )
     jobs[job_id] = job
 
@@ -1187,6 +1457,56 @@ async def stream_job(job_id: str):
                 }
 
     return EventSourceResponse(event_generator())
+
+
+@app.get("/api/live-sync/resolve")
+async def resolve_live_sync_manifest(url: str):
+    """Resolve the saved live-sync manifest for the Udemy lecture currently open."""
+    from app import live_sync as _live_sync
+
+    if not url or not url.strip() or len(url) > 2000:
+        raise HTTPException(status_code=400, detail="Invalid URL")
+
+    manifest = _live_sync.resolve_manifest_for_url(OUTPUT_DIR, url)
+    if not manifest:
+        raise HTTPException(status_code=404, detail="Chua co ban dich audio/sub cho video nay")
+
+    return _public_live_sync_manifest(manifest, str(manifest["sync_id"]))
+
+
+@app.get("/api/live-sync/{sync_id}/manifest")
+async def get_live_sync_manifest(sync_id: str):
+    """Serve a local extension manifest without leaking filesystem paths."""
+    from app import live_sync as _live_sync
+
+    manifest = _live_sync.load_manifest(OUTPUT_DIR, sync_id)
+    if not manifest:
+        raise HTTPException(status_code=404, detail="Live sync job not found")
+
+    return _public_live_sync_manifest(manifest, sync_id)
+
+
+@app.get("/api/live-sync/{sync_id}/audio")
+async def get_live_sync_audio(sync_id: str):
+    """Serve generated Vietnamese narration audio for the extension."""
+    from app import live_sync as _live_sync
+
+    manifest = _live_sync.load_manifest(OUTPUT_DIR, sync_id)
+    if not manifest:
+        raise HTTPException(status_code=404, detail="Live sync job not found")
+
+    audio_path = Path(manifest["audio_path"]).resolve()
+    output_root = Path(OUTPUT_DIR).resolve()
+    try:
+        audio_path.relative_to(output_root)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid live sync path")
+
+    if audio_path.suffix.lower() == ".wav":
+        media_type = "audio/wav"
+    else:
+        media_type = "audio/mpeg"
+    return FileResponse(str(audio_path), media_type=media_type, filename=audio_path.name)
 
 
 @app.get("/api/downloads/{filename}")

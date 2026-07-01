@@ -1,4 +1,5 @@
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -125,3 +126,49 @@ async def test_download_lecture_reports_drm_clearly(monkeypatch, tmp_path):
     error_events = [event for event in events if event[0] == "error"]
     assert error_events, "expected an error event"
     assert "DRM" in error_events[-1][2]
+
+
+def test_extract_udemy_caption_prefers_manual_english_track():
+    lecture = {
+        "asset": {
+            "captions": [
+                {
+                    "url": "https://example.com/auto.vtt",
+                    "source": "auto",
+                    "locale": {"locale": "en_US"},
+                },
+                {
+                    "url": "https://example.com/manual.vtt",
+                    "source": "manual",
+                    "locale": {"locale": "en_US"},
+                },
+            ]
+        }
+    }
+
+    caption = downloader._extract_udemy_caption(lecture)
+
+    assert caption["url"] == "https://example.com/manual.vtt"
+
+
+@pytest.mark.asyncio
+async def test_download_subtitles_only_falls_back_to_udemy_caption_api(monkeypatch, tmp_path):
+    def fake_run(*_args, **_kwargs):
+        return SimpleNamespace(returncode=1)
+
+    async def fake_api_fallback(**kwargs):
+        out = tmp_path / "Getting Started [55907505].en.vtt"
+        out.write_text("WEBVTT\n\n1\n00:00.000 --> 00:01.000\nHello\n", encoding="utf-8")
+        return str(out)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(downloader, "_download_udemy_caption_from_api", fake_api_fallback)
+
+    result = await downloader.download_subtitles_only(
+        url="https://fpt.udemy.com/course/claude-code-bootcamp/learn/lecture/55907505#overview",
+        output_dir=str(tmp_path),
+        cookies_file=str(tmp_path / "cookies.txt"),
+        source="udemy",
+    )
+
+    assert result.endswith("[55907505].en.vtt")

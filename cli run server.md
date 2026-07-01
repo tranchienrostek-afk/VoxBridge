@@ -1,35 +1,33 @@
 # Cách chạy server
 
-## Chạy bằng Docker
+## Cách đúng theo repo
 
-Đây là cách được khuyến nghị:
+Chạy file này trên Windows:
 
-```bash
-docker-compose up --build
+```bat
+D:\desktop_folder\udemy\start.bat
 ```
 
-Sau khi chạy xong, mở:
+Hoặc mở terminal tại thư mục project rồi chạy:
 
-```text
-http://localhost:8899
+```bat
+start.bat
 ```
 
-## Chạy local không cần Docker
+File `start.bat` sẽ:
 
-Nếu muốn chạy trực tiếp trên máy:
+- set `VIENEU_WORKERS=2` nếu chưa có
+- set `VIENEU_STRETCH_WORKERS=1` nếu chưa có
+- chạy `python -m uvicorn app.main:app --host 127.0.0.1 --port 8899`
+- mở trình duyệt tại `http://127.0.0.1:8899`
 
-```bash
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
-```
+## Khi dùng lần đầu
 
-Sau đó mở:
+1. Bấm `Mo Edge helper`
+2. Đăng nhập `fpt.udemy.com` trong cửa sổ Edge helper
+3. Bấm `Tao cookies.txt` và đảm bảo thấy `access_token`
+4. Dán link bài học rồi bấm `Bat dau Dich Video`
 
-```text
-http://localhost:8000
-```
+## Dừng server
 
-## Lưu ý
-
-- Docker sẽ expose cổng `8899` ở máy ngoài, nhưng bên trong container app chạy ở cổng `8000`.
-- Nếu dùng tính năng dịch/tạo giọng, hãy đảm bảo đã cấu hình đúng `WHISPER_MODEL` và các biến môi trường liên quan trong `docker-compose.yml`.
+Đóng cửa sổ command prompt đang chạy `start.bat`.

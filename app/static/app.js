@@ -26,6 +26,8 @@ const contentModeSelect = $('contentModeSelect');
 const aiAutoCheck = $('aiAutoCheck');
 const manualControls = $('manualControls');
 const srtDownloadLink = $('srtDownloadLink');
+const liveSyncRebuildGroup = $('liveSyncRebuildGroup');
+const forceRebuildLiveSyncCheck = $('forceRebuildLiveSyncCheck');
 
 const cookieCheckBtn = $('cookieCheckBtn');
 const cookieLaunchBtn = $('cookieLaunchBtn');
@@ -49,6 +51,12 @@ const submitTranslationBtn = $('submitTranslationBtn');
 const videoPlayer = $('videoPlayer');
 const videoSource = $('videoSource');
 const downloadLink = $('downloadLink');
+const liveSyncResult = $('liveSyncResult');
+const liveSyncIdText = $('liveSyncIdText');
+const liveSyncAudioPreview = $('liveSyncAudioPreview');
+const liveSyncManifestLink = $('liveSyncManifestLink');
+const liveSyncUdemyLink = $('liveSyncUdemyLink');
+const copyLiveSyncIdBtn = $('copyLiveSyncIdBtn');
 const newJobBtn = $('newJobBtn');
 const retryBtn = $('retryBtn');
 const errorMessage = $('errorMessage');
@@ -56,6 +64,7 @@ const errorMessage = $('errorMessage');
 const STAGES = ['downloading', 'transcribing', 'awaiting_translation', 'translating', 'analyzing_characters', 'casting_voices', 'awaiting_cast_review', 'dubbing', 'merging', 'rendering_subtitles', 'done'];
 
 let gVoices = [];
+let outputModeTouched = false;
 
 // Slider live-update label
 if (emphasisRange && emphasisLabel) {
@@ -152,6 +161,32 @@ if (aiAutoCheck) {
     aiAutoCheck.addEventListener('change', updateAiAutoState);
     updateAiAutoState();
 }
+
+function selectedOutputMode() {
+    const selected = document.querySelector('input[name="output_mode"]:checked');
+    return selected ? selected.value : 'video';
+}
+
+function updateOutputModeState() {
+    const isLiveSync = selectedOutputMode() === 'live_sync';
+    if (liveSyncRebuildGroup) {
+        liveSyncRebuildGroup.classList.toggle('hidden', !isLiveSync);
+    }
+    if (submitBtn) {
+        const text = submitBtn.querySelector('.btn-text');
+        if (text) {
+            text.textContent = isLiveSync ? 'Tao Live Sync Audio' : 'Bat dau Dich Video';
+        }
+    }
+}
+
+document.querySelectorAll('input[name="output_mode"]').forEach((el) => {
+    el.addEventListener('change', () => {
+        outputModeTouched = true;
+        updateOutputModeState();
+    });
+});
+updateOutputModeState();
 
 // Disable voice selector when using edge_tts (only 1 voice available)
 if (ttsEngineSelect && voiceSelect) {
@@ -330,9 +365,27 @@ cookieCheckBtn.addEventListener('click', checkCookieStatus);
 cookieLaunchBtn.addEventListener('click', () => launchCookieBrowser());
 cookieExportBtn.addEventListener('click', exportCookies);
 
+function setOutputMode(mode) {
+    const option = document.querySelector(`input[name="output_mode"][value="${mode}"]`);
+    if (!option) return;
+    option.checked = true;
+    updateOutputModeState();
+}
+
+function autoSelectOutputModeForUrl(value) {
+    if (outputModeTouched) return;
+    const url = (value || '').trim();
+    if (isUdemyLink(url)) {
+        setOutputMode('live_sync');
+    } else if (isYoutubeLink(url)) {
+        setOutputMode('video');
+    }
+}
+
 // YouTube links don't need cookies — hint the user.
 const isYoutubeLink = (v) => /(^|\.)youtube\.com\//i.test(v) || /(^|\.)youtu\.be\//i.test(v);
 urlInput.addEventListener('input', () => {
+    autoSelectOutputModeForUrl(urlInput.value);
     if (isYoutubeLink(urlInput.value.trim())) {
         setCookieStatus('Link YouTube — không cần cookies. Bấm "Bắt đầu Dịch Video" là chạy.', 'success');
     }
@@ -368,6 +421,12 @@ dubForm.addEventListener('submit', async (e) => {
     const useCacheCheck = $('useCacheCheck');
     if (useCacheCheck && useCacheCheck.checked) {
         formData.append('use_cache', 'on');
+    }
+
+    const outputMode = selectedOutputMode();
+    formData.append('output_mode', outputMode);
+    if (outputMode === 'live_sync' && forceRebuildLiveSyncCheck && forceRebuildLiveSyncCheck.checked) {
+        formData.append('force_rebuild_live_sync', 'on');
     }
 
     // Auto-translate checkbox
@@ -693,6 +752,37 @@ function showResult(data) {
     progressCard.classList.add('hidden');
     resultCard.classList.remove('hidden');
 
+    const videoPreview = document.querySelector('.video-preview');
+    const isLiveSync = data.output_mode === 'live_sync' && data.live_sync;
+    if (liveSyncResult) {
+        liveSyncResult.classList.toggle('hidden', !isLiveSync);
+    }
+    if (videoPreview) {
+        videoPreview.classList.toggle('hidden', isLiveSync);
+    }
+    if (downloadLink) {
+        downloadLink.classList.toggle('hidden', isLiveSync);
+    }
+
+    if (isLiveSync) {
+        const syncId = data.live_sync.sync_id || '';
+        if (liveSyncIdText) liveSyncIdText.textContent = syncId;
+        if (liveSyncAudioPreview) {
+            liveSyncAudioPreview.src = data.live_sync.audio_url || '';
+            liveSyncAudioPreview.load();
+        }
+        if (liveSyncManifestLink) {
+            liveSyncManifestLink.href = data.live_sync.manifest_url || '#';
+        }
+        if (liveSyncUdemyLink) {
+            liveSyncUdemyLink.href = data.live_sync.source_url || data.url || '#';
+        }
+        [srtDownloadLink, assDownloadLink, styledVideoDownloadLink].forEach((el) => {
+            if (el) el.classList.add('hidden');
+        });
+        return;
+    }
+
     if (data.output_file) {
         const fileUrl = `/api/downloads/${encodeURIComponent(data.output_file)}`;
         videoSource.src = fileUrl;
@@ -749,6 +839,22 @@ function showError(msg) {
     errorMessage.textContent = msg;
 }
 
+if (copyLiveSyncIdBtn) {
+    copyLiveSyncIdBtn.addEventListener('click', async () => {
+        const value = liveSyncIdText ? liveSyncIdText.textContent.trim() : '';
+        if (!value || value === '-') return;
+        try {
+            await navigator.clipboard.writeText(value);
+            copyLiveSyncIdBtn.textContent = 'Copied';
+            setTimeout(() => {
+                copyLiveSyncIdBtn.textContent = 'Copy';
+            }, 1500);
+        } catch {
+            copyLiveSyncIdBtn.textContent = value;
+        }
+    });
+}
+
 function resetToForm() {
     const container = document.querySelector('.container');
     if (container) container.classList.remove('wide-container');
@@ -763,6 +869,10 @@ function resetToForm() {
     currentJobId = null;
 
     if ($('previewPanel')) $('previewPanel').classList.add('hidden');
+    if (liveSyncAudioPreview) {
+        liveSyncAudioPreview.pause();
+        liveSyncAudioPreview.removeAttribute('src');
+    }
     if (currentPreviewAudio) {
         currentPreviewAudio.pause();
         currentPreviewAudio = null;
@@ -1473,4 +1583,3 @@ async function deleteCustomVoice(voiceName) {
         alert(err.message || 'Lỗi khi xóa giọng nói.');
     }
 }
-

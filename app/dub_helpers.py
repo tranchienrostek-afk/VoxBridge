@@ -391,20 +391,12 @@ _VIENEU_SR = 48000  # VieNeu v3 Turbo native sample rate.
 
 def _vieneu_worker_count() -> int:
     """Number of parallel TTS workers (override with VIENEU_WORKERS)."""
-    env = os.environ.get("VIENEU_WORKERS")
-    if env:
-        try:
-            n = int(env)
-            if n > 0:
-                return n
-        except ValueError:
-            pass
     cpu = os.cpu_count() or 4
-    # Each VieNeu engine is heavy. Keep cinematic quality decoupled from worker
-    # autoscaling unless the operator explicitly opts in with VIENEU_AUTOSCALE=1.
-    if is_cinematic_quality_enabled() and _env_flag("VIENEU_AUTOSCALE"):
+    # VIENEU_AUTOSCALE=1 takes priority: measure RAM and pick workers automatically.
+    # VIENEU_WORKERS is ignored when autoscale is on (avoids start.bat default=1 conflict).
+    if _env_flag("VIENEU_AUTOSCALE"):
         mem_gb = _total_memory_gb()
-        if mem_gb is None or mem_gb < 16:
+        if mem_gb is None or mem_gb < 14:
             return 1
         headroom_gb = _memory_headroom_gb()
         if headroom_gb is not None and headroom_gb < 6:
@@ -413,6 +405,14 @@ def _vieneu_worker_count() -> int:
         if headroom_gb is not None and headroom_gb < 9:
             mem_cap = min(mem_cap, 2)
         return max(1, min(cpu // 2, mem_cap))
+    env = os.environ.get("VIENEU_WORKERS")
+    if env:
+        try:
+            n = int(env)
+            if n > 0:
+                return n
+        except ValueError:
+            pass
     return 1
 
 
@@ -739,7 +739,7 @@ def _get_vieneu_pool() -> Optional[_VieNeuPool]:
                 _POOL_DISABLED = True
                 return None
 
-        msg = f"[INFO] VieNeu pool ready: kind={_POOL.kind} workers={n} voice={voice}"
+        msg = f"[INFO] VieNeu pool ready: kind={_POOL.kind} workers={n} warmup_voice={voice} (job voice overrides per-call)"
         print(msg.encode("ascii", "replace").decode("ascii"), flush=True)
         return _POOL
 
@@ -917,13 +917,15 @@ async def synthesize_tts(
     voice_directive: Optional["VoiceDirective"] = None,
     voice_name: Optional[str] = None,
     quality_context: Optional[dict] = None,
+    allow_edge_fallback: bool = True,
 ) -> bool:
     """Synthesize Vietnamese speech to *outfile* (48 kHz WAV).
 
     VieNeu via the parallel pool first (when *engine* == ``"vieneu"``); falls
-    back to edge_tts ``vi-VN-HoaiMyNeural`` on any failure. Returns True on
-    success. Calling this concurrently (gather / as_completed) is what drives
-    the pool in parallel — each call awaits its own pool future.
+    back to edge_tts ``vi-VN-HoaiMyNeural`` only when *allow_edge_fallback* is
+    True AND VieNeu failed. Returns True on success. When *allow_edge_fallback*
+    is False and VieNeu fails, returns False so the caller can retry VieNeu
+    rather than silently swapping the narrator's voice.
     """
     if engine == "vieneu":
         codes = None
@@ -942,18 +944,27 @@ async def synthesize_tts(
             try:
                 _out, ok = await asyncio.wrap_future(pool.submit(outfile, text, codes, token, voice_directive))
                 if ok:
+                    if quality_context is not None:
+                        quality_context["engine_used"] = "vieneu"
                     return True
-                break  # produced but empty → use edge_tts
+                break  # produced but empty → fall through
             except BrokenExecutor:
                 _handle_broken_pool()
                 continue
             except Exception as e:
                 print(f"[WARN] VieNeu submit failed: {e}", flush=True)
                 break
-        # Fall through to edge_tts.
+        # VieNeu failed. Refuse to swap voices unless caller explicitly permits it.
+        if not allow_edge_fallback:
+            return False
         print(f"[WARN] VieNeu synthesis failed/fallback to edge_tts for text: {text[:60]}...", flush=True)
 
     ok = await _synthesize_edge_tts(text, outfile)
+    if ok and quality_context is not None:
+        # edge_tts uses a FIXED voice (vi-VN-HoaiMyNeural) that differs from the
+        # chosen preset/clone voice. Mark it so single-voice callers can refuse to
+        # keep a take that silently swapped the narrator's voice.
+        quality_context["engine_used"] = "edge_tts"
     if ok and engine == "vieneu" and quality_context and quality_context.get("work_dir"):
         record_tts_quality_event(
             quality_context["work_dir"],
@@ -979,6 +990,30 @@ async def _synthesize_edge_tts(text: str, outfile: str) -> bool:
     except Exception as e:
         print(f"[WARN] edge_tts synthesis error: {e}", flush=True)
     return False
+
+
+def _tame_edge_fallback(wav_path: str, ffmpeg_exe: str,
+                        sample_rate: int = DUBBED_SAMPLE_RATE) -> None:
+    """Reduce brightness/harshness of an edge_tts WAV before mixing.
+
+    HoaiMyNeural is brighter and louder than VieNeu presets. Apply a gentle
+    low-pass + −2.5 dB so unavoidable fallback cues blend better with
+    surrounding VieNeu audio. Modifies *wav_path* in-place; silently skips
+    on any error so the pipeline never stalls.
+    """
+    try:
+        out = wav_path + ".tamed.wav"
+        cmd = [
+            ffmpeg_exe, "-i", wav_path,
+            "-filter:a", "lowpass=f=8000,volume=-2.5dB",
+            "-ar", str(sample_rate), "-ac", "1",
+            "-y", out,
+        ]
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        if os.path.exists(out):
+            os.replace(out, wav_path)
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -1039,23 +1074,63 @@ async def synthesize_and_fit(
     else:
         temp_vi_out = os.path.join(work_dir, f"temp_vi_{idx}{take_suffix}.wav")
 
+    # quality_context is mutated by synthesize_tts to report engine_used so the
+    # caller (and MultiTake retake selection) knows whether the chosen voice or
+    # the edge_tts fallback voice actually produced this take.
+    quality_ctx: dict = {"work_dir": work_dir, "idx": idx}
     if os.path.exists(temp_vi_out) and os.path.getsize(temp_vi_out) > 0:
         tts_success = True
     else:
         tts_success = False
-        for _retry in range(3):
+        # Lazy text repair: normalize once (fast, sync), call LLM only on-demand
+        # inside the retry loop. Segments that succeed on first VieNeu attempt
+        # pay zero LLM overhead.
+        from app.tts_text_repair import normalize_for_tts, llm_repair_text
+        _norm = normalize_for_tts(translated_text)  # compute once, reuse
+
+        # Default 3 VieNeu retries. Set VIENEU_RETRIES=5+ to enable LLM repair
+        # for pathological segments (opt-in, avoids per-segment LLM latency).
+        _vieneu_retries = max(1, int(os.environ.get("VIENEU_RETRIES", "3")))
+        _disable_edge = os.environ.get("DISABLE_EDGE_TTS_FALLBACK", "").strip() in ("1", "true", "yes")
+        _total = _vieneu_retries if _disable_edge else _vieneu_retries + 1
+        for _retry in range(_total):
+            _allow_fallback = (not _disable_edge) and (_retry >= _vieneu_retries)
+
+            # Text ladder: LLM repair only when really needed (retry 3+).
+            if _retry == 0:
+                _text = translated_text
+            elif _retry <= 2:
+                _text = _norm
+            elif _retry == 3:
+                _text = await llm_repair_text(translated_text, style="simplify")
+            elif _retry == 4:
+                _text = await llm_repair_text(translated_text, style="shorten")
+            else:
+                _text = _norm
+
             ok = await synthesize_tts(
-                translated_text,
+                _text,
                 temp_vi_out,
                 engine=engine,
                 voice_directive=voice_directive,
                 voice_name=voice_name,
-                quality_context={"work_dir": work_dir, "idx": idx},
+                quality_context=quality_ctx,
+                allow_edge_fallback=_allow_fallback,
             )
             if ok:
                 tts_success = True
                 break
-            await asyncio.sleep(1.0)
+            if _retry < _total - 1:
+                # Short sleep for text-issue retries; longer only for pool recovery.
+                _retry_sleep = 0.2 if _retry == 0 else (0.3 if _retry == 1 else 0.5 * (_retry - 1))
+                await asyncio.sleep(_retry_sleep)
+
+        if not tts_success:
+            print(
+                f"[ERROR] segment {idx} — tất cả {_total} TTS attempt thất bại. "
+                f"Text gốc: {translated_text[:80]!r}",
+                flush=True,
+            )
 
     if not tts_success or not os.path.exists(temp_vi_out):
         return None
@@ -1083,6 +1158,13 @@ async def synthesize_and_fit(
         if not os.path.exists(temp_vi_out):
             return None
 
+    # Part C: attenuate edge_tts cues — HoaiMyNeural is brighter than VieNeu.
+    # Also skip per-segment prosody boost to avoid further amplification of a
+    # cue that already used the wrong voice.
+    _used_edge = quality_ctx.get("engine_used") == "edge_tts"
+    if _used_edge:
+        _tame_edge_fallback(temp_vi_out, ffmpeg_exe)
+
     # Class-based tempo caps (P4)
     from app.cinematic_models import LipSyncClass, LIP_SYNC_TEMPO_CAP
     class_val = segment.get("lip_sync_class", LipSyncClass.NARRATION.value)
@@ -1090,10 +1172,12 @@ async def synthesize_and_fit(
 
     async with stretch_sem:
         loop = asyncio.get_running_loop()
+        # Skip prosody loudness/emphasis for edge_tts fallback cues.
+        effective_prosody_ctx = None if _used_edge else prosody_ctx
         result = await loop.run_in_executor(
             None, prosody._stretch_then_prosody,
             temp_vi_out, orig_dur, ffmpeg_exe, effective_max_tempo, DUBBED_SAMPLE_RATE,
-            segment, prosody_ctx, voice_directive,
+            segment, effective_prosody_ctx, voice_directive,
         )
 
     if result is None:
@@ -1107,6 +1191,10 @@ async def synthesize_and_fit(
         # re-translates these shorter.
         "exceeded_cap": required_tempo > applied_tempo + 1e-3,
         "overflow_ms": int(max(0.0, (required_tempo - 1.0) * seg_orig_dur)),
+        # Which TTS engine produced this take. "edge_tts" means the narrator
+        # voice was swapped for the fallback — retake selection must not keep it
+        # over a "vieneu" take. Empty when the WAV was reused from cache.
+        "engine_used": quality_ctx.get("engine_used"),
     }
     return (start_ms, seg_orig_dur, result_path, en_onset_ms, fit)
 
@@ -1193,6 +1281,15 @@ def check_and_stretch(
         return (wav_path, orig_dur_ms, required_tempo, applied_tempo)
     except Exception as e:
         print(f"[ERROR] check_and_stretch: {e}", flush=True)
+        # Stretch failed but TTS succeeded — return un-stretched WAV rather than
+        # dropping the segment entirely. Timing will be slightly off but the
+        # listener gets audio instead of silence.
+        if os.path.exists(wav_path) and os.path.getsize(wav_path) > 0:
+            try:
+                vi_dur_fb = len(AudioSegment.from_file(wav_path))
+                return (wav_path, vi_dur_fb, 1.0, 1.0)
+            except Exception:
+                pass
         return None
 
 
@@ -1293,12 +1390,13 @@ def overlay_segments(
                     overlap_shifts += 1
                     shift_reason = "overlap_shift"
 
-            # Safety: don't exceed track length.
+            # Tail overflow: extend track instead of truncating so the last
+            # segments are never silently clipped mid-sentence.
             if actual_start + vi_dur > len(dubbed_audio):
-                vi_dur = len(dubbed_audio) - actual_start
-                if vi_dur <= 0:
-                    continue
-                vi_sound = vi_sound[:vi_dur]
+                _tail_ext = actual_start + vi_dur - len(dubbed_audio) + 500
+                dubbed_audio = dubbed_audio + AudioSegment.silent(
+                    duration=_tail_ext, frame_rate=dubbed_audio.frame_rate
+                )
 
             dubbed_audio = dubbed_audio.overlay(vi_sound, position=actual_start)
             last_end_ms = actual_start + vi_dur
@@ -1316,8 +1414,8 @@ def overlay_segments(
             if keep_selected_wav:
                 pl["wav_path"] = wav_path
             placements.append(pl)
-        except Exception:
-            pass
+        except Exception as _ov_err:
+            print(f"[WARN] overlay_segments: bỏ qua segment idx={item_idx}: {_ov_err}", flush=True)
 
         # Cleanup temp WAV (bỏ qua nếu Critic cần giữ)
         if not keep_selected_wav:

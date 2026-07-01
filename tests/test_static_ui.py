@@ -23,6 +23,15 @@ def test_frontend_submits_cookie_ref_and_formats_eta():
     assert "formatDuration" in script
 
 
+def test_frontend_auto_selects_live_sync_for_udemy_links():
+    script = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+
+    assert "isUdemyLink" in script
+    assert "autoSelectOutputModeForUrl" in script
+    assert "outputModeTouched" in script
+    assert "setOutputMode('live_sync')" in script
+
+
 def test_styles_include_cookie_panel_and_progress_stats():
     css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
 

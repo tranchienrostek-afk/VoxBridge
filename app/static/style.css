@@ -744,6 +744,54 @@ body {
 }
 
 /* ─── Video Preview ─── */
+.output-mode-box {
+    border: 1px solid rgba(96, 165, 250, 0.22);
+    border-radius: var(--radius-md);
+    padding: 14px;
+    background: rgba(59, 130, 246, 0.05);
+}
+
+.output-mode-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+}
+
+.output-mode-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-height: 78px;
+    padding: 12px;
+    border: 1px solid rgba(100, 100, 200, 0.16);
+    border-radius: var(--radius-sm);
+    background: rgba(5, 5, 15, 0.32);
+    cursor: pointer;
+}
+
+.output-mode-option input {
+    margin-top: 2px;
+    accent-color: #60a5fa;
+}
+
+.output-mode-option strong {
+    display: block;
+    color: var(--text-primary);
+    font-size: 0.9rem;
+}
+
+.output-mode-option small {
+    display: block;
+    color: var(--text-secondary);
+    font-size: 0.76rem;
+    line-height: 1.35;
+    margin-top: 4px;
+}
+
+.live-sync-rebuild {
+    margin: 12px 0 0;
+}
+
 .video-preview {
     margin-bottom: 24px;
     border-radius: var(--radius-md);
@@ -759,6 +807,49 @@ body {
 }
 
 /* ─── Result Actions ─── */
+.live-sync-result {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-bottom: 24px;
+    padding: 16px;
+    border: 1px solid rgba(16, 185, 129, 0.24);
+    border-radius: var(--radius-md);
+    background: rgba(16, 185, 129, 0.06);
+}
+
+.live-sync-result-title {
+    color: #86efac;
+    font-weight: 750;
+}
+
+.live-sync-result-row {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 10px;
+    color: var(--text-secondary);
+}
+
+.live-sync-result-row code,
+.live-sync-guide code {
+    padding: 3px 6px;
+    border-radius: 5px;
+    background: rgba(5, 5, 15, 0.45);
+    color: #dbeafe;
+    word-break: break-all;
+}
+
+.live-sync-result audio {
+    width: 100%;
+}
+
+.live-sync-guide {
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+    line-height: 1.55;
+}
+
 .result-actions {
     display: flex;
     gap: 12px;
@@ -1166,6 +1257,15 @@ body {
         flex-direction: column;
     }
 
+    .output-mode-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .live-sync-result-row {
+        grid-template-columns: 1fr;
+        align-items: stretch;
+    }
+
     .cookie-panel-header,
     .cookie-actions,
     .progress-info,
@@ -1554,5 +1654,3 @@ body {
     background: rgba(239, 68, 68, 0.15);
     border-color: rgba(239, 68, 68, 0.5);
 }
-
-

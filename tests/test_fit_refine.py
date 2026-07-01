@@ -125,9 +125,10 @@ async def test_fit_loop_retranslates_and_splices_overflow(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_retake_weak_cues_enabled_by_cinematic_profile(monkeypatch, tmp_path):
-    monkeypatch.setenv("TTS_QUALITY_PROFILE", "cinematic")
-    monkeypatch.delenv("MULTITAKE", raising=False)
+async def test_retake_weak_cues_enabled_by_explicit_optin(monkeypatch, tmp_path):
+    # Retake now requires explicit MULTITAKE=1 / TTS_RETAKE=1, NOT the cinematic
+    # quality profile (which must stay single-voice safe by default).
+    monkeypatch.setenv("MULTITAKE", "1")
     calls = []
 
     async def fake_synthesize_and_fit(i, seg, vi_text, *args, take_id=0, **kwargs):
@@ -155,6 +156,77 @@ async def test_retake_weak_cues_enabled_by_cinematic_profile(monkeypatch, tmp_pa
     assert calls == [(0, 1)]
     assert out[0][2].endswith("take0_1.wav")
     assert out[1] == strong
+
+
+@pytest.mark.asyncio
+async def test_retake_off_by_default_even_in_cinematic(monkeypatch, tmp_path):
+    # The bug: cinematic profile silently enabled retakes for every job, which
+    # could swap the narrator voice. Retake must stay OFF unless opted in.
+    monkeypatch.setenv("TTS_QUALITY_PROFILE", "cinematic")
+    monkeypatch.delenv("MULTITAKE", raising=False)
+    monkeypatch.delenv("TTS_RETAKE", raising=False)
+    calls = []
+
+    async def fake_synthesize_and_fit(i, seg, vi_text, *args, take_id=0, **kwargs):
+        calls.append((i, take_id))
+        return _res(i * 1000, False, path=str(tmp_path / f"take{i}_{take_id}.wav"))
+
+    monkeypatch.setattr(dubbing, "synthesize_and_fit", fake_synthesize_and_fit)
+
+    weak = _res(0, True, path=str(tmp_path / "weak.wav"))
+    out = await dubbing._retake_weak_cues(
+        [weak],
+        [{"start": 0, "end": 1, "text": "a"}],
+        ["A"],
+        ffmpeg_exe="ffmpeg",
+        work_dir=str(tmp_path),
+        engine="vieneu",
+        prosody_ctx=None,
+        max_tempo=1.5,
+    )
+
+    assert calls == []
+    assert out == [weak]
+
+
+@pytest.mark.asyncio
+async def test_retake_never_replaces_vieneu_take_with_edge_tts(monkeypatch, tmp_path):
+    # Voice-safety gate: even if an edge_tts retake scores higher on tempo, it
+    # must NOT replace a vieneu take — that would swap the narrator's voice.
+    monkeypatch.setenv("MULTITAKE", "1")
+
+    def _res_engine(start_ms, exceeded, engine, path):
+        fit = _fit(exceeded)
+        fit["engine_used"] = engine
+        return (start_ms, 1000, path, 0.0, fit)
+
+    take1_path = str(tmp_path / "take0_1.wav")
+
+    async def fake_synthesize_and_fit(i, seg, vi_text, *args, take_id=0, **kwargs):
+        # take-1 fell back to edge_tts but has a "perfect" fit (higher score).
+        tmp_path.joinpath(os.path.basename(take1_path)).write_bytes(b"wav")
+        return _res_engine(i * 1000, False, "edge_tts", take1_path)
+
+    monkeypatch.setattr(dubbing, "synthesize_and_fit", fake_synthesize_and_fit)
+
+    # take-0 is the correct vieneu voice but scores low (exceeded cap).
+    weak = _res_engine(0, True, "vieneu", str(tmp_path / "weak.wav"))
+
+    out = await dubbing._retake_weak_cues(
+        [weak],
+        [{"start": 0, "end": 1, "text": "a"}],
+        ["A"],
+        ffmpeg_exe="ffmpeg",
+        work_dir=str(tmp_path),
+        engine="vieneu",
+        prosody_ctx=None,
+        max_tempo=1.5,
+    )
+
+    # Original vieneu take is kept despite the higher-scoring edge_tts retake.
+    assert out[0] == weak
+    # The rejected edge_tts take file is cleaned up.
+    assert not os.path.exists(take1_path)
 
 
 @pytest.mark.asyncio

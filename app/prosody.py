@@ -55,11 +55,13 @@ class ProsodyConfig:
     do_loudness: bool = True
     align_onset: bool = True
     energy_strength: float = 0.55
-    loud_strength: float = 0.6
-    max_gain_db: float = 6.0
+    # Default độ to per-câu cố tình bảo thủ: boost mạnh từng câu (+6 dB cũ) làm
+    # vài câu "rống lên" giữa video. Giữ trần thấp để âm lượng đều, chống chói tai.
+    loud_strength: float = 0.4
+    max_gain_db: float = 3.0
     onset_cap_ms: float = 250.0
     emphasis: bool = True
-    emphasis_strength: float = 0.5
+    emphasis_strength: float = 0.3
     debug: bool = False
 
     @classmethod
@@ -70,11 +72,11 @@ class ProsodyConfig:
             do_loudness=_env_bool("PROSODY_LOUDNESS", True),
             align_onset=_env_bool("PROSODY_ALIGN_ONSET", True),
             energy_strength=_env_float("PROSODY_ENERGY_STRENGTH", 0.55),
-            loud_strength=_env_float("PROSODY_LOUDNESS_STRENGTH", 0.6),
-            max_gain_db=_env_float("PROSODY_MAX_GAIN_DB", 6.0),
+            loud_strength=_env_float("PROSODY_LOUDNESS_STRENGTH", 0.4),
+            max_gain_db=_env_float("PROSODY_MAX_GAIN_DB", 3.0),
             onset_cap_ms=_env_float("PROSODY_ONSET_CAP_MS", 250.0),
             emphasis=_env_bool("PROSODY_EMPHASIS", True),
-            emphasis_strength=_env_float("PROSODY_EMPHASIS_STRENGTH", 0.5),
+            emphasis_strength=_env_float("PROSODY_EMPHASIS_STRENGTH", 0.3),
             debug=_env_bool("PROSODY_DEBUG", False),
         )
 

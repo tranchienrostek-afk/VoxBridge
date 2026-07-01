@@ -71,12 +71,16 @@ def _env_switch(name: str) -> bool | None:
 
 
 def _should_retake_weak_cues() -> bool:
+    # MultiTake retakes re-synthesize weak cues; a retake can fall back to the
+    # edge_tts voice and (historically) replace the correct preset voice, breaking
+    # the "1 video = 1 voice" invariant. Keep it OFF unless explicitly opted in —
+    # do NOT enable it implicitly just because the cinematic *quality* profile is on.
     if os.environ.get("MULTITAKE", "").strip() == "1":
         return True
     configured = _env_switch("TTS_RETAKE")
     if configured is not None:
         return configured
-    return is_cinematic_quality_enabled()
+    return False
 
 
 def _quality_event_meta_for_emit(work_dir: str, content_mode: str) -> dict:
@@ -271,8 +275,26 @@ async def _retake_weak_cues(
     retake_tasks = [asyncio.create_task(retake_one(i)) for i in weak_indices]
     retake_done = await asyncio.gather(*retake_tasks)
 
+    def _engine_of(res) -> Optional[str]:
+        if res and len(res) > 4 and isinstance(res[4], dict):
+            return res[4].get("engine_used")
+        return None
+
     for i, res1 in retake_done:
         if res1 is None:
+            continue
+        # Voice-consistency gate: never replace a primary-engine (vieneu) take with
+        # an edge_tts fallback take — that silently swaps the narrator's voice and
+        # breaks the "1 video = 1 voice" invariant, no matter how good the tempo is.
+        engine0 = _engine_of(results[i])
+        engine1 = _engine_of(res1)
+        if engine1 == "edge_tts" and engine0 not in (None, "edge_tts"):
+            print(f"[MULTITAKE] câu {i}: bỏ take-1 (edge_tts) để giữ giọng gốc '{engine0}'", flush=True)
+            try:
+                if len(res1) > 2 and res1[2] and os.path.exists(res1[2]):
+                    os.remove(res1[2])
+            except Exception:
+                pass
             continue
         score0 = score_lite_naturalness(results[i][4]) if results[i] and len(results[i]) > 4 else 0.0
         score1 = score_lite_naturalness(res1[4]) if len(res1) > 4 else 0.0
@@ -612,6 +634,9 @@ async def dub_video(
         sound = AudioSegment.from_wav(temp_audio)
         dubbed_audio = AudioSegment.silent(duration=len(sound), frame_rate=DUBBED_SAMPLE_RATE)
 
+        # Job-scoped single voice; stays None in clone mode and on the
+        # pre-synthesized path so the retake call below is always well-defined.
+        single_voice_name: Optional[str] = None
         if pre_synthesized_results is not None:
             await emit("translating", 85, "Sử dụng giọng nói đã tổng hợp sẵn...")
             results = pre_synthesized_results
@@ -685,7 +710,7 @@ async def dub_video(
             engine=tts_engine,
             prosody_ctx=prosody_ctx,
             max_tempo=_effective_max_tempo,
-            voice_name=locals().get("single_voice_name"),
+            voice_name=single_voice_name,
         )
         if work_dir:
             quality_meta = _quality_event_meta_for_emit(work_dir, content_mode)
@@ -731,6 +756,12 @@ async def dub_video(
         valid_results.sort(key=lambda x: x[0])
 
         dubbed_audio, count, overlap_shifts, placements = overlay_segments(dubbed_audio, valid_results)
+
+        # Detect tail overflow: TTS at end of video extended past original duration.
+        _video_dur_ms = len(sound)
+        _tail_overflow_ms = max(0, len(dubbed_audio) - _video_dur_ms)
+        if _tail_overflow_ms > 0:
+            print(f"[INFO] Speech tràn {_tail_overflow_ms}ms qua cuối video — sẽ mở rộng video bằng freeze frame.", flush=True)
 
         # Snapshot ORIGINAL English cue starts BEFORE mutating segments below.
         # The mutation overwrites segments[idx]["start"] with the actual audio
@@ -802,16 +833,80 @@ async def dub_video(
 
         # ─── Stage 5: Merge audio + video (sidechain ducking) ───
         await emit("merging", 92, "Đang ghép âm thanh tiếng Việt và nhạc nền vào video (sidechain ducking ~45%)...")
-        cmd_merge = [
-            ffmpeg_exe, "-i", video_path, "-i", temp_dubbed,
-            "-filter_complex", SIDECHAIN_FILTER,
-            "-map", "0:v", "-map", "[a]",
-            "-c:v", "copy",
-            "-y", output_path,
-        ]
-        await loop.run_in_executor(
-            None, lambda: subprocess.run(cmd_merge, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        )
+
+        if _tail_overflow_ms > 0:
+            # Overflow path (3-step, no full re-encode):
+            # 1. Normal merge at original video duration (fast, stream-copy).
+            # 2. Create a short tail clip (freeze frame + overflow audio).
+            # 3. Concat merged + tail with -c copy.
+            _overflow_s = _tail_overflow_ms / 1000.0
+            _video_dur_s = _video_dur_ms / 1000.0
+
+            _temp_merged = output_path + ".merged_main.mp4"
+            _temp_overflow_audio = output_path + ".overflow_audio.wav"
+            _temp_last_frame = output_path + ".last_frame.jpg"
+            _temp_tail = output_path + ".tail.mp4"
+            _temp_concat_list = output_path + ".concat_list.txt"
+
+            # Step 1: normal merge at original video duration (fast, stream-copy)
+            cmd_main = [
+                ffmpeg_exe, "-i", video_path, "-i", temp_dubbed,
+                "-filter_complex", SIDECHAIN_FILTER,
+                "-map", "0:v", "-map", "[a]",
+                "-c:v", "copy", "-y", _temp_merged,
+            ]
+            await loop.run_in_executor(None, lambda: subprocess.run(cmd_main, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+
+            # Step 2a: export overflow audio slice from dubbed track
+            overflow_audio_seg = AudioSegment.from_file(temp_dubbed)[_video_dur_ms:]
+            overflow_audio_seg.export(_temp_overflow_audio, format="wav")
+
+            # Step 2b: extract last video frame, then create freeze-frame tail clip
+            await loop.run_in_executor(None, lambda: subprocess.run(
+                [ffmpeg_exe, "-sseof", "-1", "-i", video_path, "-vframes", "1", "-y", _temp_last_frame],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ))
+            cmd_tail = [
+                ffmpeg_exe,
+                "-loop", "1", "-framerate", "30", "-i", _temp_last_frame,
+                "-i", _temp_overflow_audio,
+                "-c:v", "libx264", "-crf", "18", "-preset", "ultrafast",
+                "-c:a", "aac", "-b:a", "128k",
+                "-t", f"{_overflow_s:.3f}",
+                "-map", "0:v", "-map", "1:a",
+                "-y", _temp_tail,
+            ]
+            await loop.run_in_executor(None, lambda: subprocess.run(cmd_tail, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+
+            # Step 3: concat main + tail
+            with open(_temp_concat_list, "w") as _f:
+                _f.write(f"file '{_temp_merged.replace(os.sep, '/')}'\n")
+                _f.write(f"file '{_temp_tail.replace(os.sep, '/')}'\n")
+            cmd_concat = [
+                ffmpeg_exe, "-f", "concat", "-safe", "0",
+                "-i", _temp_concat_list,
+                "-c", "copy", "-y", output_path,
+            ]
+            await loop.run_in_executor(None, lambda: subprocess.run(cmd_concat, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+
+            # Cleanup temp files
+            for _tf in [_temp_merged, _temp_overflow_audio, _temp_last_frame, _temp_tail, _temp_concat_list]:
+                try:
+                    os.remove(_tf)
+                except Exception:
+                    pass
+        else:
+            # Fast path: no overflow, stream-copy video unchanged.
+            cmd_merge = [
+                ffmpeg_exe, "-i", video_path, "-i", temp_dubbed,
+                "-filter_complex", SIDECHAIN_FILTER,
+                "-map", "0:v", "-map", "[a]",
+                "-c:v", "copy",
+                "-y", output_path,
+            ]
+            await loop.run_in_executor(
+                None, lambda: subprocess.run(cmd_merge, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            )
 
         # Keep the dialogue stems when the quality harness needs them. The harness
         # reads run_dir/temp_original_audio.wav + temp_vietnamese_audio.wav; deleting

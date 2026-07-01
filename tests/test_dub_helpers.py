@@ -264,7 +264,7 @@ async def test_synthesize_and_fit_filename(monkeypatch, tmp_path):
     work_dir = str(tmp_path)
     
     # Mock synthesize_tts to just return True (we don't want to run ONNX)
-    async def mock_synth(text, outfile, engine, voice_directive, voice_name=None, quality_context=None):
+    async def mock_synth(text, outfile, engine, voice_directive, voice_name=None, quality_context=None, allow_edge_fallback=True):
         # Create empty file so it exists
         with open(outfile, "wb") as f:
             f.write(b"dummy wav data")

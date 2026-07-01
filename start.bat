@@ -2,19 +2,29 @@
 chcp 65001 > nul
 cd /d "%~dp0"
 
-if not defined TTS_QUALITY_PROFILE set "TTS_QUALITY_PROFILE=cinematic"
+REM Default profile is "balanced": single-voice safe (no auto multi-take retakes,
+REM which could swap in the edge_tts fallback voice). Set TTS_QUALITY_PROFILE=cinematic
+REM only for quality measurement; retakes still require explicit MULTITAKE=1 / TTS_RETAKE=1.
+if not defined TTS_QUALITY_PROFILE set "TTS_QUALITY_PROFILE=balanced"
 if not defined VIENEU_STRETCH_WORKERS set "VIENEU_STRETCH_WORKERS=1"
-if defined VIENEU_WORKERS (
-  set "VIENEU_WORKERS_LABEL=%VIENEU_WORKERS%"
-) else if /I "%VIENEU_AUTOSCALE%"=="1" (
+REM Default 1 worker: safe on Windows (2+ workers risk WinError 1455 paging
+REM exhaustion, which crashes the pool and silently falls back to edge_tts).
+REM Set VIENEU_WORKERS=2 only if your system has >=8 GB RAM + large paging file.
+if not defined VIENEU_WORKERS set "VIENEU_WORKERS=1"
+if not defined VIENEU_AUTOSCALE set "VIENEU_AUTOSCALE=1"
+if /I "%VIENEU_AUTOSCALE%"=="1" (
   set "VIENEU_WORKERS_LABEL=auto"
 ) else (
-  set "VIENEU_WORKERS_LABEL=1-safe"
+  set "VIENEU_WORKERS_LABEL=%VIENEU_WORKERS%"
 )
-if defined TTS_RETAKE (
+REM Retake is OFF unless explicitly opted in (MULTITAKE=1 or TTS_RETAKE=1).
+REM It is NOT tied to the quality profile, to keep single-voice jobs voice-safe.
+if /I "%MULTITAKE%"=="1" (
+  set "TTS_RETAKE_LABEL=on (multitake)"
+) else if defined TTS_RETAKE (
   set "TTS_RETAKE_LABEL=%TTS_RETAKE%"
 ) else (
-  set "TTS_RETAKE_LABEL=auto-cinematic"
+  set "TTS_RETAKE_LABEL=off"
 )
 
 echo ============================================================

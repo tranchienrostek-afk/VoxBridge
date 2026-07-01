@@ -3,10 +3,13 @@ Udemy Video Downloader Engine.
 Refactored from udemy_downloader.py for use as an importable module.
 """
 import asyncio
+import http.cookiejar
+import json
 import os
 import re
 from typing import Callable, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
+from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from app.progress import (
     format_download_progress_message,
@@ -52,6 +55,146 @@ def extract_lecture_id(url: str) -> Optional[str]:
     """Extract lecture ID from Udemy URL."""
     match = re.search(r"/lecture/(\d+)", url)
     return match.group(1) if match else None
+
+
+def _extract_course_id_from_html(webpage: str) -> Optional[str]:
+    for pattern in (
+        r'data-course-id=["\'](\d+)',
+        r'&quot;courseId&quot;\s*:\s*(\d+)',
+        r'"courseId"\s*:\s*(\d+)',
+        r'"course_id"\s*:\s*(\d+)',
+    ):
+        match = re.search(pattern, webpage)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _caption_language(caption: dict) -> str:
+    locale = caption.get("locale")
+    if isinstance(locale, dict):
+        value = locale.get("locale") or locale.get("id") or locale.get("english_title")
+        if value:
+            return str(value)
+    for key in ("language", "srclang", "label"):
+        if caption.get(key):
+            return str(caption[key])
+    return ""
+
+
+def _extract_udemy_caption(lecture: dict) -> Optional[dict]:
+    """Choose the best caption entry from Udemy lecture JSON."""
+    asset = lecture.get("asset") if isinstance(lecture, dict) else None
+    captions = asset.get("captions") if isinstance(asset, dict) else None
+    if not isinstance(captions, list):
+        return None
+
+    candidates = [cc for cc in captions if isinstance(cc, dict) and cc.get("url")]
+    if not candidates:
+        return None
+
+    def score(caption: dict) -> tuple[int, int]:
+        lang = _caption_language(caption).replace("_", "-").lower()
+        is_english = lang.startswith("en")
+        is_auto = str(caption.get("source", "")).lower() == "auto"
+        return (0 if is_english else 1, 1 if is_auto else 0)
+
+    return sorted(candidates, key=score)[0]
+
+
+def _safe_filename_stem(value: str) -> str:
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", value or "").strip(" ._")
+    return stem[:120] or "subtitle"
+
+
+def _open_with_cookies(url: str, cookies_file: Optional[str], user_agent: Optional[str], referer: Optional[str] = None):
+    handlers = []
+    if cookies_file:
+        jar = http.cookiejar.MozillaCookieJar(cookies_file)
+        jar.load(ignore_discard=True, ignore_expires=True)
+        handlers.append(HTTPCookieProcessor(jar))
+    opener = build_opener(*handlers)
+    headers = {
+        "User-Agent": user_agent
+        or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+    }
+    if referer:
+        headers["Referer"] = referer
+    request = Request(url, headers=headers)
+    with opener.open(request, timeout=30) as response:
+        return response.read()
+
+
+def _download_udemy_caption_from_api_sync(
+    url: str,
+    output_dir: str,
+    cookies_file: Optional[str] = None,
+    user_agent: Optional[str] = None,
+) -> Optional[str]:
+    lecture_id = extract_lecture_id(url)
+    if not lecture_id:
+        return None
+
+    clean_url = rewrite_url(url)
+    parsed = urlparse(clean_url)
+    if not parsed.scheme or not parsed.netloc:
+        return None
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+
+    webpage = _open_with_cookies(clean_url, cookies_file, user_agent).decode("utf-8", errors="replace")
+    course_id = _extract_course_id_from_html(webpage)
+    if not course_id:
+        return None
+
+    query = urlencode({
+        "fields[lecture]": "title,description,view_html,asset",
+        "fields[asset]": "asset_type,stream_url,thumbnail_url,download_urls,stream_urls,captions,data,course_is_drmed",
+    })
+    api_url = (
+        f"{origin}/api-2.0/users/me/subscribed-courses/"
+        f"{course_id}/lectures/{lecture_id}/?{query}"
+    )
+    lecture = json.loads(
+        _open_with_cookies(api_url, cookies_file, user_agent, referer=clean_url).decode("utf-8")
+    )
+    caption = _extract_udemy_caption(lecture)
+    if not caption:
+        return None
+
+    caption_bytes = _open_with_cookies(caption["url"], cookies_file, user_agent, referer=clean_url)
+    if not caption_bytes:
+        return None
+
+    lang = _caption_language(caption).replace("_", "-")
+    if not lang.lower().startswith("en"):
+        lang = "en"
+    ext = os.path.splitext(urlparse(caption["url"]).path)[1].lower()
+    if ext not in {".vtt", ".srt"}:
+        ext = ".vtt"
+    title = _safe_filename_stem(str(lecture.get("title") or "subtitle"))
+    target = os.path.join(output_dir, f"{title} [{lecture_id}].{lang}{ext}")
+    with open(target, "wb") as handle:
+        handle.write(caption_bytes)
+    return target
+
+
+async def _download_udemy_caption_from_api(
+    url: str,
+    output_dir: str,
+    cookies_file: Optional[str] = None,
+    user_agent: Optional[str] = None,
+) -> Optional[str]:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        None,
+        lambda: _download_udemy_caption_from_api_sync(
+            url=url,
+            output_dir=output_dir,
+            cookies_file=cookies_file,
+            user_agent=user_agent,
+        ),
+    )
 
 
 async def emit_progress(
@@ -295,5 +438,19 @@ async def download_subtitles_only(
         video_id = extract_lecture_id(url)
 
     from app.dub_helpers import find_subtitle_file
-    return find_subtitle_file(output_dir, video_id=video_id)
+    subtitle_file = find_subtitle_file(output_dir, video_id=video_id)
+    if subtitle_file:
+        return subtitle_file
 
+    if not is_youtube:
+        try:
+            return await _download_udemy_caption_from_api(
+                url=url,
+                output_dir=output_dir,
+                cookies_file=cookies_file,
+                user_agent=user_agent,
+            )
+        except Exception as err:
+            print(f"[WARN] Udemy caption API fallback failed: {err}", flush=True)
+
+    return None

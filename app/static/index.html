@@ -154,6 +154,30 @@
                 </div>
 
                 <!-- Manual controls (ẩn khi AI auto bật) -->
+                <div class="input-group output-mode-box">
+                    <label>Che do dau ra</label>
+                    <div class="output-mode-grid">
+                        <label class="output-mode-option">
+                            <input type="radio" name="output_mode" value="video" checked>
+                            <span>
+                                <strong>Video MP4</strong>
+                                <small>Tai/ghep video nhu hien tai.</small>
+                            </span>
+                        </label>
+                        <label class="output-mode-option">
+                            <input type="radio" name="output_mode" value="live_sync">
+                            <span>
+                                <strong>Live sync Udemy</strong>
+                                <small>Khong tai video; tao audio Viet cho extension.</small>
+                            </span>
+                        </label>
+                    </div>
+                    <label class="checkbox-group live-sync-rebuild hidden" id="liveSyncRebuildGroup">
+                        <input type="checkbox" id="forceRebuildLiveSyncCheck" name="force_rebuild_live_sync" value="on">
+                        <span>Rebuild audio Viet, bo qua cache live-sync cu</span>
+                    </label>
+                </div>
+
                 <div id="manualControls">
 
                 <!-- TTS Engine selection -->
@@ -600,6 +624,23 @@
                 Video đã sẵn sàng!
             </h2>
             
+            <div class="live-sync-result hidden" id="liveSyncResult">
+                <div class="live-sync-result-title">Live sync narration da san sang</div>
+                <div class="live-sync-result-row">
+                    <span>Sync ID</span>
+                    <code id="liveSyncIdText">-</code>
+                    <button type="button" class="btn-copy" id="copyLiveSyncIdBtn">Copy</button>
+                </div>
+                <audio id="liveSyncAudioPreview" controls preload="metadata"></audio>
+                <div class="result-actions">
+                    <a id="liveSyncManifestLink" class="btn-secondary" href="#" target="_blank" rel="noopener">Mo manifest</a>
+                    <a id="liveSyncUdemyLink" class="btn-secondary" href="#" target="_blank" rel="noopener">Mo Udemy lecture</a>
+                </div>
+                <div class="live-sync-guide">
+                    Load unpacked extension tu thu muc <code>extension/udemy-live-sync</code>, mo bai Udemy, dan Sync ID roi bam Connect.
+                </div>
+            </div>
+
             <div class="video-preview">
                 <video id="videoPlayer" controls preload="metadata">
                     <source id="videoSource" type="video/mp4">
@@ -720,6 +761,6 @@
         </div>
     </div>
 
-    <script src="/static/app.js?v=ai-auto-2"></script>
+    <script src="/static/app.js?v=live-sync-2"></script>
 </body>
 </html>
