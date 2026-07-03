@@ -1,0 +1,367 @@
+{
+  "question_count": 12,
+  "questions": [
+    {
+      "id": "q_001",
+      "type": "single_choice",
+      "bloom": "remember",
+      "segment_start_index": 1,
+      "segment_end_index": 13,
+      "show_after_segment_index": 13,
+      "prompt": "Theo bài học, vì sao IELTS không chỉ là bài kiểm tra khả năng tiếng Anh thông thường?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Vì IELTS có tiêu chí, cấu trúc và cách làm bài riêng"
+        },
+        {
+          "id": "b",
+          "text": "Vì chỉ người bản xứ mới có thể đạt điểm cao"
+        },
+        {
+          "id": "c",
+          "text": "Vì IELTS không cần luyện tập"
+        },
+        {
+          "id": "d",
+          "text": "Vì IELTS chỉ kiểm tra kỹ năng Speaking"
+        }
+      ],
+      "correct_choice_ids": ["a"],
+      "explanation": "Bài học nhấn mạnh IELTS có quy tắc và tiêu chí riêng, nên cả người bản xứ cũng cần luyện tập theo đúng format.",
+      "max_score": 1
+    },
+    {
+      "id": "q_002",
+      "type": "multiple_choice",
+      "bloom": "remember",
+      "segment_start_index": 14,
+      "segment_end_index": 23,
+      "show_after_segment_index": 23,
+      "prompt": "Những mục đích nào thường cần IELTS?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Học lên cao như đại học, thạc sĩ hoặc tiến sĩ"
+        },
+        {
+          "id": "b",
+          "text": "Định cư hoặc nhập tịch"
+        },
+        {
+          "id": "c",
+          "text": "Công việc chuyên môn hoặc visa làm việc"
+        },
+        {
+          "id": "d",
+          "text": "Thi lấy bằng lái xe máy"
+        }
+      ],
+      "correct_choice_ids": ["a", "b", "c"],
+      "explanation": "IELTS thường dùng cho học thuật, định cư, nhập tịch và các mục đích nghề nghiệp chuyên môn.",
+      "max_score": 1
+    },
+    {
+      "id": "q_003",
+      "type": "single_choice",
+      "bloom": "understand",
+      "segment_start_index": 24,
+      "segment_end_index": 31,
+      "show_after_segment_index": 31,
+      "prompt": "Thứ tự các kỹ năng trong bài thi chính thường là gì?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Listening, Reading, Writing; Speaking có thể trước hoặc sau"
+        },
+        {
+          "id": "b",
+          "text": "Speaking, Writing, Reading, Listening"
+        },
+        {
+          "id": "c",
+          "text": "Writing, Listening, Speaking, Reading"
+        },
+        {
+          "id": "d",
+          "text": "Reading, Speaking, Listening, Writing"
+        }
+      ],
+      "correct_choice_ids": ["a"],
+      "explanation": "Bài học nói phần chính thường bắt đầu bằng Listening, sau đó Reading, Writing; Speaking có thể diễn ra trước, sau hoặc ngày khác.",
+      "max_score": 1
+    },
+    {
+      "id": "q_004",
+      "type": "single_choice",
+      "bloom": "apply",
+      "segment_start_index": 32,
+      "segment_end_index": 74,
+      "show_after_segment_index": 74,
+      "prompt": "Khi luyện Listening IELTS, học viên cần đặc biệt luyện kỹ năng nào?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Nghe một lần và trả lời ngay vì bài thi không phát lại"
+        },
+        {
+          "id": "b",
+          "text": "Nghe nhiều lần đến khi thuộc script"
+        },
+        {
+          "id": "c",
+          "text": "Chỉ nghe section 1 vì các section sau không quan trọng"
+        },
+        {
+          "id": "d",
+          "text": "Chỉ luyện phát âm, không cần làm câu hỏi"
+        }
+      ],
+      "correct_choice_ids": ["a"],
+      "explanation": "Listening IELTS không cho nghe lại, nên học viên phải luyện khả năng bắt thông tin và trả lời trong một lượt nghe.",
+      "max_score": 1
+    },
+    {
+      "id": "q_005",
+      "type": "multiple_choice",
+      "bloom": "analyze",
+      "segment_start_index": 50,
+      "segment_end_index": 69,
+      "show_after_segment_index": 69,
+      "prompt": "Cách phân bổ độ khó trong Listening thường như thế nào?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Section 1 và 2 thường dễ hơn"
+        },
+        {
+          "id": "b",
+          "text": "Section 3 và 4 thường khó hơn"
+        },
+        {
+          "id": "c",
+          "text": "Section 4 thường là bài nói học thuật một người"
+        },
+        {
+          "id": "d",
+          "text": "Section 1 luôn là bài giảng đại học khó nhất"
+        }
+      ],
+      "correct_choice_ids": ["a", "b", "c"],
+      "explanation": "Listening thường tăng dần độ khó: section 1, 2 dễ hơn; section 3 liên quan học thuật; section 4 thường là bài trình bày học thuật một người.",
+      "max_score": 1
+    },
+    {
+      "id": "q_006",
+      "type": "single_choice",
+      "bloom": "apply",
+      "segment_start_index": 75,
+      "segment_end_index": 100,
+      "show_after_segment_index": 100,
+      "prompt": "Với Reading IELTS, vì sao không nên dành đủ 20 phút cho section 1?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Vì section 1 dễ hơn, nên cần làm nhanh để dành thêm thời gian cho section cuối"
+        },
+        {
+          "id": "b",
+          "text": "Vì section 1 không được tính điểm"
+        },
+        {
+          "id": "c",
+          "text": "Vì section 1 chỉ có một câu hỏi"
+        },
+        {
+          "id": "d",
+          "text": "Vì section 3 luôn dễ nhất"
+        }
+      ],
+      "correct_choice_ids": ["a"],
+      "explanation": "Reading khó dần, nên cần tiết kiệm thời gian ở section đầu để có thêm thời gian xử lý section cuối.",
+      "max_score": 1
+    },
+    {
+      "id": "q_007",
+      "type": "multiple_choice",
+      "bloom": "remember",
+      "segment_start_index": 96,
+      "segment_end_index": 100,
+      "show_after_segment_index": 100,
+      "prompt": "Những dạng câu hỏi nào thường xuất hiện trong IELTS Reading?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "True, False, Not Given"
+        },
+        {
+          "id": "b",
+          "text": "Matching headings"
+        },
+        {
+          "id": "c",
+          "text": "Multiple choice và sentence completion"
+        },
+        {
+          "id": "d",
+          "text": "Đọc thuộc lòng một đoạn văn"
+        }
+      ],
+      "correct_choice_ids": ["a", "b", "c"],
+      "explanation": "Bài học liệt kê các dạng như True/False/Not Given, headings, multiple choice, sentence completion và matching.",
+      "max_score": 1
+    },
+    {
+      "id": "q_008",
+      "type": "single_choice",
+      "bloom": "understand",
+      "segment_start_index": 101,
+      "segment_end_index": 113,
+      "show_after_segment_index": 113,
+      "prompt": "Sự khác biệt chính giữa Academic Reading và General Training Reading là gì?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Academic thiên về chủ đề học thuật và khó hơn; General Training thiên về tình huống xã hội và dễ hơn"
+        },
+        {
+          "id": "b",
+          "text": "Academic có 20 câu, General Training có 40 câu"
+        },
+        {
+          "id": "c",
+          "text": "Academic kéo dài 30 phút, General Training kéo dài 60 phút"
+        },
+        {
+          "id": "d",
+          "text": "General Training không có phần Reading"
+        }
+      ],
+      "correct_choice_ids": ["a"],
+      "explanation": "Academic Reading thường dùng passage học thuật khó hơn, còn General Training dùng văn bản xã hội như notice, ads, magazine và book.",
+      "max_score": 1
+    },
+    {
+      "id": "q_009",
+      "type": "multiple_choice",
+      "bloom": "analyze",
+      "segment_start_index": 114,
+      "segment_end_index": 146,
+      "show_after_segment_index": 146,
+      "prompt": "Những nhận định nào đúng về IELTS Writing?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Writing có hai task"
+        },
+        {
+          "id": "b",
+          "text": "Academic Task 1 thường là mô tả graph hoặc chart"
+        },
+        {
+          "id": "c",
+          "text": "General Training Task 1 thường là viết thư"
+        },
+        {
+          "id": "d",
+          "text": "Task 2 chỉ có trong Academic, không có trong General Training"
+        }
+      ],
+      "correct_choice_ids": ["a", "b", "c"],
+      "explanation": "Writing có Task 1 và Task 2. Task 1 khác nhau giữa Academic và General Training, còn Task 2 về cơ bản tương tự.",
+      "max_score": 1
+    },
+    {
+      "id": "q_010",
+      "type": "single_choice",
+      "bloom": "apply",
+      "segment_start_index": 141,
+      "segment_end_index": 146,
+      "show_after_segment_index": 146,
+      "prompt": "Cách chia thời gian hợp lý cho IELTS Writing là gì?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Khoảng 20 phút cho Task 1 và 40 phút cho Task 2"
+        },
+        {
+          "id": "b",
+          "text": "50 phút cho Task 1 và 10 phút cho Task 2"
+        },
+        {
+          "id": "c",
+          "text": "30 phút cho mỗi task"
+        },
+        {
+          "id": "d",
+          "text": "Chỉ làm Task 2 vì quan trọng hơn"
+        }
+      ],
+      "correct_choice_ids": ["a"],
+      "explanation": "Bài học khuyên dành khoảng 20 phút cho Task 1 và 40 phút cho Task 2 trong tổng 60 phút.",
+      "max_score": 1
+    },
+    {
+      "id": "q_011",
+      "type": "multiple_choice",
+      "bloom": "remember",
+      "segment_start_index": 147,
+      "segment_end_index": 172,
+      "show_after_segment_index": 172,
+      "prompt": "Những yếu tố nào thường được đánh giá trong IELTS Speaking?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Grammar"
+        },
+        {
+          "id": "b",
+          "text": "Fluency"
+        },
+        {
+          "id": "c",
+          "text": "Pronunciation và vocabulary range"
+        },
+        {
+          "id": "d",
+          "text": "Khả năng giải toán nhanh"
+        }
+      ],
+      "correct_choice_ids": ["a", "b", "c"],
+      "explanation": "Speaking thường đánh giá grammar, fluency, pronunciation, vocabulary range và cách giao tiếp với examiner.",
+      "max_score": 1
+    },
+    {
+      "id": "q_012",
+      "type": "free_text",
+      "bloom": "create",
+      "segment_start_index": 1,
+      "segment_end_index": 175,
+      "show_after_segment_index": 175,
+      "prompt": "Hãy tóm tắt insight quan trọng nhất của bài học này và đề xuất chiến lược học IELTS cho một người mới bắt đầu.",
+      "rubric": {
+        "max_score": 3,
+        "criteria": [
+          {
+            "name": "Tóm tắt đúng nội dung chính",
+            "score": 1,
+            "description": "Nêu được IELTS có 4 kỹ năng và cần luyện theo format riêng của kỳ thi."
+          },
+          {
+            "name": "Hiểu trọng tâm luyện tập",
+            "score": 1,
+            "description": "Nêu được Reading và Writing thường là phần nhiều học viên gặp khó, cần ưu tiên luyện kỹ."
+          },
+          {
+            "name": "Có chiến lược thực tế",
+            "score": 1,
+            "description": "Đề xuất được kế hoạch cụ thể như luyện Listening một lần, chia thời gian Reading/Writing, luyện Speaking với người khác."
+          }
+        ]
+      },
+      "sample_answer": "Insight chính là IELTS không chỉ kiểm tra tiếng Anh chung, mà kiểm tra khả năng làm bài theo format và tiêu chí riêng. Người mới nên hiểu rõ 4 kỹ năng, luyện Listening theo kiểu chỉ nghe một lần, tập chia thời gian Reading và Writing, đồng thời luyện Speaking đều đặn với người khác. Vì nhiều học viên thường yếu Reading và Writing, nên cần ưu tiên hai phần này trong kế hoạch học.",
+      "explanation": "Đây là câu create cuối bài, yêu cầu người học tổng hợp toàn bộ lesson và biến thành chiến lược học IELTS thực tế.",
+      "max_score": 3
+    }
+  ]
+}

@@ -9,6 +9,7 @@ import os
 import subprocess
 import asyncio
 import threading
+import time
 from typing import Optional, Callable, Tuple, Any
 
 from pydub import AudioSegment
@@ -38,6 +39,76 @@ from app.dub_helpers import (
 )
 from app.run_context import create_run_dir, cleanup_run_dir
 from app import prosody
+
+
+class TTSScheduler:
+    """Ordered work queue for segment TTS, shared by a fixed pool of worker
+    coroutines. Default order is chronological (segment index ascending);
+    `bump()` moves specific indices to the front of what's still pending —
+    it never touches a segment a worker has already started.
+
+    Registered under a stable key (the live-sync `sync_id`) so an HTTP
+    request (the extension asking to prioritize wherever the viewer just
+    seeked to) can reach the scheduler of an in-flight job.
+    """
+
+    def __init__(self, indices: list[int]):
+        self._pending: list[int] = list(indices)
+        self.done: set[int] = set()
+        self._processing: set[int] = set()
+
+    def pop_next(self) -> Optional[int]:
+        if not self._pending:
+            return None
+        return self._pending.pop(0)
+
+    def bump(self, indices: list[int]) -> list[int]:
+        """Move any of `indices` still pending to the front, preserving the
+        given order among themselves. Returns the subset that was actually
+        pending (i.e. not already done and not already at the front)."""
+        seen: set[int] = set()
+        want: list[int] = []
+        for i in indices:
+            if i not in seen:
+                seen.add(i)
+                want.append(i)
+        pending_set = set(self._pending)
+        front = [i for i in want if i in pending_set]
+        if not front:
+            return []
+        front_set = set(front)
+        remaining = [i for i in self._pending if i not in front_set]
+        self._pending = front + remaining
+        return front
+
+    def is_pending(self, index: int) -> bool:
+        return index in self._pending
+
+    def mark_processing(self, index: int) -> None:
+        if index not in self.done:
+            self._processing.add(index)
+
+    def mark_done(self, index: int) -> None:
+        self._processing.discard(index)
+        self.done.add(index)
+
+    def processing_indices(self) -> list[int]:
+        return sorted(self._processing)
+
+
+_active_schedulers: dict[str, TTSScheduler] = {}
+
+
+def register_scheduler(key: str, scheduler: TTSScheduler) -> None:
+    _active_schedulers[key] = scheduler
+
+
+def unregister_scheduler(key: str) -> None:
+    _active_schedulers.pop(key, None)
+
+
+def get_scheduler(key: str) -> Optional[TTSScheduler]:
+    return _active_schedulers.get(key)
 
 
 def _job_scoped_voice_name(
@@ -104,6 +175,9 @@ async def synthesize_tts_parallel(
     performance_plan: Optional["TurnPerformancePlan"] = None,
     translations_out: Optional[list] = None,
     voice_name: Optional[str] = None,
+    scheduler_key: Optional[str] = None,
+    on_segment_start: Optional[Callable] = None,
+    on_segment_done: Optional[Callable] = None,
 ) -> list:
     """Synthesize TTS for all segments, returning a list aligned by index of
     ``(start_ms, dur, path, onset_ms, fit)`` or ``None``.
@@ -111,6 +185,15 @@ async def synthesize_tts_parallel(
     When *auto_translate* is True the translations list is ignored; instead,
     each segment is translated via Google Translate in a streaming fashion so
     TTS starts on the first line without waiting for all translations.
+
+    When *scheduler_key* is given (known-translations path only), segments are
+    processed through a :class:`TTSScheduler` registered under that key —
+    chronological by default, but callers holding the same key can call
+    ``get_scheduler(key).bump([...])`` to jump specific indices to the front
+    of the queue (used by live-sync's "prioritize where the viewer is" API).
+    *on_segment_start(index)* and *on_segment_done(index, result)* fire around
+    each segment so callers can persist incremental progress without waiting
+    for the whole batch.
 
     When *only_indices* is given, ONLY those segment indices are (re)synthesized
     — the rest come back as ``None`` so the caller can splice them over a prior
@@ -175,7 +258,8 @@ async def synthesize_tts_parallel(
         return list(await asyncio.gather(*tasks))
 
     else:
-        # Translations are already known — fire all TTS tasks immediately.
+        # Translations are already known — process through an ordered,
+        # priority-bumpable scheduler instead of firing all tasks at once.
         if only_indices is None:
             targets = list(range(n))
         else:
@@ -194,28 +278,53 @@ async def synthesize_tts_parallel(
                         pass
         denom = max(1, len(targets))
 
-        async def synth_one_known(i):
-            nonlocal completed_count
-            seg = segments[i]
-            vi_text = translations[i] if i < len(translations) else ""
-            directive = performance_plan.directive_for(i) if performance_plan else None
-            async with tts_sem:
-                res = await synthesize_and_fit(
-                    i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem,
-                    engine, prosody_ctx, max_tempo,
-                    voice_directive=directive, voice_name=voice_name
-                )
-            completed_count += 1
-            pct = int(56 + (completed_count / denom) * 29)
-            if completed_count % 10 == 0 or completed_count == denom:
-                await emit("translating", pct, f"Đã xử lý {completed_count}/{denom} phân đoạn")
-            return i, res
+        scheduler = TTSScheduler(targets)
+        if scheduler_key:
+            register_scheduler(scheduler_key, scheduler)
 
-        tasks = [asyncio.create_task(synth_one_known(i)) for i in targets]
-        done = await asyncio.gather(*tasks)
         out: list = [None] * n
-        for i, res in done:
-            out[i] = res
+
+        async def worker():
+            nonlocal completed_count
+            while True:
+                i = scheduler.pop_next()
+                if i is None:
+                    return
+                seg = segments[i]
+                vi_text = translations[i] if i < len(translations) else ""
+                directive = performance_plan.directive_for(i) if performance_plan else None
+                scheduler.mark_processing(i)
+                if on_segment_start:
+                    await on_segment_start(i)
+                try:
+                    res = await synthesize_and_fit(
+                        i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem,
+                        engine, prosody_ctx, max_tempo,
+                        voice_directive=directive, voice_name=voice_name
+                    )
+                except Exception:
+                    scheduler._processing.discard(i)
+                    raise
+                out[i] = res
+                scheduler.mark_done(i)
+                completed_count += 1
+                pct = int(56 + (completed_count / denom) * 29)
+                if completed_count % 10 == 0 or completed_count == denom:
+                    await emit("translating", pct, f"Đã xử lý {completed_count}/{denom} phân đoạn")
+                if on_segment_done:
+                    await on_segment_done(i, res)
+
+        # Match the prior concurrency shape: more worker coroutines than
+        # engines so the pool's internal queue always has one waiting the
+        # instant an engine frees up (pipelines TTS with the ffmpeg stretch
+        # step, which doesn't hold an engine).
+        worker_count = max(1, min(workers * 2, denom))
+        try:
+            workers_list = [asyncio.create_task(worker()) for _ in range(worker_count)]
+            await asyncio.gather(*workers_list)
+        finally:
+            if scheduler_key:
+                unregister_scheduler(scheduler_key)
         return out
 
 
@@ -476,6 +585,18 @@ async def dub_video(
                     pass
             await progress_callback(stage, pct, msg)
 
+    # Per-stage wall-clock timing (diagnostics only — no effect on job state).
+    # Printed to the server console; `start.bat` keeps that console open, so
+    # this is visible without wiring a new transport.
+    _timing_state = {"t": time.perf_counter(), "label": "start"}
+
+    def _mark(label: str) -> None:
+        now = time.perf_counter()
+        elapsed = now - _timing_state["t"]
+        print(f"[TIMING] {_timing_state['label']} -> {label}: {elapsed:.1f}s", flush=True)
+        _timing_state["t"] = now
+        _timing_state["label"] = label
+
     try:
         # ─── Stage 1: Extract audio ───
         await emit("transcribing", 42, "Đang trích xuất âm thanh từ video...")
@@ -492,6 +613,7 @@ async def dub_video(
         if not os.path.exists(temp_audio):
             await emit("error", 42, "Không thể trích xuất âm thanh từ video.")
             return False
+        _mark("audio_extracted")
 
         # Pre-warm VieNeu pool while transcription runs (hides ~80s ONNX build).
         if clone_voice or voice:
@@ -558,6 +680,8 @@ async def dub_video(
                     await on_segments_ready(segments)
                 except Exception as _cb_err:
                     print(f"[CACHE] on_segments_ready lỗi: {_cb_err}", flush=True)
+
+        _mark("transcribed")
 
         # Enforce length invariants
         if pre_synthesized_results is not None:
@@ -629,6 +753,8 @@ async def dub_video(
             if translations == [] or translations == ["__auto__"]:
                 auto_translate = True
                 translations = []
+
+        _mark("translated")
 
         # ─── Stage 3: TTS (parallel) ───
         sound = AudioSegment.from_wav(temp_audio)
@@ -712,6 +838,7 @@ async def dub_video(
             max_tempo=_effective_max_tempo,
             voice_name=single_voice_name,
         )
+        _mark("tts_done")
         if work_dir:
             quality_meta = _quality_event_meta_for_emit(work_dir, content_mode)
             if quality_meta:
@@ -830,6 +957,7 @@ async def dub_video(
         await emit("dubbing", 90, f"Đã ghép {count} phân đoạn. Dịch chuyển {overlap_shifts} đoạn tránh chồng chéo.")
 
         dubbed_audio.export(temp_dubbed, format="wav")
+        _mark("overlay_done")
 
         # ─── Stage 5: Merge audio + video (sidechain ducking) ───
         await emit("merging", 92, "Đang ghép âm thanh tiếng Việt và nhạc nền vào video (sidechain ducking ~45%)...")
@@ -907,6 +1035,7 @@ async def dub_video(
             await loop.run_in_executor(
                 None, lambda: subprocess.run(cmd_merge, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             )
+        _mark("merged")
 
         # Keep the dialogue stems when the quality harness needs them. The harness
         # reads run_dir/temp_original_audio.wav + temp_vietnamese_audio.wav; deleting

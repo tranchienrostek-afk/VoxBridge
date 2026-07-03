@@ -110,9 +110,30 @@
     let ambient = normalizeAmbient(options.ambient);
     let intervalId = null;
     let attached = false;
+    let isTimeReady = typeof options.isTimeReady === 'function' ? options.isTimeReady : null;
+    let onUnready = typeof options.onUnready === 'function' ? options.onUnready : null;
+    // True only when THIS controller paused the video because the target
+    // time wasn't ready yet — distinguishes "we blocked it, safe to
+    // auto-resume once ready" from the viewer pausing on their own, which
+    // must never be overridden.
+    let autoPausedVideo = false;
 
     function targetTime() {
       return Math.max(0, (Number(video.currentTime) || 0) + offsetSeconds);
+    }
+
+    function readyForTarget() {
+      if (!isTimeReady) return true;
+      return Boolean(isTimeReady(targetTime()));
+    }
+
+    function blockForUnready() {
+      if (audio.pause) audio.pause();
+      if (!video.paused) {
+        video.pause();
+        autoPausedVideo = true;
+      }
+      if (onUnready) onUnready(targetTime());
     }
 
     function setAudioToTarget() {
@@ -153,6 +174,10 @@
 
     async function ensureAudioPlaying() {
       if (video.paused || video.ended || !audio.play) return;
+      if (!readyForTarget()) {
+        blockForUnready();
+        return;
+      }
       try {
         await audio.play();
       } catch {
@@ -163,6 +188,12 @@
 
     async function handlePlay() {
       handleRateChange();
+      if (!readyForTarget()) {
+        blockForUnready();
+        updateOriginalVolume();
+        return;
+      }
+      autoPausedVideo = false;
       setAudioToTarget();
       updateOriginalVolume();
       await ensureAudioPlaying();
@@ -177,12 +208,36 @@
 
     async function handleSeek() {
       handleRateChange();
+      if (!readyForTarget()) {
+        blockForUnready();
+        updateOriginalVolume();
+        return;
+      }
+      autoPausedVideo = false;
       setAudioToTarget();
       updateOriginalVolume();
       await ensureAudioPlaying();
     }
 
     async function correctDrift() {
+      if (!readyForTarget()) {
+        blockForUnready();
+        return;
+      }
+      if (autoPausedVideo) {
+        autoPausedVideo = false;
+        if (video.play) {
+          try {
+            await video.play();
+          } catch {
+            // Browser may reject autoplay; the viewer can press play again
+            // and handlePlay will re-sync at that point.
+          }
+        }
+        // The video's own 'play'/'playing' listener (bound in attach()) will
+        // fire handlePlay and resync+resume audio — nothing else to do here.
+        return;
+      }
       const drift = Math.abs((Number(audio.currentTime) || 0) - targetTime());
       if (drift > driftThreshold) {
         setAudioToTarget();

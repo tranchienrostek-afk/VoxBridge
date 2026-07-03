@@ -139,6 +139,127 @@ test('controller ducks original volume while narration segment is active', () =>
   assert.equal(video.volume, 0.45);
 });
 
+test('controller pauses and never seeks audio when the target time is not ready', async () => {
+  const video = fakeMedia();
+  const audio = fakeMedia();
+  const unreadyCalls = [];
+  const controller = createSyncController({
+    video,
+    audio,
+    isTimeReady: (t) => t < 100,
+    onUnready: (t) => unreadyCalls.push(t),
+  });
+
+  video.currentTime = 500; // unready region
+  video.paused = false;
+  audio.currentTime = 0;
+
+  await controller.handlePlay();
+
+  assert.equal(audio.currentTime, 0); // never seeked
+  assert.equal(audio.playCalls, 0); // never played
+  assert.equal(unreadyCalls.length, 1);
+  assert.equal(unreadyCalls[0], 500);
+});
+
+test('controller pauses the video itself (not just audio) when target is not ready', async () => {
+  const video = fakeMedia();
+  const audio = fakeMedia();
+  const controller = createSyncController({
+    video,
+    audio,
+    isTimeReady: () => false,
+  });
+
+  video.currentTime = 50;
+  video.paused = false;
+  await controller.handlePlay();
+
+  assert.equal(video.paused, true); // video itself blocked, not just muted
+  assert.equal(video.pauseCalls, 1);
+  assert.equal(audio.playCalls, 0);
+});
+
+test('correctDrift auto-resumes the video (and cascading audio) once target becomes ready, but only if this controller paused it', async () => {
+  const video = fakeMedia();
+  const audio = fakeMedia();
+  let ready = false;
+  const controller = createSyncController({
+    video,
+    audio,
+    isTimeReady: () => ready,
+  });
+
+  video.currentTime = 50;
+  video.paused = false;
+  await controller.handlePlay(); // blocked: readyForTarget() false -> controller pauses video
+  assert.equal(video.paused, true);
+
+  ready = true;
+  await controller.correctDrift(); // periodic monitor tick notices readiness
+  assert.equal(video.playCalls, 1); // controller resumed the video itself
+  assert.equal(video.paused, false);
+
+  // In production, video's native 'play' event (bound via attach()) fires
+  // handlePlay() next, which re-syncs and resumes audio. Simulate that here
+  // since this test doesn't call attach().
+  await controller.handlePlay();
+  assert.equal(audio.currentTime, 50);
+  assert.equal(audio.playCalls, 1);
+});
+
+test('correctDrift never auto-plays a video the viewer paused themselves, even once target is ready', async () => {
+  const video = fakeMedia();
+  const audio = fakeMedia();
+  const controller = createSyncController({
+    video,
+    audio,
+    isTimeReady: () => true, // always ready — the viewer's own pause is the only reason it's stopped
+  });
+
+  video.currentTime = 50;
+  video.paused = true; // viewer paused manually; controller never touched it
+
+  await controller.correctDrift();
+
+  assert.equal(video.playCalls, 0); // must not force-resume a manual pause
+  assert.equal(audio.playCalls, 0);
+});
+
+test('controller drift correction pauses audio without seeking when target unready', async () => {
+  const video = fakeMedia();
+  const audio = fakeMedia();
+  const controller = createSyncController({
+    video,
+    audio,
+    isTimeReady: () => false,
+    driftThreshold: 0.3,
+  });
+
+  video.currentTime = 300;
+  video.paused = false;
+  audio.paused = false;
+  audio.currentTime = 12;
+
+  await controller.correctDrift();
+
+  assert.equal(audio.currentTime, 12); // untouched, no seek into unready territory
+  assert.equal(audio.pauseCalls, 1);
+});
+
+test('controller with no isTimeReady behaves exactly as before (backward compatible)', async () => {
+  const video = fakeMedia();
+  const audio = fakeMedia();
+  const controller = createSyncController({ video, audio });
+
+  video.currentTime = 999999;
+  video.paused = false;
+  await controller.handlePlay();
+
+  assert.equal(audio.currentTime, 999999);
+  assert.equal(audio.playCalls, 1);
+});
+
 test('findActiveSubtitle returns translated text for the current video time', () => {
   const segments = [
     { start: 0, end: 2, translation: 'Xin chao' },

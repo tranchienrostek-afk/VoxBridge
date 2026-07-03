@@ -392,19 +392,7 @@ _VIENEU_SR = 48000  # VieNeu v3 Turbo native sample rate.
 def _vieneu_worker_count() -> int:
     """Number of parallel TTS workers (override with VIENEU_WORKERS)."""
     cpu = os.cpu_count() or 4
-    # VIENEU_AUTOSCALE=1 takes priority: measure RAM and pick workers automatically.
-    # VIENEU_WORKERS is ignored when autoscale is on (avoids start.bat default=1 conflict).
-    if _env_flag("VIENEU_AUTOSCALE"):
-        mem_gb = _total_memory_gb()
-        if mem_gb is None or mem_gb < 14:
-            return 1
-        headroom_gb = _memory_headroom_gb()
-        if headroom_gb is not None and headroom_gb < 6:
-            return 1
-        mem_cap = 3 if mem_gb >= 24 else 2
-        if headroom_gb is not None and headroom_gb < 9:
-            mem_cap = min(mem_cap, 2)
-        return max(1, min(cpu // 2, mem_cap))
+    # Explicit VIENEU_WORKERS always wins — autoscale only runs when not set.
     env = os.environ.get("VIENEU_WORKERS")
     if env:
         try:
@@ -413,6 +401,18 @@ def _vieneu_worker_count() -> int:
                 return n
         except ValueError:
             pass
+    # VIENEU_AUTOSCALE=1: measure RAM and pick workers automatically.
+    if _env_flag("VIENEU_AUTOSCALE"):
+        mem_gb = _total_memory_gb()
+        if mem_gb is None or mem_gb < 14:
+            return 1
+        headroom_gb = _memory_headroom_gb()
+        if headroom_gb is not None and headroom_gb < 4:
+            return 1
+        mem_cap = 3 if mem_gb >= 24 else 2
+        if headroom_gb is not None and headroom_gb < 7:
+            mem_cap = min(mem_cap, 2)
+        return max(1, min(cpu // 2, mem_cap))
     return 1
 
 

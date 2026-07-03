@@ -153,6 +153,12 @@
                     <label for="useCacheCheck">♻️ Sử dụng lại dữ liệu đã tải/dịch (Cache)</label>
                 </div>
 
+                <!-- Quiz Checkbox -->
+                <div class="checkbox-group" style="margin-bottom: 15px;">
+                    <input type="checkbox" id="createQuizCheck" name="create_quiz" value="on" checked>
+                    <label for="createQuizCheck">📝 Tự động tạo câu hỏi trắc nghiệm (AI Quiz)</label>
+                </div>
+
                 <!-- Manual controls (ẩn khi AI auto bật) -->
                 <div class="input-group output-mode-box">
                     <label>Che do dau ra</label>
@@ -167,14 +173,18 @@
                         <label class="output-mode-option">
                             <input type="radio" name="output_mode" value="live_sync">
                             <span>
-                                <strong>Live sync Udemy</strong>
-                                <small>Khong tai video; tao audio Viet cho extension.</small>
+                                <strong>Live sync</strong>
+                                <small>Khong tai video; tao audio Viet cho extension (Udemy/YouTube).</small>
                             </span>
                         </label>
                     </div>
                     <label class="checkbox-group live-sync-rebuild hidden" id="liveSyncRebuildGroup">
                         <input type="checkbox" id="forceRebuildLiveSyncCheck" name="force_rebuild_live_sync" value="on">
                         <span>Rebuild audio Viet, bo qua cache live-sync cu</span>
+                    </label>
+                    <label class="checkbox-group live-sync-rebuild hidden" id="courseBatchGroup">
+                        <input type="checkbox" id="processWholeCourseCheck" name="process_whole_course" value="on">
+                        <span>Xu ly toan bo khoa hoc tu dong (bo qua bai da co, tu dich AI, khong dung lai cho dich tay)</span>
                     </label>
                 </div>
 
@@ -534,6 +544,11 @@
                             <span>Đã chạy: <strong id="elapsedTime">0 giây</strong></span>
                             <span>Ước tính: <strong id="etaTime">Đang ước tính...</strong></span>
                         </div>
+                        <div style="display: flex; justify-content: flex-end; margin-top: 15px;" id="progressActionsContainer">
+                            <button type="button" class="btn-secondary" id="cancelJobBtn" style="background: linear-gradient(135deg, #ef4444, #b91c1c); border: 0; color: #fff; font-size: 0.85rem; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-weight: bold; display: flex; align-items: center; gap: 6px;">
+                                <span>❌</span> Hủy tiến trình &amp; Quay lại
+                            </button>
+                        </div>
                     </div>
 
                     <!-- Translation Panel (shown during awaiting_translation) -->
@@ -565,6 +580,15 @@
                                 id="translationTextarea"
                                 placeholder="[1] Câu dịch tiếng Việt đầu tiên&#10;[2] Câu dịch thứ hai&#10;..."
                             ></textarea>
+                        </div>
+
+                        <div class="translation-section" style="margin-top: 15px; border-top: 1px dashed rgba(255,255,255,0.1); padding-top: 15px;">
+                            <span class="translation-section-label">Import câu hỏi trắc nghiệm (Quiz Plan) - Tùy chọn</span>
+                            <div style="display: flex; gap: 10px; align-items: center; margin-top: 8px;">
+                                <button class="btn-secondary" id="importQuizTranslationBtn" type="button" style="font-size: 0.85rem; padding: 6px 12px; cursor: pointer;">📁 Chọn tệp JSON</button>
+                                <span id="importQuizTranslationStatus" style="font-size: 0.85rem; color: #9ca3af;">Chưa có tệp nào được chọn</span>
+                                <input type="file" id="importQuizTranslationInput" accept=".json" style="display:none;">
+                            </div>
                         </div>
 
                         <div class="translation-actions">
@@ -634,10 +658,10 @@
                 <audio id="liveSyncAudioPreview" controls preload="metadata"></audio>
                 <div class="result-actions">
                     <a id="liveSyncManifestLink" class="btn-secondary" href="#" target="_blank" rel="noopener">Mo manifest</a>
-                    <a id="liveSyncUdemyLink" class="btn-secondary" href="#" target="_blank" rel="noopener">Mo Udemy lecture</a>
+                    <a id="liveSyncUdemyLink" class="btn-secondary" href="#" target="_blank" rel="noopener">Mo video goc</a>
                 </div>
                 <div class="live-sync-guide">
-                    Load unpacked extension tu thu muc <code>extension/udemy-live-sync</code>, mo bai Udemy, dan Sync ID roi bam Connect.
+                    Load unpacked extension tu thu muc <code>extension/udemy-live-sync</code>, mo bai Udemy hoac video YouTube, dan Sync ID roi bam Connect.
                 </div>
             </div>
 
@@ -685,6 +709,100 @@
                 <span class="btn-icon">🔄</span>
                 <span class="btn-text">Thử lại</span>
             </button>
+        </div>
+
+        <!-- Courses Card: quản lý xử lý toàn bộ khóa học -->
+        <div class="card" id="coursesCard">
+            <div class="card-glow"></div>
+            <h2 class="card-title">
+                <span class="card-icon">📚</span>
+                Khóa học đang theo dõi
+                <button type="button" class="btn-ghost" id="refreshCoursesBtn" style="margin-left:auto;padding:2px 10px;font-size:0.8rem;">🔄 Làm mới</button>
+            </h2>
+            <table class="courses-table" id="coursesTable">
+                <thead>
+                    <tr>
+                        <th>Khóa học</th>
+                        <th>Tổng video</th>
+                        <th>Đã xong</th>
+                        <th>Lỗi</th>
+                        <th>Đang chờ</th>
+                        <th>Trạng thái</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody id="coursesTableBody">
+                    <tr><td colspan="7" class="courses-empty">Chưa có khóa học nào được theo dõi.</td></tr>
+                </tbody>
+            </table>
+
+            <div id="courseDetailPanel" class="hidden" style="margin-top:16px;">
+                <h3 id="courseDetailTitle" style="margin-bottom:8px;"></h3>
+                <div id="courseDetailCurrentStep" class="checkbox-hint hidden" style="padding-left:0;"></div>
+                <table class="courses-table" id="courseDetailTable">
+                    <thead>
+                        <tr>
+                            <th>#</th>
+                            <th>Bài học</th>
+                            <th>Trạng thái</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody id="courseDetailTableBody"></tbody>
+                </table>
+                <button type="button" class="btn-secondary" id="resumeCourseBtn" style="margin-top:10px;">▶️ Tiếp tục xử lý</button>
+                <div id="courseResumeStatus" class="checkbox-hint"></div>
+            </div>
+        </div>
+
+        <!-- Recent Jobs Card: lich su xu ly video don le, song sot qua restart server -->
+        <div class="card" id="recentJobsCard">
+            <div class="card-glow"></div>
+            <h2 class="card-title">
+                <span class="card-icon">🕘</span>
+                Lịch sử xử lý (video đơn lẻ)
+                <button type="button" class="btn-ghost" id="refreshRecentJobsBtn" style="margin-left:auto;padding:2px 10px;font-size:0.8rem;">🔄 Làm mới</button>
+            </h2>
+            <table class="courses-table" id="recentJobsTable">
+                <thead>
+                    <tr>
+                        <th>URL</th>
+                        <th>Trạng thái</th>
+                        <th>%</th>
+                        <th>Thời điểm</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody id="recentJobsTableBody">
+                    <tr><td colspan="5" class="courses-empty">Chưa có job nào.</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Learning Scores Card: bai tap/diem so tu extension live-sync -->
+        <div class="card learning-score-card" id="learningScoresCard">
+            <div class="card-glow"></div>
+            <h2 class="card-title">
+                <span class="card-icon">AI</span>
+                Bai tap & diem so
+                <button type="button" class="btn-ghost" id="refreshLearningScoresBtn" style="margin-left:auto;padding:2px 10px;font-size:0.8rem;margin-right:8px;">Lam moi</button>
+                <button type="button" class="btn-secondary" id="importQuizBtn" style="padding:2px 10px;font-size:0.8rem;background:linear-gradient(135deg, #10b981, #0ea5e9);border:0;color:#fff;cursor:pointer;">Import bộ câu hỏi</button>
+                <input type="file" id="importQuizInput" accept=".json" style="display:none;">
+            </h2>
+            <table class="courses-table" id="learningScoresTable">
+                <thead>
+                    <tr>
+                        <th>Video</th>
+                        <th>Diem</th>
+                        <th>Da lam</th>
+                        <th>Bloom</th>
+                        <th>Insight cuoi</th>
+                    </tr>
+                </thead>
+                <tbody id="learningScoresTableBody">
+                    <tr><td colspan="5" class="courses-empty">Chua co bai lam nao.</td></tr>
+                </tbody>
+            </table>
         </div>
 
         <!-- Footer -->
@@ -758,6 +876,27 @@
                     <button type="button" id="btnSaveExtractor" class="btn-primary hidden" style="margin: 0; padding: 10px 20px; background: #10b981; border-color: #10b981;">Lưu vào thư viện</button>
                 </div>
             </form>
+        </div>
+    </div>
+
+    <!-- Select Video Modal for Quiz Import -->
+    <div id="importQuizSelectModal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.6); align-items: center; justify-content: center; z-index: 10000; backdrop-filter: blur(5px);">
+        <div style="width: 90%; max-width: 500px; padding: 25px; border: 1px solid rgba(255,255,255,0.1); background: #1f2937; border-radius: 12px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); display: flex; flex-direction: column;">
+            <h3 style="margin-top: 0; margin-bottom: 15px; color: #fff; font-size: 1.25rem; display: flex; align-items: center; gap: 8px;">
+                <span>📁</span> Chọn video để áp dụng câu hỏi
+            </h3>
+            <p style="color: #9ca3af; font-size: 0.9rem; margin-bottom: 20px;">
+                Hệ thống tìm thấy các video/bài học đã được dịch. Vui lòng chọn bài học tương ứng để nạp bộ câu hỏi:
+            </p>
+            <div style="margin-bottom: 20px;">
+                <select id="importQuizVideoSelect" style="width: 100%; padding: 10px; background: #374151; border: 1px solid #4b5563; border-radius: 6px; color: #fff; font-size: 0.95rem; outline: none; cursor: pointer;">
+                    <!-- Populated dynamically -->
+                </select>
+            </div>
+            <div style="display: flex; justify-content: flex-end; gap: 10px;">
+                <button type="button" class="btn-secondary" id="importQuizSelectCancelBtn" style="padding: 8px 16px; font-size: 0.9rem; cursor: pointer; border-radius: 6px; margin: 0;">Hủy bỏ</button>
+                <button type="button" class="btn-primary" id="importQuizSelectConfirmBtn" style="padding: 8px 16px; font-size: 0.9rem; cursor: pointer; background: linear-gradient(135deg, #10b981, #059669); border: 0; color: #fff; border-radius: 6px; font-weight: bold; margin: 0;">Xác nhận</button>
+            </div>
         </div>
     </div>
 

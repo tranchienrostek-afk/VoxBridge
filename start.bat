@@ -6,11 +6,16 @@ REM Default profile is "balanced": single-voice safe (no auto multi-take retakes
 REM which could swap in the edge_tts fallback voice). Set TTS_QUALITY_PROFILE=cinematic
 REM only for quality measurement; retakes still require explicit MULTITAKE=1 / TTS_RETAKE=1.
 if not defined TTS_QUALITY_PROFILE set "TTS_QUALITY_PROFILE=balanced"
-if not defined VIENEU_STRETCH_WORKERS set "VIENEU_STRETCH_WORKERS=1"
-REM Default 1 worker: safe on Windows (2+ workers risk WinError 1455 paging
-REM exhaustion, which crashes the pool and silently falls back to edge_tts).
-REM Set VIENEU_WORKERS=2 only if your system has >=8 GB RAM + large paging file.
-if not defined VIENEU_WORKERS set "VIENEU_WORKERS=1"
+REM Stretch (ffmpeg atempo) runs one subprocess per segment, not a resident
+REM ONNX model like VieNeu engines, so it doesn't add TTS-pool memory pressure.
+REM _vieneu_stretch_worker_count() already hard-caps this at 2 either way.
+if not defined VIENEU_STRETCH_WORKERS set "VIENEU_STRETCH_WORKERS=2"
+REM Default 2 workers: safe up to ~14-24 GB RAM (see _vieneu_worker_count in
+REM app/dub_helpers.py). 3+ workers risk WinError 1455 paging exhaustion below
+REM 24 GB RAM; only raise VIENEU_WORKERS=3 as a monitored one-off test if your
+REM system has >=24 GB RAM + ample paging file (the pool gracefully degrades
+REM to fewer engines on WinError 1455 instead of crashing the job).
+if not defined VIENEU_WORKERS set "VIENEU_WORKERS=2"
 if not defined VIENEU_AUTOSCALE set "VIENEU_AUTOSCALE=1"
 if /I "%VIENEU_AUTOSCALE%"=="1" (
   set "VIENEU_WORKERS_LABEL=auto"

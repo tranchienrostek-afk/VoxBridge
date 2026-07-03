@@ -1,0 +1,304 @@
+{
+  "question_count": 10,
+  "questions": [
+    {
+      "id": "q_001",
+      "type": "single_choice",
+      "bloom": "remember",
+      "segment_start_index": 2,
+      "segment_end_index": 9,
+      "show_after_segment_index": 9,
+      "prompt": "Người dẫn chuyện đã quan sát điều gì về các diễn viên?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Họ có khả năng tập trung cao dù có ánh đèn, máy quay và nhiều người xung quanh"
+        },
+        {
+          "id": "b",
+          "text": "Họ chỉ diễn tốt khi không có ai nhìn"
+        },
+        {
+          "id": "c",
+          "text": "Họ không cần luyện tập nhiều trong sự nghiệp"
+        },
+        {
+          "id": "d",
+          "text": "Họ luôn tránh phòng thu khi ghi hình"
+        }
+      ],
+      "correct_choice_ids": ["a"],
+      "explanation": "Bài học nói rằng diễn viên có thể phớt lờ ánh đèn, máy quay và người xung quanh để giữ sự tập trung.",
+      "max_score": 1
+    },
+    {
+      "id": "q_002",
+      "type": "single_choice",
+      "bloom": "understand",
+      "segment_start_index": 8,
+      "segment_end_index": 9,
+      "show_after_segment_index": 9,
+      "prompt": "Vì sao người dẫn chuyện nói các diễn viên giỏi xứng đáng với thu nhập của họ?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Vì những người giỏi nhất luyện tập không ngừng từ sớm trong sự nghiệp"
+        },
+        {
+          "id": "b",
+          "text": "Vì họ không bao giờ cần chuẩn bị"
+        },
+        {
+          "id": "c",
+          "text": "Vì họ chỉ cần ngoại hình đẹp"
+        },
+        {
+          "id": "d",
+          "text": "Vì họ luôn nói nhanh hơn người khác"
+        }
+      ],
+      "correct_choice_ids": ["a"],
+      "explanation": "Người dẫn chuyện nhấn mạnh rằng các diễn viên giỏi nhất luyện tập liên tục từ rất sớm trong sự nghiệp.",
+      "max_score": 1
+    },
+    {
+      "id": "q_003",
+      "type": "multiple_choice",
+      "bloom": "remember",
+      "segment_start_index": 10,
+      "segment_end_index": 13,
+      "show_after_segment_index": 13,
+      "prompt": "Người dẫn chuyện muốn người học nhận ra những điều nào trong phần kể chuyện trước đó?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Cách dùng câu chuyển tiếp để bắt đầu câu chuyện"
+        },
+        {
+          "id": "b",
+          "text": "Cách dùng câu chuyển tiếp để thoát khỏi câu chuyện"
+        },
+        {
+          "id": "c",
+          "text": "Các thông điệp tạo ảnh hưởng được lồng vào"
+        },
+        {
+          "id": "d",
+          "text": "Cách chỉnh ánh sáng trong phòng thu"
+        }
+      ],
+      "correct_choice_ids": ["a", "b", "c"],
+      "explanation": "Bài học nhắc người học chú ý tới câu chuyển tiếp khi vào chuyện, khi ra khỏi chuyện, và các thông điệp tạo ảnh hưởng được lồng ghép.",
+      "max_score": 1
+    },
+    {
+      "id": "q_004",
+      "type": "single_choice",
+      "bloom": "understand",
+      "segment_start_index": 14,
+      "segment_end_index": 16,
+      "show_after_segment_index": 16,
+      "prompt": "Ý chính của chương này là gì?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Khuyến khích người kể chuyện trở thành một diễn viên trong chính câu chuyện mình kể"
+        },
+        {
+          "id": "b",
+          "text": "Khuyến khích mọi người thật sự chuyển nghề sang Hollywood"
+        },
+        {
+          "id": "c",
+          "text": "Dạy cách kiếm tiền từ ngành điện ảnh"
+        },
+        {
+          "id": "d",
+          "text": "Giải thích cách quay một chương trình truyền hình"
+        }
+      ],
+      "correct_choice_ids": ["a"],
+      "explanation": "Cụm “trở thành diễn viên” ở đây là ẩn dụ cho việc nhập vai vào câu chuyện khi kể để tạo ảnh hưởng.",
+      "max_score": 1
+    },
+    {
+      "id": "q_005",
+      "type": "single_choice",
+      "bloom": "apply",
+      "segment_start_index": 18,
+      "segment_end_index": 23,
+      "show_after_segment_index": 23,
+      "prompt": "Khi kể một câu chuyện để tạo ảnh hưởng, bạn nên làm gì theo bài học?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Tưởng tượng chính mình đang ở trong cảnh được mô tả"
+        },
+        {
+          "id": "b",
+          "text": "Chỉ đọc lại câu chuyện như một bản báo cáo"
+        },
+        {
+          "id": "c",
+          "text": "Kể càng nhanh càng tốt để tiết kiệm thời gian"
+        },
+        {
+          "id": "d",
+          "text": "Tránh mọi yếu tố cảm xúc trong câu chuyện"
+        }
+      ],
+      "correct_choice_ids": ["a"],
+      "explanation": "Bài học khuyên người kể chuyện hãy tưởng tượng mình đang ở trong cảnh để kể chuyện sống động và có ảnh hưởng hơn.",
+      "max_score": 1
+    },
+    {
+      "id": "q_006",
+      "type": "single_choice",
+      "bloom": "apply",
+      "segment_start_index": 20,
+      "segment_end_index": 23,
+      "show_after_segment_index": 23,
+      "prompt": "Nếu bạn dùng một cảnh phim Harry Potter làm câu chuyện, bài học khuyên bạn nên tưởng tượng như thế nào?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Trở thành một nhân vật đang chứng kiến cảnh đó diễn ra xung quanh mình"
+        },
+        {
+          "id": "b",
+          "text": "Đứng ngoài câu chuyện và chỉ phân tích kỹ thuật quay phim"
+        },
+        {
+          "id": "c",
+          "text": "Chỉ kể tên các nhân vật trong phim"
+        },
+        {
+          "id": "d",
+          "text": "Tránh dùng hình ảnh tưởng tượng"
+        }
+      ],
+      "correct_choice_ids": ["a"],
+      "explanation": "Bài học đưa ví dụ rằng nếu dùng cảnh Harry Potter, hãy trở thành một nhân vật đang chứng kiến cảnh đó diễn ra.",
+      "max_score": 1
+    },
+    {
+      "id": "q_007",
+      "type": "multiple_choice",
+      "bloom": "analyze",
+      "segment_start_index": 24,
+      "segment_end_index": 28,
+      "show_after_segment_index": 28,
+      "prompt": "Việc tưởng tượng mình ở trong câu chuyện giúp người kể chuyện ở những điểm nào?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Nhớ được khung cảnh"
+        },
+        {
+          "id": "b",
+          "text": "Nhớ được các điểm cảm xúc cao và thấp"
+        },
+        {
+          "id": "c",
+          "text": "Kể câu chuyện tốt hơn"
+        },
+        {
+          "id": "d",
+          "text": "Loại bỏ hoàn toàn nhu cầu luyện tập"
+        }
+      ],
+      "correct_choice_ids": ["a", "b", "c"],
+      "explanation": "Bài học nói việc tưởng tượng mình trong câu chuyện giúp nhớ cảnh, nhớ điểm cảm xúc và kể chuyện tốt hơn.",
+      "max_score": 1
+    },
+    {
+      "id": "q_008",
+      "type": "single_choice",
+      "bloom": "evaluate",
+      "segment_start_index": 24,
+      "segment_end_index": 31,
+      "show_after_segment_index": 31,
+      "prompt": "Vì sao mẹo “trở thành diễn viên trong câu chuyện” lại hữu ích cho storytelling?",
+      "choices": [
+        {
+          "id": "a",
+          "text": "Vì nó giúp người kể chuyện hình dung rõ hơn, nhớ cảm xúc tốt hơn và kể tự nhiên hơn"
+        },
+        {
+          "id": "b",
+          "text": "Vì nó giúp người kể chuyện không cần hiểu nội dung"
+        },
+        {
+          "id": "c",
+          "text": "Vì nó biến mọi câu chuyện thành phim Hollywood"
+        },
+        {
+          "id": "d",
+          "text": "Vì nó làm khán giả không cần nghe phần còn lại"
+        }
+      ],
+      "correct_choice_ids": ["a"],
+      "explanation": "Mẹo này hiệu quả vì giúp người kể chuyện nhập vai, hình dung cảnh và cảm xúc rõ hơn, từ đó kể chuyện có sức ảnh hưởng hơn.",
+      "max_score": 1
+    },
+    {
+      "id": "q_009",
+      "type": "free_text",
+      "bloom": "evaluate",
+      "segment_start_index": 24,
+      "segment_end_index": 31,
+      "show_after_segment_index": 31,
+      "prompt": "Theo bạn, vì sao việc nhớ các điểm cảm xúc cao và thấp lại quan trọng khi kể chuyện để tạo ảnh hưởng? Trả lời trong 2-3 câu.",
+      "rubric": {
+        "max_score": 2,
+        "criteria": [
+          {
+            "name": "Hiểu vai trò của cảm xúc",
+            "score": 1,
+            "description": "Nêu được điểm cảm xúc giúp câu chuyện sống động và dễ chạm tới người nghe."
+          },
+          {
+            "name": "Liên hệ với mục tiêu tạo ảnh hưởng",
+            "score": 1,
+            "description": "Nêu được cảm xúc giúp người nghe dễ nhớ, dễ đồng cảm hoặc dễ bị thuyết phục hơn."
+          }
+        ]
+      },
+      "sample_answer": "Nhớ các điểm cảm xúc cao và thấp giúp người kể chuyện tái hiện câu chuyện sống động hơn, không chỉ kể lại sự kiện khô khan. Khi người nghe cảm được nhịp cảm xúc, họ dễ đồng cảm, dễ nhớ thông điệp và dễ bị thuyết phục hơn.",
+      "explanation": "Câu trả lời tốt cần cho thấy cảm xúc là phần giúp câu chuyện có sức tác động, không chỉ là chuỗi sự kiện.",
+      "max_score": 2
+    },
+    {
+      "id": "q_010",
+      "type": "free_text",
+      "bloom": "create",
+      "segment_start_index": 1,
+      "segment_end_index": 33,
+      "show_after_segment_index": 33,
+      "prompt": "Hãy tóm tắt insight quan trọng nhất của bài học và nêu một cách bạn sẽ áp dụng khi kể một câu chuyện trong thuyết trình.",
+      "rubric": {
+        "max_score": 3,
+        "criteria": [
+          {
+            "name": "Tóm tắt đúng insight",
+            "score": 1,
+            "description": "Nêu được người kể chuyện nên tưởng tượng mình ở trong câu chuyện như một diễn viên."
+          },
+          {
+            "name": "Hiểu tác dụng của nhập vai",
+            "score": 1,
+            "description": "Nêu được nhập vai giúp nhớ cảnh, nhớ cảm xúc và kể chuyện tự nhiên hơn."
+          },
+          {
+            "name": "Có áp dụng thực tế",
+            "score": 1,
+            "description": "Đưa ra được một cách áp dụng cụ thể trong bài thuyết trình hoặc giao tiếp thật."
+          }
+        ]
+      },
+      "sample_answer": "Insight quan trọng là khi kể chuyện để tạo ảnh hưởng, tôi không nên đứng ngoài câu chuyện mà nên tưởng tượng mình đang ở trong cảnh đó như một diễn viên. Cách này giúp tôi nhớ rõ khung cảnh, nhịp cảm xúc và kể tự nhiên hơn. Khi thuyết trình, trước khi kể một ví dụ khách hàng, tôi sẽ hình dung lại căn phòng, gương mặt người đối diện và khoảnh khắc cảm xúc thay đổi.",
+      "explanation": "Đây là câu create cuối bài, yêu cầu người học tóm tắt insight và chuyển nó thành hành động kể chuyện thực tế.",
+      "max_score": 3
+    }
+  ]
+}

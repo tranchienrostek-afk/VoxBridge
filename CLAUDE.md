@@ -75,8 +75,40 @@ Shared download + dub flow, mirrored between root scripts and `app/`:
 - The old "multiple workers mix voices" symptom was not caused by parallelism itself. In single-voice preset mode, passing `codes=None` let VieNeu sample a speaker per sentence; each job must pass an explicit `voice_name` or resolved preset codes into every TTS submit.
 - Do not rely on mutable global `set_preset_voice()` for normal preset jobs. Keep global `_T_CODES` / `_W_CODES` as clone/fallback state only; preset web and CLI jobs should resolve voice codes per job.
 - Clone voice takes priority over preset voice. Clone jobs need source audio first, so web background pre-synthesis should be skipped when clone voice is requested.
-- Local Windows defaults live in `start.bat`: `VIENEU_WORKERS=2` and `VIENEU_STRETCH_WORKERS=1`. Docker can run with a higher VieNeu worker count, but keep stretch concurrency conservative while ONNX engines are resident.
+- Local Windows defaults live in `start.bat`: `VIENEU_WORKERS=2` and `VIENEU_STRETCH_WORKERS=2`. Docker can run with a higher VieNeu worker count, but keep stretch concurrency conservative while ONNX engines are resident.
 - For this area, prefer focused verification first: `python -m pytest tests/test_dub_helpers.py -q`, then `python -m pytest tests -q`. Repo-root `pytest` can discover ad-hoc root scripts and hang or fail for reasons unrelated to the app tests.
+
+### Render speed tuning (2026-07-01)
+
+- `_vieneu_worker_count()` (`app/dub_helpers.py`) has its own RAM-based safety ceiling:
+  explicit `VIENEU_WORKERS` always wins outright; otherwise `VIENEU_AUTOSCALE=1` caps at
+  2 workers below 24 GB total RAM and only unlocks 3 at ≥24 GB. This ceiling came from a
+  real `WinError 1455` (paging file too small) incident — don't casually override it with
+  `VIENEU_WORKERS=3` on a machine under 24 GB; if you do, treat it as a monitored one-off
+  test (watch Task Manager RAM + look for the `[WARN] VieNeu: hết virtual memory...`
+  graceful-degrade log line), not a default.
+- `_vieneu_stretch_worker_count()` is a **separate** semaphore for the ffmpeg `atempo`
+  time-fit step. Unlike TTS engines it's subprocess-based (no resident ~1.1GB ONNX model
+  per worker), so it's safe to run at its hard cap of 2 regardless of TTS worker count —
+  `start.bat` sets `VIENEU_STRETCH_WORKERS=2` for this reason.
+- There are two contradictory comments in `app/dub_helpers.py` about which pool backend
+  (`VIENEU_POOL`) is the default: one block (near `_vieneu_worker_count`) claims a newer
+  12-core benchmark found process pool wins because thread pool plateaus ~2.75x on GIL
+  contention; another block (right at the `os.environ.get("VIENEU_POOL", "thread")` line)
+  says thread pool is the default — and that's what the code actually does. The newer
+  process-pool analysis was apparently never applied. Worth a monitored experiment
+  (`VIENEU_POOL=process`, same worker count) on multi-core machines, but process pool uses
+  more RAM (separate address space per worker) than thread pool for the same worker count.
+- The web pipeline (`app/dubbing.py::dub_video`, `app/main.py::run_job`) now prints
+  `[TIMING] <stage>: <elapsed>s` markers (audio_extracted, transcribed, translated,
+  tts_done, overlay_done, merged, plus a download-stage marker before each `dub_video()`
+  call site) to the server console — mirrors the pattern the CLI script `dub_video.py`
+  already had, but the web app never had it before. Use this to diagnose where render time
+  actually goes before tuning worker counts further; don't guess.
+- GPU acceleration for Whisper is not worth chasing on low-end laptop GPUs (e.g. a 2GB
+  MX550) — `torch.cuda.is_available()` may be `False` even with an NVIDIA GPU present if
+  CUDA isn't wired up for the installed torch build, and entry-level 2GB VRAM GPUs don't
+  meaningfully beat well-tuned CPU int8 inference for this workload anyway.
 
 ### Web service specifics (`app/main.py`)
 - Jobs live in an **in-memory `jobs` dict** (lost on restart); `run_job` is launched with `asyncio.create_task`.

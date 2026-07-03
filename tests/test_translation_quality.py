@@ -279,6 +279,20 @@ def test_director_prompt_advertises_drama_mode():
     assert "default|education|coding|documentary|drama" in ai_director._DIRECTOR_SYSTEM
 
 
+def test_translate_system_keeps_parse_contract_and_adds_quality_rules():
+    prompt = ai_director._translate_system("coding").lower()
+
+    assert "[n]" in prompt
+    assert "≤k" in prompt
+    assert "chỉ in ra" in prompt
+    assert "asr" in prompt
+    assert "nghe nhầm" in prompt
+    assert "nhất quán thuật ngữ" in prompt
+    assert "không thêm kiến thức" in prompt
+    assert "đọc thành tiếng" in prompt
+    assert "tts" in prompt
+
+
 @pytest.mark.asyncio
 async def test_acquire_guarded_translations_behavior(monkeypatch):
     from app.main import acquire_guarded_translations, Job

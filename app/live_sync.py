@@ -8,9 +8,11 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import parse_qs, urlparse, urlunparse
 
 from pydub import AudioSegment
+
+from app.downloader import is_youtube_url
 
 
 SYNC_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -21,13 +23,29 @@ class LiveSyncKey:
     lecture_id: str
     settings_hash: str
     sync_id: str
+    source_prefix: str = "ud"
+
+
+def extract_video_id(url: str, source: Optional[str] = None) -> tuple[Optional[str], str]:
+    """Return (video_id, source_prefix) for a lecture/video URL.
+
+    ``source_prefix`` is ``"yt"`` for YouTube, ``"ud"`` for Udemy. ``source``
+    can be passed explicitly ("youtube"/"udemy"); otherwise it is auto-detected
+    from the URL's host.
+    """
+    is_yt = source == "youtube" or (source is None and is_youtube_url(url))
+    if is_yt:
+        match = re.search(r"[?&]v=([A-Za-z0-9_-]{6,})", url) or re.search(
+            r"youtu\.be/([A-Za-z0-9_-]{6,})", url
+        )
+        return (match.group(1) if match else None), "yt"
+    match = re.search(r"/lecture/(\d+)", url)
+    return (match.group(1) if match else None), "ud"
 
 
 def extract_lecture_id(url: str) -> Optional[str]:
-    match = re.search(r"/lecture/(\d+)", url)
-    if match:
-        return match.group(1)
-    return None
+    """Deprecated alias for extract_video_id(url)[0]; kept for compatibility."""
+    return extract_video_id(url)[0]
 
 
 def source_host(url: str) -> str:
@@ -38,7 +56,14 @@ def source_host(url: str) -> str:
 
 
 def normalize_lecture_url(url: str) -> str:
-    """Normalize a Udemy lecture URL for local lookup without query or fragment."""
+    """Normalize a lecture/video URL for local lookup.
+
+    Udemy: the lecture id lives in the path, so query/fragment are dropped
+    entirely (unchanged from before). YouTube: the video id lives in the
+    ``v`` query param, so it must be kept (everything else, e.g. ``list=``,
+    ``t=`` playlist/timestamp params, is dropped) or every watch page would
+    normalize to the same value regardless of which video it is.
+    """
     try:
         parsed = urlparse(url)
     except ValueError:
@@ -47,7 +72,12 @@ def normalize_lecture_url(url: str) -> str:
     if not parsed.scheme or not host:
         return (parsed.path or url or "").strip().rstrip("/")
     path = (parsed.path or "").rstrip("/")
-    return urlunparse((parsed.scheme.lower(), host, path, "", "", ""))
+    query = ""
+    if is_youtube_url(url):
+        video_id = parse_qs(parsed.query).get("v")
+        if video_id:
+            query = f"v={video_id[0]}"
+    return urlunparse((parsed.scheme.lower(), host, path, "", query, ""))
 
 
 def _url_index_key(url: str) -> str:
@@ -66,26 +96,34 @@ def _stable_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
 
 
-def build_settings_key(url: str, settings: dict[str, Any]) -> LiveSyncKey:
-    """Build a deterministic artifact key for a lecture and audio settings."""
-    lecture_id = extract_lecture_id(url)
-    if not lecture_id:
-        lecture_id = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
+def build_settings_key(
+    url: str,
+    settings: dict[str, Any],
+    source: Optional[str] = None,
+) -> LiveSyncKey:
+    """Build a deterministic artifact key for a lecture/video and audio settings."""
+    video_id, prefix = extract_video_id(url, source=source)
+    if not video_id:
+        video_id = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
     try:
         host = (urlparse(url).hostname or "").lower()
     except ValueError:
         host = ""
 
+    # NOTE: the "lecture_id" payload key name is preserved as-is (even though
+    # it now also holds YouTube video ids) so existing Udemy settings_hash
+    # values stay identical after this change.
     payload = {
         "host": host,
-        "lecture_id": lecture_id,
+        "lecture_id": video_id,
         "settings": settings,
     }
     settings_hash = hashlib.sha256(_stable_json(payload).encode("utf-8")).hexdigest()[:16]
     return LiveSyncKey(
-        lecture_id=lecture_id,
+        lecture_id=video_id,
         settings_hash=settings_hash,
-        sync_id=f"ud_{lecture_id}_{settings_hash}",
+        sync_id=f"{prefix}_{video_id}_{settings_hash}",
+        source_prefix=prefix,
     )
 
 
@@ -192,8 +230,9 @@ def get_cached_manifest(
     output_dir: str | os.PathLike,
     url: str,
     settings: dict[str, Any],
+    source: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
-    key = build_settings_key(url, settings)
+    key = build_settings_key(url, settings, source=source)
     idx = load_index(output_dir)
     sync_id = idx.get(f"{key.lecture_id}:{key.settings_hash}", key.sync_id)
     return load_manifest(output_dir, sync_id)
@@ -204,7 +243,7 @@ def _candidate_sync_ids_from_index(
     url: str,
 ) -> list[str]:
     idx = load_index(output_dir)
-    lecture_id = extract_lecture_id(url)
+    lecture_id, _ = extract_video_id(url)
     host = source_host(url)
     keys = [_url_index_key(url)]
     if lecture_id:
@@ -227,7 +266,7 @@ def _manifest_matches_url(manifest: dict[str, Any], url: str) -> bool:
     if source_url and normalize_lecture_url(source_url) == normalize_lecture_url(url):
         return True
 
-    wanted_lecture = extract_lecture_id(url)
+    wanted_lecture, _ = extract_video_id(url)
     if not wanted_lecture:
         return False
     manifest_lecture = str(manifest.get("lecture_id") or "")
@@ -270,7 +309,7 @@ def resolve_manifest_for_url(
     output_dir: str | os.PathLike,
     url: str,
 ) -> Optional[dict[str, Any]]:
-    """Find the best saved live-sync manifest for a Udemy lecture URL."""
+    """Find the best saved live-sync manifest for a Udemy lecture or YouTube video URL."""
     for sync_id in _candidate_sync_ids_from_index(output_dir, url):
         manifest = load_manifest(output_dir, sync_id)
         if manifest and _manifest_matches_url(manifest, url):

@@ -1,0 +1,304 @@
+{
+"question_count": 10,
+"questions": [
+{
+"id": "q_001",
+"type": "single_choice",
+"bloom": "remember",
+"segment_start_index": 1,
+"segment_end_index": 6,
+"show_after_segment_index": 6,
+"prompt": "Theo bài học, vì sao không nên mở đầu bằng câu “Hãy để tôi kể một câu chuyện”?",
+"choices": [
+{
+"id": "a",
+"text": "Vì câu này có thể khiến một phần khán giả khó chịu hoặc mất tập trung"
+},
+{
+"id": "b",
+"text": "Vì câu chuyện luôn làm bài nói mất tính chuyên nghiệp"
+},
+{
+"id": "c",
+"text": "Vì khán giả không bao giờ thích nghe câu chuyện"
+},
+{
+"id": "d",
+"text": "Vì người nói sẽ quên mất nội dung chính"
+}
+],
+"correct_choice_ids": ["a"],
+"explanation": "Bài học nói rằng khi bạn thông báo rõ mình sắp kể chuyện, khoảng một nửa khán giả có thể không thích điều đó, khiến bạn mất sự chú ý của họ.",
+"max_score": 1
+},
+{
+"id": "q_002",
+"type": "single_choice",
+"bloom": "understand",
+"segment_start_index": 7,
+"segment_end_index": 11,
+"show_after_segment_index": 11,
+"prompt": "Mục đích chính của câu chuyển tiếp là gì?",
+"choices": [
+{
+"id": "a",
+"text": "Giúp người nói đi vào và đi ra khỏi câu chuyện một cách tự nhiên"
+},
+{
+"id": "b",
+"text": "Giúp người nói kéo dài thời gian thuyết trình"
+},
+{
+"id": "c",
+"text": "Giúp khán giả biết trước toàn bộ nội dung câu chuyện"
+},
+{
+"id": "d",
+"text": "Giúp thay thế hoàn toàn phần lập luận chính"
+}
+],
+"correct_choice_ids": ["a"],
+"explanation": "Câu chuyển tiếp giúp câu chuyện xuất hiện tự nhiên trong mạch nói, khiến khán giả không nhận ra mình đang bị dẫn vào một câu chuyện.",
+"max_score": 1
+},
+{
+"id": "q_003",
+"type": "multiple_choice",
+"bloom": "remember",
+"segment_start_index": 12,
+"segment_end_index": 17,
+"show_after_segment_index": 17,
+"prompt": "Những câu nào được gợi ý để bắt đầu một câu chuyện một cách tự nhiên?",
+"choices": [
+{
+"id": "a",
+"text": "Điều này làm tôi nhớ đến một lần..."
+},
+{
+"id": "b",
+"text": "Nhân tiện..."
+},
+{
+"id": "c",
+"text": "Bạn biết đấy, chuyện này giống như..."
+},
+{
+"id": "d",
+"text": "Bây giờ tôi sẽ kể một câu chuyện rất quan trọng..."
+}
+],
+"correct_choice_ids": ["a", "b", "c"],
+"explanation": "Ba câu được bài học gợi ý là: “Điều này làm tôi nhớ đến một lần...”, “Nhân tiện...”, và “Bạn biết đấy, chuyện này giống như...”.",
+"max_score": 1
+},
+{
+"id": "q_004",
+"type": "multiple_choice",
+"bloom": "remember",
+"segment_start_index": 18,
+"segment_end_index": 23,
+"show_after_segment_index": 23,
+"prompt": "Những câu nào có thể dùng để quay lại nội dung chính sau khi kể chuyện?",
+"choices": [
+{
+"id": "a",
+"text": "Quay lại điểm chúng ta đang nói..."
+},
+{
+"id": "b",
+"text": "Chúng ta đang nói đến đâu rồi nhỉ?"
+},
+{
+"id": "c",
+"text": "Bắt đầu thôi, được chứ?"
+},
+{
+"id": "d",
+"text": "Tôi sẽ kể tiếp một câu chuyện khác..."
+}
+],
+"correct_choice_ids": ["a", "b", "c"],
+"explanation": "Bài học đưa ra ba câu để thoát khỏi câu chuyện và quay lại mạch chính: “Quay lại điểm chúng ta đang nói...”, “Chúng ta đang nói đến đâu rồi nhỉ?”, và “Bắt đầu thôi, được chứ?”.",
+"max_score": 1
+},
+{
+"id": "q_005",
+"type": "single_choice",
+"bloom": "apply",
+"segment_start_index": 12,
+"segment_end_index": 17,
+"show_after_segment_index": 17,
+"prompt": "Bạn đang thuyết trình và muốn kể một ví dụ cá nhân mà không làm khán giả bị cảnh giác. Câu nào phù hợp nhất?",
+"choices": [
+{
+"id": "a",
+"text": "Hãy để tôi kể cho các bạn một câu chuyện rất dài"
+},
+{
+"id": "b",
+"text": "Điều này làm tôi nhớ đến một lần..."
+},
+{
+"id": "c",
+"text": "Tạm dừng bài nói, tôi sẽ chuyển sang phần kể chuyện"
+},
+{
+"id": "d",
+"text": "Câu chuyện này chắc chắn sẽ thay đổi cuộc đời các bạn"
+}
+],
+"correct_choice_ids": ["b"],
+"explanation": "“Điều này làm tôi nhớ đến một lần...” là câu chuyển tiếp tự nhiên, giúp người nói đi vào câu chuyện mà không thông báo quá lộ.",
+"max_score": 1
+},
+{
+"id": "q_006",
+"type": "single_choice",
+"bloom": "understand",
+"segment_start_index": 9,
+"segment_end_index": 11,
+"show_after_segment_index": 11,
+"prompt": "Theo bài học, khi khán giả bị cuốn vào câu chuyện, điều gì có thể xảy ra?",
+"choices": [
+{
+"id": "a",
+"text": "Họ trở nên ít phê phán và ít đánh giá người nói hơn"
+},
+{
+"id": "b",
+"text": "Họ lập tức quên toàn bộ nội dung chính"
+},
+{
+"id": "c",
+"text": "Họ sẽ luôn phản đối người nói"
+},
+{
+"id": "d",
+"text": "Họ chỉ chú ý đến số liệu, không chú ý đến cảm xúc"
+}
+],
+"correct_choice_ids": ["a"],
+"explanation": "Bài học nói rằng khi câu chuyện tác động đến khán giả, phần lý trí và phê phán của họ sẽ giảm xuống, khiến họ ít đánh giá và ít chỉ trích hơn.",
+"max_score": 1
+},
+{
+"id": "q_007",
+"type": "single_choice",
+"bloom": "analyze",
+"segment_start_index": 24,
+"segment_end_index": 32,
+"show_after_segment_index": 32,
+"prompt": "Trong ví dụ của người nói, vì sao câu chuyện lại hiệu quả hơn phần giải thích logic trước đó?",
+"choices": [
+{
+"id": "a",
+"text": "Vì câu chuyện khiến CEO mỉm cười, gật đầu và dễ tiếp nhận thông điệp hơn"
+},
+{
+"id": "b",
+"text": "Vì người nói dùng nhiều thuật ngữ chuyên môn hơn"
+},
+{
+"id": "c",
+"text": "Vì câu chuyện làm người nghe quên mất mục tiêu buổi gặp"
+},
+{
+"id": "d",
+"text": "Vì CEO không quan tâm đến nội dung thảo luận"
+}
+],
+"correct_choice_ids": ["a"],
+"explanation": "Phần giải thích logic không gây ấn tượng, nhưng câu chuyện khiến CEO mỉm cười, gật đầu và giúp người nói chốt được thỏa thuận.",
+"max_score": 1
+},
+{
+"id": "q_008",
+"type": "single_choice",
+"bloom": "evaluate",
+"segment_start_index": 1,
+"segment_end_index": 23,
+"show_after_segment_index": 23,
+"prompt": "Cách dùng storytelling nào là tốt nhất theo tinh thần bài học?",
+"choices": [
+{
+"id": "a",
+"text": "Dùng câu chuyển tiếp để câu chuyện đi vào tự nhiên và quay lại luận điểm chính mượt mà"
+},
+{
+"id": "b",
+"text": "Thông báo thật rõ rằng mình sắp kể chuyện để khán giả chuẩn bị"
+},
+{
+"id": "c",
+"text": "Kể chuyện càng dài càng tốt để khán giả quên phần lý thuyết"
+},
+{
+"id": "d",
+"text": "Kể chuyện xong thì chuyển hẳn sang chủ đề khác"
+}
+],
+"correct_choice_ids": ["a"],
+"explanation": "Bài học nhấn mạnh việc dùng câu chuyển tiếp để câu chuyện hòa vào mạch nói một cách tự nhiên, rồi quay lại điểm chính sau khi kể xong.",
+"max_score": 1
+},
+{
+"id": "q_009",
+"type": "free_text",
+"bloom": "evaluate",
+"segment_start_index": 18,
+"segment_end_index": 23,
+"show_after_segment_index": 23,
+"prompt": "Theo bạn, vì sao sau khi kể chuyện cần có câu chuyển tiếp để quay lại luận điểm chính? Trả lời trong 2-3 câu.",
+"rubric": {
+"max_score": 2,
+"criteria": [
+{
+"name": "Hiểu vai trò nối mạch",
+"score": 1,
+"description": "Nêu được câu chuyển tiếp giúp khán giả không bị lạc khỏi nội dung chính."
+},
+{
+"name": "Đánh giá được tác dụng thuyết phục",
+"score": 1,
+"description": "Nêu được câu chuyện phải phục vụ luận điểm, không chỉ để giải trí."
+}
+]
+},
+"sample_answer": "Sau khi kể chuyện, cần có câu chuyển tiếp để kéo khán giả quay lại luận điểm chính. Nếu không, họ có thể nhớ câu chuyện nhưng không hiểu câu chuyện đang củng cố cho thông điệp nào.",
+"explanation": "Câu trả lời tốt cần cho thấy câu chuyển tiếp sau câu chuyện giúp giữ mạch bài nói và làm câu chuyện phục vụ mục tiêu thuyết phục.",
+"max_score": 2
+},
+{
+"id": "q_010",
+"type": "free_text",
+"bloom": "create",
+"segment_start_index": 1,
+"segment_end_index": 36,
+"show_after_segment_index": 36,
+"prompt": "Hãy tóm tắt insight quan trọng nhất của bài học và viết một câu chuyển tiếp bạn có thể dùng trong một bài thuyết trình thật.",
+"rubric": {
+"max_score": 3,
+"criteria": [
+{
+"name": "Tóm tắt đúng insight",
+"score": 1,
+"description": "Nêu được không nên thông báo lộ liễu rằng mình sắp kể chuyện."
+},
+{
+"name": "Hiểu tác dụng của câu chuyển tiếp",
+"score": 1,
+"description": "Nêu được câu chuyển tiếp giúp storytelling tự nhiên và giảm sự phòng thủ của khán giả."
+},
+{
+"name": "Tạo được ví dụ áp dụng",
+"score": 1,
+"description": "Viết được một câu chuyển tiếp cụ thể, dùng được trong thuyết trình thật."
+}
+]
+},
+"sample_answer": "Insight quan trọng là đừng báo trước quá lộ rằng mình sắp kể chuyện, vì điều đó có thể khiến một phần khán giả mất hứng hoặc cảnh giác. Hãy dùng câu chuyển tiếp để câu chuyện xuất hiện tự nhiên và quay lại luận điểm chính mượt mà. Ví dụ: “Điều này làm tôi nhớ đến một lần tôi phải thuyết phục một khách hàng thay đổi cách họ nhìn về vấn đề này.”",
+"explanation": "Đây là câu create cuối bài, yêu cầu người học tổng hợp nội dung, rút insight và tạo một câu chuyển tiếp có thể dùng thực tế.",
+"max_score": 3
+}
+]
+}

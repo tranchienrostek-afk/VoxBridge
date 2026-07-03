@@ -2,6 +2,8 @@
   const api = globalThis.UdemyLiveSync;
   if (!api || document.getElementById('udemy-live-sync-panel')) return;
 
+  const PANEL_STATE_KEY = 'udemy-live-sync:panel-state';
+
   const state = {
     audio: null,
     audioAbortController: null,
@@ -21,9 +23,28 @@
     connecting: false,
     resolvingLecture: false,
     lastLectureUrl: '',
+    lectureResolve404Until: 0,
+    streamingPollTimer: null,
+    lastPrioritizeRequestAt: 0,
+    lastPrioritizeTargetSecond: null,
+    unreadyNoticeShown: false,
+    quizPlan: null,
+    quizActiveQuestion: null,
+    quizAskedIds: {},
+    quizAnsweredIds: {},
+    quizLoading: false,
+    quizCompleted: false,
+    learnerId: null,
+    wasPlayingBeforeQuiz: false,
+    quizAwaitingContinue: false,
+    lastQuizResult: null,
   };
 
   function lectureKey() {
+    if (location.hostname.endsWith('youtube.com')) {
+      const videoId = new URLSearchParams(location.search).get('v');
+      return `udemy-live-sync:${location.hostname}:${videoId || location.pathname}`;
+    }
     const match = location.pathname.match(/\/lecture\/(\d+)/);
     return `udemy-live-sync:${location.hostname}:${match ? match[1] : location.pathname}`;
   }
@@ -69,75 +90,121 @@
   const panel = makeEl('section', 'udemy-live-sync-panel');
   panel.id = 'udemy-live-sync-panel';
   panel.innerHTML = `
-    <div class="udemy-live-sync-header">
-      <div class="udemy-live-sync-title">Live Sync VI 0.1.7</div>
-      <button type="button" class="udemy-live-sync-button secondary" data-close style="flex:0 0 34px;">x</button>
-    </div>
-    <div class="udemy-live-sync-status" data-status>Waiting for Udemy video</div>
-    <div class="udemy-live-sync-row two">
-      <div>
-        <div class="udemy-live-sync-label">Sync ID</div>
-        <input class="udemy-live-sync-input" data-sync-id placeholder="ud_55907463_..." autocomplete="off">
-      </div>
-      <div>
-        <div class="udemy-live-sync-label">Port</div>
-        <input class="udemy-live-sync-input" data-port value="8899" inputmode="numeric">
+    <div class="udemy-live-sync-header" data-panel-drag-handle>
+      <div class="udemy-live-sync-title">Live Sync VI 0.1.9</div>
+      <div class="udemy-live-sync-window-controls">
+        <button type="button" class="udemy-live-sync-button secondary icon" data-minimize title="Thu nho">-</button>
+        <button type="button" class="udemy-live-sync-button secondary icon" data-close title="Dong">x</button>
       </div>
     </div>
-    <div class="udemy-live-sync-actions">
-      <button type="button" class="udemy-live-sync-button" data-connect>Connect</button>
-      <button type="button" class="udemy-live-sync-button secondary" data-disconnect disabled>Stop</button>
-    </div>
-    <label class="udemy-live-sync-inline">
-      <input type="checkbox" data-mute-original>
-      Mute original
-    </label>
-    <label class="udemy-live-sync-inline">
-      <input type="checkbox" data-show-subtitles checked>
-      Show VI subtitles
-    </label>
-    <div class="udemy-live-sync-row">
-      <div class="udemy-live-sync-label">Subtitle size: <span data-subtitle-size-label>28px</span></div>
-      <input class="udemy-live-sync-range" data-subtitle-size type="range" min="18" max="42" step="1" value="28">
-    </div>
-    <div class="udemy-live-sync-actions">
-      <button type="button" class="udemy-live-sync-button secondary" data-test-subtitle>Test subtitle</button>
-    </div>
-    <div class="udemy-live-sync-status subtitle" data-subtitle-status>Subtitles idle</div>
-    <div class="udemy-live-sync-debug">
-      <div class="udemy-live-sync-label">Debug log</div>
-      <pre data-debug-log>Waiting for events...</pre>
-    </div>
-    <div class="udemy-live-sync-row">
-      <div class="udemy-live-sync-label">Original volume while Vietnamese speaks: <span data-speaking-label>15%</span></div>
-      <input class="udemy-live-sync-range" data-speaking-volume type="range" min="0" max="60" step="1" value="15">
-    </div>
-    <div class="udemy-live-sync-row">
-      <div class="udemy-live-sync-label">Original volume during gaps: <span data-gap-label>45%</span></div>
-      <input class="udemy-live-sync-range" data-gap-volume type="range" min="0" max="100" step="1" value="45">
-    </div>
-    <div class="udemy-live-sync-row">
-      <div class="udemy-live-sync-label">Offset</div>
-      <div class="udemy-live-sync-offset">
-        <button type="button" class="udemy-live-sync-button secondary" data-offset-minus>-</button>
-        <div class="udemy-live-sync-small" data-offset-label>0.0s</div>
-        <button type="button" class="udemy-live-sync-button secondary" data-offset-plus>+</button>
+    <div data-panel-body>
+      <div class="udemy-live-sync-status" data-status>Waiting for video</div>
+      <div class="udemy-live-sync-readiness" data-readiness hidden>
+        <div class="udemy-live-sync-readiness-head">
+          <span class="udemy-live-sync-label">Segments</span>
+          <span class="udemy-live-sync-small" data-readiness-summary>0 ready</span>
+        </div>
+        <div class="udemy-live-sync-readiness-bar" data-readiness-bar aria-label="Segment readiness timeline"></div>
+        <div class="udemy-live-sync-readiness-legend">
+          <span><i class="state-ready"></i>San sang</span>
+          <span><i class="state-processing"></i>Dang xu ly</span>
+          <span><i class="state-pending"></i>Chua xu ly</span>
+        </div>
+      </div>
+      <div class="udemy-live-sync-row two">
+        <div>
+          <div class="udemy-live-sync-label">Sync ID</div>
+          <input class="udemy-live-sync-input" data-sync-id placeholder="ud_55907463_..." autocomplete="off">
+        </div>
+        <div>
+          <div class="udemy-live-sync-label">Port</div>
+          <input class="udemy-live-sync-input" data-port value="8899" inputmode="numeric">
+        </div>
+      </div>
+      <div class="udemy-live-sync-actions">
+        <button type="button" class="udemy-live-sync-button" data-connect>Connect</button>
+        <button type="button" class="udemy-live-sync-button secondary" data-disconnect disabled>Stop</button>
+      </div>
+      <label class="udemy-live-sync-inline">
+        <input type="checkbox" data-mute-original>
+        Mute original
+      </label>
+      <label class="udemy-live-sync-inline">
+        <input type="checkbox" data-show-subtitles checked>
+        Show VI subtitles
+      </label>
+      <label class="udemy-live-sync-inline">
+        <input type="checkbox" data-learning-enabled checked>
+        Learning quiz
+      </label>
+      <div class="udemy-live-sync-status learning" data-learning-status>Learning idle</div>
+      <div class="udemy-live-sync-row">
+        <div class="udemy-live-sync-label">Subtitle size: <span data-subtitle-size-label>28px</span></div>
+        <input class="udemy-live-sync-range" data-subtitle-size type="range" min="18" max="42" step="1" value="28">
+      </div>
+      <div class="udemy-live-sync-actions">
+        <button type="button" class="udemy-live-sync-button secondary" data-test-subtitle>Test subtitle</button>
+      </div>
+      <div class="udemy-live-sync-status subtitle" data-subtitle-status>Subtitles idle</div>
+      <div class="udemy-live-sync-debug">
+        <div class="udemy-live-sync-label">Debug log</div>
+        <pre data-debug-log>Waiting for events...</pre>
+      </div>
+      <div class="udemy-live-sync-row">
+        <div class="udemy-live-sync-label">Original volume while Vietnamese speaks: <span data-speaking-label>15%</span></div>
+        <input class="udemy-live-sync-range" data-speaking-volume type="range" min="0" max="60" step="1" value="15">
+      </div>
+      <div class="udemy-live-sync-row">
+        <div class="udemy-live-sync-label">Original volume during gaps: <span data-gap-label>45%</span></div>
+        <input class="udemy-live-sync-range" data-gap-volume type="range" min="0" max="100" step="1" value="45">
+      </div>
+      <div class="udemy-live-sync-row">
+        <div class="udemy-live-sync-label">Offset</div>
+        <div class="udemy-live-sync-offset">
+          <button type="button" class="udemy-live-sync-button secondary" data-offset-minus>-</button>
+          <div class="udemy-live-sync-small" data-offset-label>0.0s</div>
+          <button type="button" class="udemy-live-sync-button secondary" data-offset-plus>+</button>
+        </div>
       </div>
     </div>
   `;
   document.documentElement.appendChild(panel);
 
+  const quizOverlay = makeEl('div', 'udemy-live-sync-quiz-overlay');
+  quizOverlay.setAttribute('data-quiz-overlay', '');
+  quizOverlay.hidden = true;
+  quizOverlay.innerHTML = `
+    <div class="udemy-live-sync-quiz-card">
+      <div class="udemy-live-sync-quiz-kicker" data-quiz-meta>Learning check</div>
+      <h2 data-quiz-prompt>Question</h2>
+      <form data-quiz-form></form>
+      <div class="udemy-live-sync-quiz-feedback" data-quiz-feedback hidden></div>
+      <div class="udemy-live-sync-quiz-actions">
+        <button type="button" class="udemy-live-sync-quiz-submit" data-quiz-submit>Submit answer</button>
+      </div>
+    </div>
+  `;
+  document.documentElement.appendChild(quizOverlay);
+
   const $ = (selector) => panel.querySelector(selector);
+  const panelHeader = $('[data-panel-drag-handle]');
+  const panelBody = $('[data-panel-body]');
   const statusEl = $('[data-status]');
+  const readinessEl = $('[data-readiness]');
+  const readinessBarEl = $('[data-readiness-bar]');
+  const readinessSummaryEl = $('[data-readiness-summary]');
   const syncInput = $('[data-sync-id]');
   const portInput = $('[data-port]');
   const connectBtn = $('[data-connect]');
   const disconnectBtn = $('[data-disconnect]');
   const muteInput = $('[data-mute-original]');
   const subtitleInput = $('[data-show-subtitles]');
+  const learningInput = $('[data-learning-enabled]');
+  const learningStatusEl = $('[data-learning-status]');
   const subtitleSizeRange = $('[data-subtitle-size]');
   const subtitleSizeLabel = $('[data-subtitle-size-label]');
   const testSubtitleBtn = $('[data-test-subtitle]');
+  const minimizeBtn = $('[data-minimize]');
   const subtitleStatusEl = $('[data-subtitle-status]');
   const debugLogEl = $('[data-debug-log]');
   const speakingRange = $('[data-speaking-volume]');
@@ -145,6 +212,11 @@
   const speakingLabel = $('[data-speaking-label]');
   const gapLabel = $('[data-gap-label]');
   const offsetLabel = $('[data-offset-label]');
+  const quizMetaEl = quizOverlay.querySelector('[data-quiz-meta]');
+  const quizPromptEl = quizOverlay.querySelector('[data-quiz-prompt]');
+  const quizFormEl = quizOverlay.querySelector('[data-quiz-form]');
+  const quizFeedbackEl = quizOverlay.querySelector('[data-quiz-feedback]');
+  const quizSubmitBtn = quizOverlay.querySelector('[data-quiz-submit]');
 
   let offsetSeconds = 0;
 
@@ -222,6 +294,96 @@
     }
   }
 
+  function clampPanelPosition(left, top) {
+    const margin = 8;
+    const width = panel.offsetWidth || 320;
+    const height = panel.offsetHeight || 48;
+    const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+    const maxTop = Math.max(margin, window.innerHeight - height - margin);
+    return {
+      left: Math.max(margin, Math.min(maxLeft, Number(left) || margin)),
+      top: Math.max(margin, Math.min(maxTop, Number(top) || margin)),
+    };
+  }
+
+  function savePanelUiState() {
+    const rect = panel.getBoundingClientRect();
+    storageSet({
+      [PANEL_STATE_KEY]: {
+        collapsed: panel.classList.contains('is-collapsed'),
+        left: Math.round(rect.left),
+        top: Math.round(rect.top),
+      },
+    });
+  }
+
+  function setPanelPosition(left, top, persist = true) {
+    const pos = clampPanelPosition(left, top);
+    panel.style.left = `${pos.left}px`;
+    panel.style.top = `${pos.top}px`;
+    panel.style.right = 'auto';
+    panel.style.bottom = 'auto';
+    if (persist) savePanelUiState();
+  }
+
+  function setPanelCollapsed(collapsed, persist = true) {
+    const next = Boolean(collapsed);
+    panel.classList.toggle('is-collapsed', next);
+    if (panelBody) panelBody.hidden = next;
+    if (minimizeBtn) {
+      minimizeBtn.textContent = next ? '+' : '-';
+      minimizeBtn.title = next ? 'Mo rong' : 'Thu nho';
+    }
+    setPanelPosition(panel.getBoundingClientRect().left, panel.getBoundingClientRect().top, false);
+    if (persist) savePanelUiState();
+  }
+
+  function restorePanelUiState(saved) {
+    if (!saved || typeof saved !== 'object') return;
+    if (Number.isFinite(Number(saved.left)) && Number.isFinite(Number(saved.top))) {
+      setPanelPosition(Number(saved.left), Number(saved.top), false);
+    }
+    setPanelCollapsed(Boolean(saved.collapsed), false);
+  }
+
+  function initPanelDrag() {
+    let dragState = null;
+
+    panelHeader.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || event.target.closest('button,input,textarea,select,a')) return;
+      const rect = panel.getBoundingClientRect();
+      dragState = {
+        pointerId: event.pointerId,
+        offsetX: event.clientX - rect.left,
+        offsetY: event.clientY - rect.top,
+      };
+      panel.classList.add('is-dragging');
+      if (panelHeader.setPointerCapture) {
+        panelHeader.setPointerCapture(event.pointerId);
+      }
+      event.preventDefault();
+    });
+
+    panelHeader.addEventListener('pointermove', (event) => {
+      if (!dragState || dragState.pointerId !== event.pointerId) return;
+      setPanelPosition(event.clientX - dragState.offsetX, event.clientY - dragState.offsetY, false);
+    });
+
+    const finishDrag = (event) => {
+      if (!dragState || dragState.pointerId !== event.pointerId) return;
+      dragState = null;
+      panel.classList.remove('is-dragging');
+      savePanelUiState();
+    };
+
+    panelHeader.addEventListener('pointerup', finishDrag);
+    panelHeader.addEventListener('pointercancel', finishDrag);
+    window.addEventListener('resize', () => {
+      const rect = panel.getBoundingClientRect();
+      setPanelPosition(rect.left, rect.top, true);
+    });
+  }
+
   function localBaseUrl() {
     const port = String(portInput.value || '8899').replace(/[^\d]/g, '') || '8899';
     portInput.value = port;
@@ -229,6 +391,11 @@
   }
 
   function currentLectureUrl() {
+    if (location.hostname.endsWith('youtube.com')) {
+      const videoId = new URLSearchParams(location.search).get('v');
+      if (location.pathname !== '/watch' || !videoId) return '';
+      return `${location.origin}${location.pathname}?v=${encodeURIComponent(videoId)}`;
+    }
     if (!/\/lecture\/\d+/.test(location.pathname)) return '';
     return `${location.origin}${location.pathname}`;
   }
@@ -456,6 +623,503 @@
     }, opts);
   }
 
+  // ── Progressive live-sync: readiness gate + "prioritize where I am" ──────
+  // The manifest for a long video is created before ANY TTS finishes and is
+  // updated in place as segments complete — segments[].ready tracks per-cue
+  // status. This lets playback start within minutes of a multi-hour video
+  // instead of waiting for the whole thing, as long as we never let audio
+  // seek/play into a timestamp that isn't actually voiced yet.
+
+  function isFullyStreamed(manifest) {
+    if (!manifest) return true;
+    const total = Number(manifest.segments_total);
+    const ready = Number(manifest.segments_ready);
+    // Manifests saved before progressive delivery existed (or any manifest
+    // that has since finished) carry no segments_total/segments_ready at
+    // all, or report ready >= total — both mean "nothing left to gate."
+    if (!Number.isFinite(total) || !Number.isFinite(ready)) return true;
+    return ready >= total;
+  }
+
+  function segmentReadinessState(manifest, segment, index) {
+    if (isFullyStreamed(manifest)) return 'ready';
+    if (segment && segment.ready) return 'ready';
+    const processing = Array.isArray(manifest && manifest.segments_processing)
+      ? manifest.segments_processing
+      : [];
+    if (
+      (segment && segment.processing)
+      || processing.some((item) => Number(item) === index)
+    ) {
+      return 'processing';
+    }
+    return 'pending';
+  }
+
+  function segmentDurationWeight(segment) {
+    const start = Number(segment && segment.start);
+    const end = Number(segment && segment.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 1;
+    return Math.max(1, Math.round((end - start) * 10) / 10);
+  }
+
+  function renderReadinessTimeline(manifest = state.manifest) {
+    if (!readinessEl || !readinessBarEl || !readinessSummaryEl) return;
+    const segments = manifest && Array.isArray(manifest.segments) ? manifest.segments : [];
+    if (!segments.length) {
+      readinessEl.hidden = true;
+      readinessBarEl.textContent = '';
+      readinessSummaryEl.textContent = '0 ready';
+      return;
+    }
+
+    const counts = { ready: 0, processing: 0, pending: 0 };
+    readinessBarEl.textContent = '';
+    segments.forEach((segment, index) => {
+      const stateName = segmentReadinessState(manifest, segment, index);
+      counts[stateName] += 1;
+      const item = document.createElement('span');
+      item.className = `udemy-live-sync-readiness-segment state-${stateName}`;
+      item.style.flexGrow = String(segmentDurationWeight(segment));
+      item.title = `#${index + 1} ${stateName}`;
+      item.setAttribute('aria-label', `Segment ${index + 1}: ${stateName}`);
+      readinessBarEl.appendChild(item);
+    });
+    readinessSummaryEl.textContent = `San sang ${counts.ready}/${segments.length} - Dang xu ly ${counts.processing} - Chua ${counts.pending}`;
+    readinessEl.hidden = false;
+  }
+
+  function isTimeReady(timeSeconds) {
+    const manifest = state.manifest;
+    if (!manifest || !Array.isArray(manifest.segments)) return true;
+    // A fully-streamed (or pre-existing, pre-progressive-delivery) manifest
+    // has already-complete audio for its entire duration even though older
+    // segments never got a `ready` key written at all — never gate on a
+    // per-segment flag that a complete manifest may simply not have.
+    if (isFullyStreamed(manifest)) return true;
+    const t = Number(timeSeconds) || 0;
+    for (const segment of manifest.segments) {
+      const start = Number(segment && segment.start);
+      const end = Number(segment && segment.end);
+      if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+      if (t >= start && t < end) {
+        return Boolean(segment.ready);
+      }
+    }
+    // No segment covers this exact instant — either a natural pause between
+    // cues (already-processed regions can have gaps) or past the last known
+    // cue. Neither should block playback.
+    return true;
+  }
+
+  async function requestPrioritize(timeSeconds) {
+    if (!state.manifest || !state.manifest.sync_id) return;
+    const targetSecond = Math.floor(Number(timeSeconds) || 0);
+    const now = Date.now();
+    // Throttle: don't spam the endpoint for the same neighborhood repeatedly
+    // (the drift-correction monitor ticks every ~750ms).
+    if (
+      state.lastPrioritizeTargetSecond === targetSecond
+      && now - state.lastPrioritizeRequestAt < 5000
+    ) {
+      return;
+    }
+    state.lastPrioritizeTargetSecond = targetSecond;
+    state.lastPrioritizeRequestAt = now;
+    try {
+      const baseUrl = localBaseUrl();
+      const response = await fetch(
+        `${baseUrl}/api/live-sync/${encodeURIComponent(state.manifest.sync_id)}/prioritize`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ time_seconds: timeSeconds }),
+        },
+      );
+      const data = await response.json().catch(() => null);
+      if (data && Array.isArray(data.processing_indices) && state.manifest && Array.isArray(state.manifest.segments)) {
+        const processingSet = new Set(data.processing_indices.map((item) => Number(item)));
+        state.manifest.segments = state.manifest.segments.map((segment, index) => ({
+          ...segment,
+          processing: !segment.ready && processingSet.has(index),
+        }));
+        state.manifest.segments_processing = Array.from(processingSet);
+        renderReadinessTimeline(state.manifest);
+      }
+      debugLog('prioritize:response', { ok: response.ok, timeSeconds, data });
+    } catch (err) {
+      debugLog('prioritize:error', { message: err && err.message ? err.message : 'unknown' });
+    }
+  }
+
+  function reloadAudioSource() {
+    if (!state.audio || !state.manifest) return;
+    // Only responsible for swapping in the freshly re-exported audio file
+    // without losing the current listening position — NOT for deciding
+    // whether to (re)start playback. That decision belongs entirely to the
+    // controller's own correctDrift() tick, which knows whether IT paused
+    // the video for readiness (vs. the viewer pausing it themselves) and
+    // re-evaluates on a fixed interval regardless of video events.
+    const baseUrl = localBaseUrl();
+    const resumeAt = Number(state.audio.currentTime) || 0;
+    state.audio.src = `${audioUrlFromManifest(baseUrl, state.manifest)}?_=${Date.now()}`;
+    state.audio.load();
+    state.audio.currentTime = resumeAt;
+    debugLog('audio:reloaded', { resumeAt });
+  }
+
+  function onPlaybackUnready(timeSeconds) {
+    if (!state.unreadyNoticeShown) {
+      state.unreadyNoticeShown = true;
+      setSubtitleStatus('Dang xu ly doan nay, video se tu chay tiep khi xong...');
+    }
+    requestPrioritize(timeSeconds);
+  }
+
+  function setLearningStatus(message) {
+    if (learningStatusEl) learningStatusEl.textContent = message;
+  }
+
+  async function ensureLearnerId() {
+    if (state.learnerId) return state.learnerId;
+    const key = 'udemy-live-sync:learner-id';
+    const saved = await storageGet({ [key]: null });
+    if (saved[key]) {
+      state.learnerId = String(saved[key]);
+      return state.learnerId;
+    }
+    state.learnerId = `learner-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    storageSet({ [key]: state.learnerId });
+    return state.learnerId;
+  }
+
+  function resetQuizState(clearPlan = true) {
+    if (clearPlan) state.quizPlan = null;
+    state.quizActiveQuestion = null;
+    state.quizAskedIds = {};
+    state.quizAnsweredIds = {};
+    state.quizCompleted = false;
+    state.wasPlayingBeforeQuiz = false;
+    state.quizAwaitingContinue = false;
+    state.lastQuizResult = null;
+    quizOverlay.hidden = true;
+  }
+
+  function bloomLabel(level) {
+    const labels = {
+      remember: 'Remember',
+      understand: 'Understand',
+      apply: 'Apply',
+      analyze: 'Analyze',
+      evaluate: 'Evaluate',
+      create: 'Create',
+    };
+    return labels[level] || level || 'Bloom';
+  }
+
+  async function loadQuizPlan(manifest = state.manifest) {
+    if (!learningInput.checked || !manifest || !manifest.sync_id) {
+      setLearningStatus('Learning off');
+      resetQuizState(true);
+      return null;
+    }
+    if (state.quizLoading) return state.quizPlan;
+    state.quizLoading = true;
+    setLearningStatus('Dang tao bai tap...');
+    try {
+      await ensureLearnerId();
+      const baseUrl = localBaseUrl();
+      const response = await fetch(`${baseUrl}/api/live-sync/${encodeURIComponent(manifest.sync_id)}/quiz-plan`);
+      if (!response.ok) throw new Error(`Quiz plan failed: ${response.status}`);
+      const plan = await response.json();
+      state.quizPlan = plan;
+      state.quizAskedIds = {};
+      state.quizAnsweredIds = {};
+      state.quizCompleted = false;
+      const count = Array.isArray(plan.questions) ? plan.questions.length : 0;
+      setLearningStatus(`Learning ready - ${count} cau hoi`);
+      debugLog('quiz:plan-loaded', { count });
+      return plan;
+    } catch (err) {
+      setLearningStatus('Learning quiz unavailable');
+      debugLog('quiz:plan-error', { message: err && err.message ? err.message : 'unknown' });
+      return null;
+    } finally {
+      state.quizLoading = false;
+    }
+  }
+
+  function currentQuizAnswer(question) {
+    if (!question) return null;
+    if (question.type === 'multiple_choice') {
+      return Array.from(quizFormEl.querySelectorAll('input[type="checkbox"]:checked')).map((input) => input.value);
+    }
+    if (question.type === 'single_choice') {
+      const checked = quizFormEl.querySelector('input[type="radio"]:checked');
+      return checked ? checked.value : null;
+    }
+    const textarea = quizFormEl.querySelector('textarea');
+    return textarea ? textarea.value.trim() : '';
+  }
+
+  function renderQuizQuestion(question) {
+    quizMetaEl.textContent = `${bloomLabel(question.bloom)} - ${question.type || 'question'}`;
+    quizPromptEl.textContent = question.prompt || 'Tra loi cau hoi nay de tiep tuc.';
+    quizFormEl.innerHTML = '';
+    quizFeedbackEl.hidden = true;
+    quizFeedbackEl.textContent = '';
+    state.quizAwaitingContinue = false;
+    state.lastQuizResult = null;
+
+    let choices = Array.isArray(question.choices) ? [...question.choices] : [];
+    if (question.type === 'single_choice' || question.type === 'multiple_choice') {
+      // Shuffle choices using Fisher-Yates algorithm
+      for (let i = choices.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [choices[i], choices[j]] = [choices[j], choices[i]];
+      }
+      choices.forEach((choice) => {
+        const label = makeEl('label', 'udemy-live-sync-quiz-choice');
+        const input = document.createElement('input');
+        input.type = question.type === 'multiple_choice' ? 'checkbox' : 'radio';
+        input.name = `quiz-${question.id}`;
+        input.value = String(choice.id);
+        const span = makeEl('span', '', String(choice.text || choice.id));
+        label.appendChild(input);
+        label.appendChild(span);
+        quizFormEl.appendChild(label);
+      });
+    } else {
+      const textarea = document.createElement('textarea');
+      textarea.className = 'udemy-live-sync-quiz-textarea';
+      textarea.placeholder = 'Viet cau tra loi cua ban...';
+      textarea.rows = 5;
+      quizFormEl.appendChild(textarea);
+      setTimeout(() => textarea.focus(), 0);
+    }
+    quizSubmitBtn.disabled = false;
+    quizSubmitBtn.textContent = 'Submit answer';
+  }
+
+  function showQuizQuestion(question) {
+    const video = state.video || findVideo();
+    if (!video || !question) return;
+    state.quizActiveQuestion = question;
+    state.quizAskedIds[question.id] = true;
+    state.wasPlayingBeforeQuiz = !video.paused;
+    if (state.audio && state.audio.pause) state.audio.pause();
+    video.pause();
+    renderQuizQuestion(question);
+    quizOverlay.hidden = false;
+    setLearningStatus(`Dang hoi: ${bloomLabel(question.bloom)}`);
+    debugLog('quiz:show', { questionId: question.id, bloom: question.bloom });
+  }
+
+  function maybeShowQuizQuestion() {
+    if (!learningInput.checked || quizOverlay.hidden === false || state.quizActiveQuestion) return;
+    const plan = state.quizPlan;
+    const video = state.video || findVideo();
+    const questions = plan && Array.isArray(plan.questions) ? plan.questions : [];
+    if (!video || !questions.length || state.quizCompleted) return;
+    const currentTime = Number(video.currentTime) || 0;
+    const next = questions.find((question) => (
+      !state.quizAskedIds[question.id]
+      && currentTime + 0.35 >= Number(question.show_at_seconds || 0)
+    ));
+    if (next) showQuizQuestion(next);
+  }
+
+  async function submitQuizAnswer() {
+    const question = state.quizActiveQuestion;
+    if (!question || !state.manifest || !state.manifest.sync_id) return;
+
+    // Phase 2: Continue
+    if (state.quizAwaitingContinue) {
+      state.quizAwaitingContinue = false;
+      const result = state.lastQuizResult;
+
+      if (result && !result.correct && result.rewind_to_seconds !== null && result.rewind_to_seconds !== undefined && state.video) {
+        // Incorrect: rewind and close overlay
+        state.video.currentTime = Number(result.rewind_to_seconds);
+        quizOverlay.hidden = true;
+        state.quizActiveQuestion = null;
+        if (state.wasPlayingBeforeQuiz && state.video && state.video.play) {
+          try {
+            await state.video.play();
+          } catch (e) {}
+        }
+        completeQuizIfNeeded();
+      } else {
+        // Correct: check for next question in batch
+        const plan = state.quizPlan;
+        const questions = plan && Array.isArray(plan.questions) ? plan.questions : [];
+        const video = state.video || findVideo();
+        const currentTime = video ? Number(video.currentTime) : 0;
+
+        const next = questions.find((q) => (
+          !state.quizAskedIds[q.id]
+          && currentTime + 0.35 >= Number(q.show_at_seconds || 0)
+        ));
+
+        if (next) {
+          showQuizQuestion(next);
+        } else {
+          // No more questions: close overlay and resume video
+          quizOverlay.hidden = true;
+          state.quizActiveQuestion = null;
+          if (state.wasPlayingBeforeQuiz && state.video && state.video.play) {
+            try {
+              await state.video.play();
+            } catch (e) {}
+          }
+          completeQuizIfNeeded();
+        }
+      }
+      return;
+    }
+
+    // Phase 1: Submit (grading)
+    const answer = currentQuizAnswer(question);
+    if ((question.type === 'single_choice' && !answer)
+      || (question.type === 'multiple_choice' && Array.isArray(answer) && answer.length === 0)
+      || (question.type === 'free_text' && !String(answer || '').trim())) {
+      quizFeedbackEl.hidden = false;
+      quizFeedbackEl.textContent = 'Hay tra loi truoc khi tiep tuc.';
+      return;
+    }
+
+    quizSubmitBtn.disabled = true;
+    quizSubmitBtn.textContent = 'Dang cham...';
+    try {
+      const learnerId = await ensureLearnerId();
+      const baseUrl = localBaseUrl();
+      const response = await fetch(
+        `${baseUrl}/api/live-sync/${encodeURIComponent(state.manifest.sync_id)}/quiz/answer`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            learner_id: learnerId,
+            question_id: question.id,
+            answer,
+            video_time_seconds: state.video ? state.video.currentTime : null,
+          }),
+        },
+      );
+      if (!response.ok) throw new Error(`Answer failed: ${response.status}`);
+      const result = await response.json();
+      
+      state.lastQuizResult = result;
+
+      if (result.correct) {
+        state.quizAnsweredIds[question.id] = true;
+        state.quizAskedIds[question.id] = true;
+      } else {
+        state.quizAnsweredIds[question.id] = false;
+        state.quizAskedIds[question.id] = false;
+      }
+
+      quizFeedbackEl.hidden = false;
+      quizFeedbackEl.textContent = result.feedback || (result.correct ? 'Dung.' : 'Chua dung.');
+
+      // Disable inputs
+      quizFormEl.querySelectorAll('input, textarea').forEach((el) => {
+        el.disabled = true;
+      });
+
+      quizSubmitBtn.disabled = false;
+      quizSubmitBtn.textContent = result.correct ? 'Tiep tuc' : 'Xem lai';
+      state.quizAwaitingContinue = true;
+
+      setLearningStatus(result.correct ? 'Dung - tiep tuc' : 'Chua dung - xem lai');
+    } catch (err) {
+      quizSubmitBtn.disabled = false;
+      quizSubmitBtn.textContent = 'Submit answer';
+      quizFeedbackEl.hidden = false;
+      quizFeedbackEl.textContent = 'Khong gui duoc cau tra loi. Thu lai sau.';
+      debugLog('quiz:answer-error', { message: err && err.message ? err.message : 'unknown' });
+    }
+  }
+
+  async function completeQuizIfNeeded() {
+    const plan = state.quizPlan;
+    const questions = plan && Array.isArray(plan.questions) ? plan.questions : [];
+    if (!learningInput.checked || state.quizCompleted || !state.manifest || !state.manifest.sync_id || !questions.length) return;
+    const allAnswered = questions.every((question) => state.quizAnsweredIds[question.id]);
+    const videoEnded = state.video && state.video.ended;
+    if (videoEnded && !allAnswered && !state.quizActiveQuestion) {
+      const next = questions.find((question) => !state.quizAnsweredIds[question.id]);
+      if (next) showQuizQuestion(next);
+      return;
+    }
+    if (!allAnswered && !videoEnded) return;
+    if (!allAnswered) return;
+    state.quizCompleted = true;
+    try {
+      const learnerId = await ensureLearnerId();
+      const baseUrl = localBaseUrl();
+      const response = await fetch(
+        `${baseUrl}/api/live-sync/${encodeURIComponent(state.manifest.sync_id)}/quiz/complete`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ learner_id: learnerId }),
+        },
+      );
+      if (!response.ok) throw new Error(`Complete failed: ${response.status}`);
+      const summary = await response.json();
+      setLearningStatus(`Score ${summary.percent}% (${summary.score}/${summary.max_score})`);
+      debugLog('quiz:complete', { percent: summary.percent, answered: summary.answered_questions });
+    } catch (err) {
+      state.quizCompleted = false;
+      debugLog('quiz:complete-error', { message: err && err.message ? err.message : 'unknown' });
+    }
+  }
+
+  function stopStreamingPoll() {
+    if (state.streamingPollTimer) {
+      clearInterval(state.streamingPollTimer);
+      state.streamingPollTimer = null;
+    }
+  }
+
+  function startStreamingPoll() {
+    stopStreamingPoll();
+    state.streamingPollTimer = setInterval(async () => {
+      if (!state.connected || !state.manifest || !state.manifest.sync_id) {
+        stopStreamingPoll();
+        return;
+      }
+      try {
+        const baseUrl = localBaseUrl();
+        const response = await fetch(
+          `${baseUrl}/api/live-sync/${encodeURIComponent(state.manifest.sync_id)}/manifest`,
+        );
+        if (!response.ok) return;
+        const fresh = await response.json();
+        const priorReady = Number(state.manifest.segments_ready) || 0;
+        const nextReady = Number(fresh.segments_ready) || 0;
+        state.manifest = fresh;
+        renderReadinessTimeline(fresh);
+        if (state.controller) {
+          state.controller.setSegments(fresh.segments || []);
+        }
+        if (nextReady > priorReady) {
+          reloadAudioSource();
+          if (state.unreadyNoticeShown && state.video && isTimeReady(state.video.currentTime + offsetSeconds)) {
+            state.unreadyNoticeShown = false;
+            setSubtitleStatus('');
+          }
+        }
+        if (isFullyStreamed(fresh)) {
+          stopStreamingPoll();
+        }
+      } catch (err) {
+        debugLog('streaming-poll:error', { message: err && err.message ? err.message : 'unknown' });
+      }
+    }, 8000);
+  }
+
   function scheduleAutoReconnect(reason, delayMs = 750) {
     if (state.connected || state.connecting || state.resolvingLecture || state.autoReconnectTimer) {
       debugLog('auto-reconnect:skip', {
@@ -507,6 +1171,10 @@
       debugLog('resolver:skip-busy', { reason });
       return;
     }
+    if (Date.now() < state.lectureResolve404Until) {
+      debugLog('resolver:skip-404-backoff', { reason, retryInMs: state.lectureResolve404Until - Date.now() });
+      return;
+    }
 
     state.resolvingLecture = true;
     debugLog('resolver:start', { reason, lectureUrl });
@@ -517,6 +1185,8 @@
       if (response.status === 404) {
         syncInput.value = '';
         disconnect('resolve-missing', false);
+        state.lectureResolve404Until = Date.now() + 60000;
+        debugLog('resolver:404-backoff', { reason, retryAfterMs: 60000 });
         setStatus('Chua co ban dich audio/sub cho video nay');
         setSubtitleStatus('Chua co ban dich audio/sub cho video nay');
         return;
@@ -551,6 +1221,7 @@
 
     const previousLectureUrl = state.lastLectureUrl;
     state.lastLectureUrl = lectureUrl;
+    state.lectureResolve404Until = 0;
     debugLog('lecture:changed', { previousLectureUrl, lectureUrl });
     if (previousLectureUrl) {
       disconnect('lecture-change', false);
@@ -588,10 +1259,10 @@
         setSubtitleStatus('Subtitles waiting for manifest');
         return;
       }
-      if (!subtitlesEnabled && !previewActive) {
+      if ((!subtitlesEnabled || state.quizActiveQuestion) && !previewActive) {
         if (state.subtitleOverlay) state.subtitleOverlay.hidden = true;
         debugLog('render:subtitles-off');
-        setSubtitleStatus('Subtitles off');
+        setSubtitleStatus(state.quizActiveQuestion ? 'Subtitles hidden during quiz' : 'Subtitles off');
         return;
       }
 
@@ -646,7 +1317,7 @@
     const video = state.video || findVideo();
     if (!video) {
       debugLog('subtitle-test:no-video');
-      setStatus('Subtitle test: waiting for Udemy video');
+      setStatus('Subtitle test: waiting for video');
       return;
     }
     state.video = video;
@@ -704,6 +1375,7 @@
         offsetSeconds,
         ambient: currentAmbient(),
         subtitles: currentSubtitleSettings(),
+        learning: { enabled: learningInput.checked },
       },
     });
   }
@@ -725,7 +1397,7 @@
     const video = findVideo();
     if (!video) {
       debugLog('connect:no-video', { source });
-      setStatus('Waiting for Udemy video');
+      setStatus('Waiting for video');
       if (source === 'auto-reconnect') {
         scheduleAutoReconnect('connect:no-video', 1500);
       }
@@ -761,6 +1433,8 @@
         segments: manifest.segments || [],
         ambient: currentAmbient(),
         offsetSeconds,
+        isTimeReady,
+        onUnready: onPlaybackUnready,
       });
       controller.attach();
       controller.startMonitoring();
@@ -771,8 +1445,18 @@
       state.manifest = manifest;
       state.video = video;
       state.connected = true;
+      state.unreadyNoticeShown = false;
+      renderReadinessTimeline(manifest);
       bindAudioSubtitleEvents(audio);
       startSubtitleRendering('connect');
+      resetQuizState(true);
+      video.addEventListener('timeupdate', maybeShowQuizQuestion);
+      video.addEventListener('ended', completeQuizIfNeeded);
+      loadQuizPlan(manifest);
+
+      if (!isFullyStreamed(manifest)) {
+        startStreamingPoll();
+      }
 
       if (!video.paused) {
         debugLog('controller:handle-play');
@@ -807,6 +1491,7 @@
 
   function disconnect(reason = 'manual', updateStatus = true) {
     debugLog('disconnect', { reason, updateStatus });
+    stopStreamingPoll();
     if (state.autoReconnectTimer) {
       clearTimeout(state.autoReconnectTimer);
       state.autoReconnectTimer = null;
@@ -815,6 +1500,10 @@
     if (state.controller) {
       state.controller.detach();
       debugLog('controller:detached', { reason });
+    }
+    if (state.video) {
+      state.video.removeEventListener('timeupdate', maybeShowQuizQuestion);
+      state.video.removeEventListener('ended', completeQuizIfNeeded);
     }
     if (state.audioAbortController) {
       state.audioAbortController.abort();
@@ -831,6 +1520,9 @@
     state.video = null;
     state.connected = false;
     state.connecting = false;
+    renderReadinessTimeline(null);
+    resetQuizState(true);
+    setLearningStatus(learningInput.checked ? 'Learning idle' : 'Learning off');
     stopSubtitleRendering(true, `disconnect:${reason}`, updateStatus);
     disconnectBtn.disabled = true;
   }
@@ -846,6 +1538,18 @@
   function applySubtitleChange() {
     updateSubtitleLabels();
     renderSubtitle();
+    savePanelState();
+  }
+
+  function applyLearningChange() {
+    if (!learningInput.checked) {
+      resetQuizState(true);
+      setLearningStatus('Learning off');
+    } else if (state.connected && state.manifest) {
+      loadQuizPlan(state.manifest);
+    } else {
+      setLearningStatus('Learning idle');
+    }
     savePanelState();
   }
 
@@ -866,12 +1570,18 @@
   });
   $('[data-close]').addEventListener('click', () => {
     disconnect('panel-close', true);
+    quizOverlay.remove();
     panel.remove();
   });
   muteInput.addEventListener('change', applyAmbientChange);
   subtitleInput.addEventListener('change', applySubtitleChange);
+  learningInput.addEventListener('change', applyLearningChange);
   subtitleSizeRange.addEventListener('input', applySubtitleChange);
   testSubtitleBtn.addEventListener('click', forceSubtitlePreview);
+  quizSubmitBtn.addEventListener('click', submitQuizAnswer);
+  minimizeBtn.addEventListener('click', () => {
+    setPanelCollapsed(!panel.classList.contains('is-collapsed'));
+  });
   speakingRange.addEventListener('input', applyAmbientChange);
   gapRange.addEventListener('input', applyAmbientChange);
   $('[data-offset-minus]').addEventListener('click', () => applyOffset(-0.1));
@@ -879,7 +1589,10 @@
   syncInput.addEventListener('change', savePanelState);
   portInput.addEventListener('change', savePanelState);
 
-  storageGet({ [lectureKey()]: null }).then((saved) => {
+  initPanelDrag();
+
+  storageGet({ [lectureKey()]: null, [PANEL_STATE_KEY]: null }).then((saved) => {
+    restorePanelUiState(saved[PANEL_STATE_KEY]);
     const data = saved[lectureKey()];
     if (!data) {
       updateVolumeLabels();
@@ -898,11 +1611,15 @@
       subtitleInput.checked = data.subtitles.enabled !== false;
       subtitleSizeRange.value = Math.max(18, Math.min(42, Number(data.subtitles.size) || 28));
     }
+    if (data.learning) {
+      learningInput.checked = data.learning.enabled !== false;
+      setLearningStatus(learningInput.checked ? 'Learning idle' : 'Learning off');
+    }
     offsetSeconds = Number(data.offsetSeconds) || 0;
     updateVolumeLabels();
     updateSubtitleLabels();
     updateOffsetLabel();
-    setStatus(data.syncId ? 'Previous narration ready to reconnect' : 'Waiting for Udemy video');
+    setStatus(data.syncId ? 'Previous narration ready to reconnect' : 'Waiting for video');
     if (data.syncId) {
       scheduleAutoReconnect('storage-load', 1000);
     }

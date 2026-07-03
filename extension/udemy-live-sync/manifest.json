@@ -1,17 +1,19 @@
 {
   "manifest_version": 3,
   "name": "Udemy Live Sync Companion",
-  "description": "Play local Vietnamese narration in sync with the Udemy lecture player.",
-  "version": "0.1.7",
+  "description": "Play local Vietnamese narration in sync with the Udemy lecture or YouTube video player.",
+  "version": "0.1.9",
   "permissions": ["storage"],
   "host_permissions": [
     "https://*.udemy.com/*",
+    "https://*.youtube.com/*",
+    "https://youtu.be/*",
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
   "content_scripts": [
     {
-      "matches": ["https://*.udemy.com/*"],
+      "matches": ["https://*.udemy.com/*", "https://*.youtube.com/*", "https://youtu.be/*"],
       "js": ["sync-controller.js", "content.js"],
       "css": ["panel.css"],
       "run_at": "document_idle"

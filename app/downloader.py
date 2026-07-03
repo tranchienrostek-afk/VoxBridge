@@ -70,6 +70,11 @@ def _extract_course_id_from_html(webpage: str) -> Optional[str]:
     return None
 
 
+def extract_course_id_from_html(webpage: str) -> Optional[str]:
+    """Public alias of `_extract_course_id_from_html` for other modules."""
+    return _extract_course_id_from_html(webpage)
+
+
 def _caption_language(caption: dict) -> str:
     locale = caption.get("locale")
     if isinstance(locale, dict):
@@ -124,6 +129,16 @@ def _open_with_cookies(url: str, cookies_file: Optional[str], user_agent: Option
     request = Request(url, headers=headers)
     with opener.open(request, timeout=30) as response:
         return response.read()
+
+
+def open_with_cookies(
+    url: str,
+    cookies_file: Optional[str],
+    user_agent: Optional[str],
+    referer: Optional[str] = None,
+) -> bytes:
+    """Public alias of `_open_with_cookies` for other modules."""
+    return _open_with_cookies(url, cookies_file, user_agent, referer)
 
 
 def _download_udemy_caption_from_api_sync(

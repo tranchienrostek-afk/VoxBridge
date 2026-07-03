@@ -47,6 +47,9 @@ const transcriptDisplay = $('transcriptDisplay');
 const copyTranscriptBtn = $('copyTranscriptBtn');
 const translationTextarea = $('translationTextarea');
 const submitTranslationBtn = $('submitTranslationBtn');
+const importQuizTranslationBtn = $('importQuizTranslationBtn');
+const importQuizTranslationInput = $('importQuizTranslationInput');
+const importQuizTranslationStatus = $('importQuizTranslationStatus');
 
 const videoPlayer = $('videoPlayer');
 const videoSource = $('videoSource');
@@ -57,14 +60,62 @@ const liveSyncAudioPreview = $('liveSyncAudioPreview');
 const liveSyncManifestLink = $('liveSyncManifestLink');
 const liveSyncUdemyLink = $('liveSyncUdemyLink');
 const copyLiveSyncIdBtn = $('copyLiveSyncIdBtn');
+const courseBatchGroup = $('courseBatchGroup');
+const processWholeCourseCheck = $('processWholeCourseCheck');
+const coursesCard = $('coursesCard');
+const coursesTableBody = $('coursesTableBody');
+const refreshCoursesBtn = $('refreshCoursesBtn');
+const courseDetailPanel = $('courseDetailPanel');
+const courseDetailTitle = $('courseDetailTitle');
+const courseDetailCurrentStep = $('courseDetailCurrentStep');
+const courseDetailTableBody = $('courseDetailTableBody');
+const resumeCourseBtn = $('resumeCourseBtn');
+const courseResumeStatus = $('courseResumeStatus');
+const recentJobsTableBody = $('recentJobsTableBody');
+const refreshRecentJobsBtn = $('refreshRecentJobsBtn');
+const learningScoresTableBody = $('learningScoresTableBody');
+const refreshLearningScoresBtn = $('refreshLearningScoresBtn');
 const newJobBtn = $('newJobBtn');
 const retryBtn = $('retryBtn');
+const cancelJobBtn = $('cancelJobBtn');
 const errorMessage = $('errorMessage');
 
 const STAGES = ['downloading', 'transcribing', 'awaiting_translation', 'translating', 'analyzing_characters', 'casting_voices', 'awaiting_cast_review', 'dubbing', 'merging', 'rendering_subtitles', 'done'];
 
 let gVoices = [];
 let outputModeTouched = false;
+let selectedCourseId = null;
+
+const ACTIVE_JOB_STORAGE_KEY = 'udemy-dubber:active-job';
+
+function saveActiveJob(jobId) {
+    try {
+        localStorage.setItem(ACTIVE_JOB_STORAGE_KEY, JSON.stringify({ jobId, savedAt: Date.now() }));
+    } catch (err) {
+        console.warn('Khong luu duoc active job vao localStorage', err);
+    }
+}
+
+function clearActiveJob() {
+    try {
+        localStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
+    } catch (err) {
+        console.warn('Khong xoa duoc active job trong localStorage', err);
+    }
+}
+
+function loadActiveJobId() {
+    try {
+        const raw = localStorage.getItem(ACTIVE_JOB_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && parsed.jobId ? parsed.jobId : null;
+    } catch (err) {
+        return null;
+    }
+}
+
+const COURSE_POLL_MS = 5000;
 
 // Slider live-update label
 if (emphasisRange && emphasisLabel) {
@@ -172,10 +223,19 @@ function updateOutputModeState() {
     if (liveSyncRebuildGroup) {
         liveSyncRebuildGroup.classList.toggle('hidden', !isLiveSync);
     }
+    if (courseBatchGroup) {
+        courseBatchGroup.classList.toggle('hidden', !isLiveSync);
+    }
+    if (!isLiveSync && processWholeCourseCheck) {
+        processWholeCourseCheck.checked = false;
+    }
     if (submitBtn) {
         const text = submitBtn.querySelector('.btn-text');
         if (text) {
-            text.textContent = isLiveSync ? 'Tao Live Sync Audio' : 'Bat dau Dich Video';
+            const isCourseBatch = isLiveSync && processWholeCourseCheck && processWholeCourseCheck.checked;
+            text.textContent = isCourseBatch
+                ? 'Xu ly toan bo khoa hoc'
+                : (isLiveSync ? 'Tao Live Sync Audio' : 'Bat dau Dich Video');
         }
     }
 }
@@ -187,6 +247,10 @@ document.querySelectorAll('input[name="output_mode"]').forEach((el) => {
     });
 });
 updateOutputModeState();
+
+if (processWholeCourseCheck) {
+    processWholeCourseCheck.addEventListener('change', updateOutputModeState);
+}
 
 // Disable voice selector when using edge_tts (only 1 voice available)
 if (ttsEngineSelect && voiceSelect) {
@@ -229,6 +293,7 @@ if (multiVoiceCastCheckbox && dramaCastingSubOptions) {
 
 let currentCookieRef = null;
 let currentJobId = null;
+let currentSyncId = null;
 
 function setCookieStatus(message, type = 'idle') {
     cookieStatus.textContent = message;
@@ -375,10 +440,8 @@ function setOutputMode(mode) {
 function autoSelectOutputModeForUrl(value) {
     if (outputModeTouched) return;
     const url = (value || '').trim();
-    if (isUdemyLink(url)) {
+    if (isUdemyLink(url) || isYoutubeLink(url)) {
         setOutputMode('live_sync');
-    } else if (isYoutubeLink(url)) {
-        setOutputMode('video');
     }
 }
 
@@ -423,8 +486,25 @@ dubForm.addEventListener('submit', async (e) => {
         formData.append('use_cache', 'on');
     }
 
+    // Quiz Checkbox
+    const createQuizCheck = $('createQuizCheck');
+    if (createQuizCheck) {
+        formData.append('create_quiz', createQuizCheck.checked ? 'on' : 'off');
+    }
+
     const outputMode = selectedOutputMode();
+    const isCourseBatch = outputMode === 'live_sync'
+        && processWholeCourseCheck
+        && processWholeCourseCheck.checked;
+    if (isCourseBatch && !isUdemyLink(url)) {
+        showError('Xu ly toan bo khoa hoc chi ho tro link Udemy.');
+        return;
+    }
+
     formData.append('output_mode', outputMode);
+    if (isCourseBatch) {
+        formData.append('course_url', url);
+    }
     if (outputMode === 'live_sync' && forceRebuildLiveSyncCheck && forceRebuildLiveSyncCheck.checked) {
         formData.append('force_rebuild_live_sync', 'on');
     }
@@ -496,7 +576,7 @@ dubForm.addEventListener('submit', async (e) => {
     submitBtn.classList.add('loading');
 
     try {
-        const response = await fetch('/api/jobs', {
+        const response = await fetch(isCourseBatch ? '/api/courses' : '/api/jobs', {
             method: 'POST',
             body: formData,
         });
@@ -506,7 +586,21 @@ dubForm.addEventListener('submit', async (e) => {
             throw new Error(payload.detail || 'Lỗi tạo job');
         }
 
+        if (isCourseBatch) {
+            selectedCourseId = payload.course_id || selectedCourseId;
+            setCookieStatus('Da bat dau xu ly khoa hoc. Theo doi bang "Khoa hoc dang theo doi" ben duoi.', 'success');
+            await loadCourses();
+            if (selectedCourseId) {
+                await loadCourseDetail(selectedCourseId);
+            }
+            if (coursesCard) {
+                coursesCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+            return;
+        }
+
         currentJobId = payload.id;
+        saveActiveJob(payload.id);
         showProgress();
         startSSE(payload.id);
     } catch (err) {
@@ -529,6 +623,7 @@ function startSSE(jobId) {
         const data = JSON.parse(e.data);
         evtSource.close();
         updateProgress(data);
+        clearActiveJob();
 
         if (data.status === 'done') {
             showResult(data);
@@ -546,6 +641,9 @@ function startSSE(jobId) {
 
 function updateProgress(data) {
     const { status, progress, message, log } = data;
+    if (data.live_sync && data.live_sync.sync_id) {
+        currentSyncId = data.live_sync.sync_id;
+    }
 
     progressFill.style.width = `${progress}%`;
     progressPercent.textContent = `${progress}%`;
@@ -867,6 +965,7 @@ function resetToForm() {
     submitBtn.disabled = false;
     submitBtn.classList.remove('loading');
     currentJobId = null;
+    clearActiveJob();
 
     if ($('previewPanel')) $('previewPanel').classList.add('hidden');
     if (liveSyncAudioPreview) {
@@ -881,6 +980,582 @@ function resetToForm() {
 
 newJobBtn.addEventListener('click', resetToForm);
 retryBtn.addEventListener('click', resetToForm);
+
+if (cancelJobBtn) {
+    cancelJobBtn.addEventListener('click', async () => {
+        if (!currentJobId) return;
+        const ok = confirm("Bạn có chắc chắn muốn hủy tiến trình hiện tại và quay lại trang đầu?");
+        if (!ok) return;
+
+        // Immediately update UI to let the user know we're going back
+        const jobIdToCancel = currentJobId;
+        resetToForm();
+
+        // Call cancel API in the background
+        try {
+            await fetch(`/api/jobs/${jobIdToCancel}/cancel`, { method: 'POST' });
+        } catch (err) {
+            console.error("Lỗi khi gửi yêu cầu hủy job:", err);
+        }
+    });
+}
+
+function courseStatusLabel(status) {
+    const labels = {
+        pending: 'Dang cho',
+        running: 'Dang chay',
+        done: 'Da xong',
+        error: 'Co loi',
+    };
+    return labels[status] || status || 'Khong ro';
+}
+
+function courseStatusBadge(status) {
+    const safeStatus = String(status || 'pending').replace(/[^a-z0-9_-]/gi, '');
+    return `<span class="course-status-badge status-${safeStatus}">${escapeHtml(courseStatusLabel(status))}</span>`;
+}
+
+function renderCourses(courses) {
+    if (!coursesTableBody) return;
+    if (!courses || courses.length === 0) {
+        coursesTableBody.innerHTML = '<tr><td colspan="7" class="courses-empty">Chua co khoa hoc nao duoc theo doi.</td></tr>';
+        return;
+    }
+
+    coursesTableBody.innerHTML = '';
+    courses.forEach(course => {
+        const row = document.createElement('tr');
+        const courseId = String(course.course_id || '');
+        const status = course.status || 'pending';
+        const done = Number(course.done || 0);
+        const total = Number(course.total_videos || 0);
+        const pending = Number(course.pending || 0);
+        const errors = Number(course.error || 0);
+        const resumeDisabled = status === 'running' || pending === 0;
+        const currentTitle = course.current_lecture_title || '';
+        const currentMsg = course.current_message || '';
+        const currentLine = currentTitle
+            ? `<br><small class="course-current-line">▶ ${escapeHtml(currentTitle)}${currentMsg ? ' — ' + escapeHtml(currentMsg) : ''}</small>`
+            : '';
+
+        row.innerHTML = `
+            <td>
+                <strong>${escapeHtml(course.course_slug || courseId || 'Khoa hoc')}</strong>
+                <br><small>${escapeHtml(courseId)}</small>
+            </td>
+            <td>${total}</td>
+            <td>${done}</td>
+            <td>${errors}</td>
+            <td>${pending}</td>
+            <td>${courseStatusBadge(status)}${currentLine}</td>
+            <td class="course-actions">
+                <button type="button" class="btn-ghost course-action-btn" data-course-action="detail" data-course-id="${escapeHtml(courseId)}">Chi tiet</button>
+                <button type="button" class="btn-secondary course-action-btn" data-course-action="resume" data-course-id="${escapeHtml(courseId)}" ${resumeDisabled ? 'disabled' : ''}>Resume</button>
+            </td>
+        `;
+        if (selectedCourseId && selectedCourseId === courseId) {
+            row.classList.add('selected-course-row');
+        }
+        coursesTableBody.appendChild(row);
+    });
+}
+
+async function loadCourses() {
+    if (!coursesTableBody) return;
+    try {
+        const response = await fetch('/api/courses');
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Khong tai duoc danh sach khoa hoc');
+        }
+        renderCourses(data.courses || []);
+    } catch (err) {
+        coursesTableBody.innerHTML = `<tr><td colspan="7" class="courses-empty">Khong tai duoc danh sach khoa hoc: ${escapeHtml(err.message)}</td></tr>`;
+    }
+}
+
+function simplifiedJobStatus(status) {
+    if (status === 'done' || status === 'error') return status;
+    return 'running';
+}
+
+function renderRecentJobs(jobsList) {
+    if (!recentJobsTableBody) return;
+    if (!jobsList || jobsList.length === 0) {
+        recentJobsTableBody.innerHTML = '<tr><td colspan="5" class="courses-empty">Chua co job nao.</td></tr>';
+        return;
+    }
+
+    recentJobsTableBody.innerHTML = '';
+    jobsList.forEach(job => {
+        const row = document.createElement('tr');
+        const badgeStatus = simplifiedJobStatus(job.status);
+        const isLive = !!job.is_live;
+        const interrupted = !isLive && badgeStatus === 'running';
+        const interruptedNote = interrupted
+            ? '<br><small class="course-error-text">Bi gian doan (server da khoi dong lai)</small>'
+            : '';
+        let actionBtn = '';
+        if (interrupted) {
+            actionBtn = `<button type="button" class="btn-secondary job-action-btn" data-job-action="redo" data-job-id="${escapeHtml(job.id)}">Lam lai</button>`;
+        } else if (isLive) {
+            actionBtn = `<button type="button" class="btn-ghost job-action-btn" data-job-action="reconnect" data-job-id="${escapeHtml(job.id)}">Xem tien trinh</button>`;
+        }
+        row.innerHTML = `
+            <td><small>${escapeHtml(job.url || '')}</small>${interruptedNote}</td>
+            <td>${courseStatusBadge(badgeStatus)}<br><small>${escapeHtml(job.message || '')}</small></td>
+            <td>${Number(job.progress || 0)}%</td>
+            <td><small>${escapeHtml(job.updated_at || job.created_at || '')}</small></td>
+            <td class="course-actions">${actionBtn}</td>
+        `;
+        recentJobsTableBody.appendChild(row);
+    });
+}
+
+async function loadRecentJobs() {
+    if (!recentJobsTableBody) return;
+    try {
+        const response = await fetch('/api/jobs/history');
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Khong tai duoc lich su xu ly');
+        }
+        renderRecentJobs(data.jobs || []);
+    } catch (err) {
+        recentJobsTableBody.innerHTML = `<tr><td colspan="5" class="courses-empty">Khong tai duoc lich su: ${escapeHtml(err.message)}</td></tr>`;
+    }
+}
+
+async function redoJob(jobId) {
+    try {
+        const response = await fetch(`/api/jobs/history/${encodeURIComponent(jobId)}`);
+        const snapshot = await response.json();
+        if (!response.ok) {
+            throw new Error(snapshot.detail || 'Khong lay duoc thong tin job cu');
+        }
+
+        const settings = snapshot.settings || {};
+        const formData = new FormData();
+        formData.append('url', snapshot.url);
+        formData.append('use_cache', 'on');
+        formData.append('output_mode', settings.output_mode || 'video');
+        if (settings.tts_engine) formData.append('tts_engine', settings.tts_engine);
+        if (settings.voice) formData.append('voice', settings.voice);
+        if (settings.content_mode) formData.append('content_mode', settings.content_mode);
+        if (settings.ai_auto) formData.append('ai_auto', 'on');
+        if (settings.auto_translate) formData.append('auto_translate', 'on');
+        // Udemy can needs cookies again — reuse whichever cookie_ref the form already has.
+        if (typeof currentCookieRef !== 'undefined' && currentCookieRef) {
+            formData.append('cookie_ref', currentCookieRef);
+        }
+
+        const createResp = await fetch('/api/jobs', { method: 'POST', body: formData });
+        const payload = await createResp.json();
+        if (!createResp.ok) {
+            throw new Error(payload.detail || 'Khong tao duoc job moi');
+        }
+
+        currentJobId = payload.id;
+        saveActiveJob(payload.id);
+        showProgress();
+        startSSE(payload.id);
+        await loadRecentJobs();
+    } catch (err) {
+        showError(err.message);
+    }
+}
+
+if (recentJobsTableBody) {
+    recentJobsTableBody.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-job-action]');
+        if (!button) return;
+        const jobId = button.dataset.jobId;
+        if (button.dataset.jobAction === 'redo') {
+            redoJob(jobId);
+        } else if (button.dataset.jobAction === 'reconnect') {
+            currentJobId = jobId;
+            saveActiveJob(jobId);
+            showProgress();
+            startSSE(jobId);
+        }
+    });
+}
+
+if (refreshRecentJobsBtn) {
+    refreshRecentJobsBtn.addEventListener('click', loadRecentJobs);
+}
+
+function renderBloomSummary(bloom) {
+    if (!bloom || typeof bloom !== 'object') return '';
+    return Object.entries(bloom)
+        .map(([level, item]) => {
+            const percent = Number(item.percent || 0);
+            return `<span class="learning-score-bloom">${escapeHtml(level)} ${percent}%</span>`;
+        })
+        .join(' ');
+}
+
+function renderLearningScores(scores) {
+    if (!learningScoresTableBody) return;
+    if (!scores || scores.length === 0) {
+        learningScoresTableBody.innerHTML = '<tr><td colspan="5" class="courses-empty">Chua co bai lam nao.</td></tr>';
+        return;
+    }
+    learningScoresTableBody.innerHTML = '';
+    scores.forEach(score => {
+        const row = document.createElement('tr');
+        const percent = Number(score.percent || 0);
+        row.innerHTML = `
+            <td><small>${escapeHtml(score.source_url || score.sync_id || '')}</small><br><small>${escapeHtml(score.completed_at || '')}</small></td>
+            <td><strong class="learning-score">${percent}%</strong><br><small>${Number(score.score || 0)}/${Number(score.max_score || 0)}</small></td>
+            <td>${Number(score.answered_questions || 0)}/${Number(score.total_questions || 0)}</td>
+            <td>${renderBloomSummary(score.bloom)}</td>
+            <td><small>${escapeHtml(score.final_reflection || '')}</small></td>
+        `;
+        learningScoresTableBody.appendChild(row);
+    });
+}
+
+async function loadLearningScores() {
+    if (!learningScoresTableBody) return;
+    try {
+        const response = await fetch('/api/learning/scores');
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Khong tai duoc diem so');
+        }
+        renderLearningScores(data.scores || []);
+    } catch (err) {
+        learningScoresTableBody.innerHTML = `<tr><td colspan="5" class="courses-empty">Khong tai duoc diem so: ${escapeHtml(err.message)}</td></tr>`;
+    }
+}
+
+if (refreshLearningScoresBtn) {
+    refreshLearningScoresBtn.addEventListener('click', loadLearningScores);
+}
+
+// Event listeners for importing Quiz JSON from Dashboard
+const importQuizBtn = $('importQuizBtn');
+const importQuizInput = $('importQuizInput');
+
+if (importQuizBtn && importQuizInput) {
+    let pendingFileToImport = null;
+    let selectedSyncIdForImport = null;
+
+    const modal = $('importQuizSelectModal');
+    const select = $('importQuizVideoSelect');
+    const cancelBtn = $('importQuizSelectCancelBtn');
+    const confirmBtn = $('importQuizSelectConfirmBtn');
+
+    importQuizBtn.addEventListener('click', async () => {
+        // Clear variables
+        pendingFileToImport = null;
+        selectedSyncIdForImport = null;
+
+        // If there is an active job, we use it directly
+        if (currentSyncId) {
+            selectedSyncIdForImport = currentSyncId;
+            importQuizInput.value = '';
+            importQuizInput.click();
+            return;
+        }
+
+        // Otherwise, fetch history to let the user select a video
+        try {
+            const response = await fetch('/api/jobs/history');
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.detail || 'Không lấy được lịch sử');
+
+            // Filter for live_sync jobs with a sync_id
+            const liveSyncJobs = (data.jobs || []).filter(j => j.output_mode === 'live_sync' && j.live_sync && j.live_sync.sync_id);
+            if (liveSyncJobs.length === 0) {
+                alert("❌ Không tìm thấy video nào đã được dịch. Vui lòng dịch video trước khi nhập câu hỏi.");
+                return;
+            }
+
+            // Populate select dropdown
+            select.innerHTML = '';
+            liveSyncJobs.forEach(j => {
+                const url = j.url || '';
+                const match = url.match(/\/lecture\/(\d+)/);
+                const lectureId = match ? match[1] : '';
+                const courseMatch = url.match(/\/course\/([^\/]+)/);
+                const courseSlug = courseMatch ? courseMatch[1] : '';
+                const displayName = courseSlug ? `${courseSlug} - Bài ${lectureId || j.id}` : url;
+
+                const opt = document.createElement('option');
+                opt.value = j.live_sync.sync_id;
+                opt.textContent = `${displayName} (${j.live_sync.sync_id})`;
+                select.appendChild(opt);
+            });
+
+            // Show modal
+            modal.style.display = 'flex';
+        } catch (err) {
+            alert(`❌ Lỗi: ${err.message}`);
+        }
+    });
+
+    if (cancelBtn) {
+        cancelBtn.addEventListener('click', () => {
+            modal.style.display = 'none';
+        });
+    }
+
+    if (confirmBtn) {
+        confirmBtn.addEventListener('click', () => {
+            selectedSyncIdForImport = select.value;
+            modal.style.display = 'none';
+            if (selectedSyncIdForImport) {
+                importQuizInput.value = '';
+                importQuizInput.click();
+            }
+        });
+    }
+
+    importQuizInput.addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = async (event) => {
+            try {
+                const quizPlan = JSON.parse(event.target.result);
+                
+                // Determine target sync_id (either active job or selected from modal)
+                const targetSyncId = selectedSyncIdForImport || currentSyncId;
+                if (!targetSyncId) {
+                    throw new Error("Không xác định được sync_id cho video. Vui lòng chọn bài học.");
+                }
+
+                // Call endpoint with resolved targetSyncId
+                const response = await fetch(`/api/live-sync/${encodeURIComponent(targetSyncId)}/quiz/import`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(quizPlan)
+                });
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.detail || 'Lỗi kiểm tra tính hợp lệ của bộ câu hỏi');
+                }
+                alert(`✅ Import thành công bộ câu hỏi cho sync_id: ${result.plan.sync_id} (${result.plan.question_count} câu hỏi).`);
+                loadLearningScores();
+            } catch (err) {
+                alert(`❌ Lỗi import: ${err.message}`);
+            }
+        };
+        reader.readAsText(file);
+    });
+}
+
+// Event listeners for importing Quiz JSON during manual translation
+if (importQuizTranslationBtn && importQuizTranslationInput && importQuizTranslationStatus) {
+    importQuizTranslationBtn.addEventListener('click', () => {
+        importQuizTranslationInput.value = '';
+        importQuizTranslationInput.click();
+    });
+
+    importQuizTranslationInput.addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        importQuizTranslationStatus.textContent = `Đang đọc: ${file.name}`;
+        const reader = new FileReader();
+        reader.onload = async (event) => {
+            try {
+                const quizPlan = JSON.parse(event.target.result);
+                
+                // Determine target sync_id (use active job's sync_id if available, otherwise fallback to currentJobId)
+                const targetSyncId = currentSyncId || currentJobId;
+                if (!targetSyncId) {
+                    throw new Error("Không xác định được sync_id hoặc job hiện tại. Vui lòng thử lại.");
+                }
+
+                const response = await fetch(`/api/live-sync/${encodeURIComponent(targetSyncId)}/quiz/import`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(quizPlan)
+                });
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.detail || 'Lỗi kiểm tra tính hợp lệ của bộ câu hỏi');
+                }
+                importQuizTranslationStatus.innerHTML = `✅ Đã import thành công <strong>${result.plan.question_count} câu hỏi</strong>`;
+                importQuizTranslationStatus.style.color = '#10b981';
+                loadLearningScores();
+            } catch (err) {
+                importQuizTranslationStatus.textContent = `❌ Lỗi: ${err.message}`;
+                importQuizTranslationStatus.style.color = '#ef4444';
+            }
+        };
+        reader.readAsText(file);
+    });
+}
+
+function renderCourseDetail(course) {
+    if (!courseDetailPanel || !courseDetailTitle || !courseDetailTableBody) return;
+
+    const lectures = course.lectures || [];
+    const done = lectures.filter(item => item.status === 'done').length;
+    courseDetailTitle.textContent = `${course.course_slug || course.course_id}: ${done}/${lectures.length} video`;
+
+    if (courseDetailCurrentStep) {
+        const running = lectures.find(item => item.status === 'running');
+        if (running) {
+            const label = running.title || running.lecture_id || 'Bai hoc';
+            const msg = running.current_message || 'Dang xu ly...';
+            courseDetailCurrentStep.textContent = `▶ Dang xu ly: ${label} — ${msg}`;
+            courseDetailCurrentStep.classList.remove('hidden');
+        } else {
+            courseDetailCurrentStep.textContent = '';
+            courseDetailCurrentStep.classList.add('hidden');
+        }
+    }
+
+    courseDetailTableBody.innerHTML = '';
+    lectures.forEach(lecture => {
+        const row = document.createElement('tr');
+        const links = [];
+        if (lecture.manifest_url) {
+            links.push(`<a href="${escapeHtml(lecture.manifest_url)}" target="_blank" rel="noreferrer">Manifest</a>`);
+        }
+        if (lecture.audio_url) {
+            links.push(`<a href="${escapeHtml(lecture.audio_url)}" target="_blank" rel="noreferrer">Audio</a>`);
+        }
+        if (lecture.url) {
+            links.push(`<a href="${escapeHtml(lecture.url)}" target="_blank" rel="noreferrer">Udemy</a>`);
+        }
+        const liveLine = lecture.status === 'running' && lecture.current_message
+            ? `<br><small class="course-current-line">${escapeHtml(lecture.current_message)}</small>`
+            : '';
+        row.innerHTML = `
+            <td>${escapeHtml(lecture.order || '')}</td>
+            <td>
+                <strong>${escapeHtml(lecture.title || lecture.lecture_id || 'Bai hoc')}</strong>
+                ${liveLine}
+                ${lecture.error ? `<br><small class="course-error-text">${escapeHtml(lecture.error)}</small>` : ''}
+            </td>
+            <td>${courseStatusBadge(lecture.status || 'pending')}</td>
+            <td class="course-links">${links.join(' · ')}</td>
+        `;
+        if (lecture.status === 'running') {
+            row.classList.add('course-row-running');
+        }
+        courseDetailTableBody.appendChild(row);
+    });
+
+    courseDetailPanel.classList.remove('hidden');
+}
+
+async function loadCourseDetail(courseId) {
+    if (!courseId) return;
+    selectedCourseId = String(courseId);
+    try {
+        const response = await fetch(`/api/courses/${encodeURIComponent(selectedCourseId)}`);
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Khong tai duoc chi tiet khoa hoc');
+        }
+        renderCourseDetail(data);
+    } catch (err) {
+        if (courseDetailPanel && courseDetailTitle && courseDetailTableBody) {
+            courseDetailTitle.textContent = 'Khong tai duoc chi tiet khoa hoc';
+            courseDetailTableBody.innerHTML = `<tr><td colspan="4" class="courses-empty">${escapeHtml(err.message)}</td></tr>`;
+            courseDetailPanel.classList.remove('hidden');
+        }
+    }
+}
+
+function setCourseResumeStatus(message, type = '') {
+    if (!courseResumeStatus) return;
+    courseResumeStatus.textContent = message || '';
+    courseResumeStatus.classList.remove('course-resume-ok', 'course-resume-error');
+    if (type === 'success') courseResumeStatus.classList.add('course-resume-ok');
+    if (type === 'error') courseResumeStatus.classList.add('course-resume-error');
+}
+
+async function resumeSelectedCourse(courseId = selectedCourseId) {
+    if (!courseId) return;
+    const targetCourseId = String(courseId);
+    if (resumeCourseBtn) resumeCourseBtn.disabled = true;
+    setCourseResumeStatus('Da gui yeu cau, dang cho server xac nhan...');
+    try {
+        const response = await fetch(`/api/courses/${encodeURIComponent(targetCourseId)}/resume`, {
+            method: 'POST',
+        });
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Khong resume duoc khoa hoc');
+        }
+        selectedCourseId = targetCourseId;
+        setCourseResumeStatus('Da nhan, dang tiep tuc xu ly...', 'success');
+        await loadCourses();
+        await loadCourseDetail(targetCourseId);
+    } catch (err) {
+        setCourseResumeStatus(err.message, 'error');
+    } finally {
+        if (resumeCourseBtn) resumeCourseBtn.disabled = false;
+    }
+}
+
+if (coursesTableBody) {
+    coursesTableBody.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-course-action]');
+        if (!button) return;
+        const courseId = button.dataset.courseId;
+        if (button.dataset.courseAction === 'detail') {
+            loadCourseDetail(courseId);
+        } else if (button.dataset.courseAction === 'resume') {
+            resumeSelectedCourse(courseId);
+        }
+    });
+}
+
+if (refreshCoursesBtn) {
+    refreshCoursesBtn.addEventListener('click', loadCourses);
+}
+
+if (resumeCourseBtn) {
+    resumeCourseBtn.addEventListener('click', () => resumeSelectedCourse());
+}
+
+loadCourses();
+setInterval(loadCourses, COURSE_POLL_MS);
+setInterval(() => {
+    if (selectedCourseId && courseDetailPanel && !courseDetailPanel.classList.contains('hidden')) {
+        loadCourseDetail(selectedCourseId);
+    }
+}, COURSE_POLL_MS);
+
+loadRecentJobs();
+setInterval(loadRecentJobs, COURSE_POLL_MS);
+loadLearningScores();
+setInterval(loadLearningScores, COURSE_POLL_MS);
+
+async function restoreActiveJob() {
+    const jobId = loadActiveJobId();
+    if (!jobId) return;
+    try {
+        const response = await fetch(`/api/jobs/${jobId}`);
+        if (!response.ok) {
+            // 404 = server restarted and lost the job, or some other fetch error.
+            clearActiveJob();
+            return;
+        }
+        const data = await response.json();
+        if (data.status === 'done' || data.status === 'error') {
+            clearActiveJob();
+            return;
+        }
+        currentJobId = jobId;
+        showProgress();
+        updateProgress(data);
+        startSSE(jobId);
+    } catch (err) {
+        console.warn('Khong khoi phuc duoc job dang chay', err);
+    }
+}
+restoreActiveJob();
 
 urlInput.addEventListener('focus', async () => {
     if (urlInput.value) return;

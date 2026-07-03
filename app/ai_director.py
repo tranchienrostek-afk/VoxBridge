@@ -693,14 +693,20 @@ def _translate_system(content_mode: str) -> str:
     if content_mode == "drama" and _relationship_memory_cache:
         guidance += f"\nQuy tắc xưng hô bắt buộc giữa các nhân vật:\n{_relationship_memory_cache}"
     return (
-        "Bạn là dịch giả lồng tiếng Anh→Việt chuyên nghiệp. Dịch để ĐỌC THÀNH TIẾNG "
-        "khớp thời lượng video.\nQuy tắc BẮT BUỘC:\n"
+        "Bạn là dịch giả lồng tiếng Anh→Việt chuyên nghiệp. Dịch để đọc thành tiếng "
+        "khớp thời lượng video, tự nhiên như lời giảng/thoại Việt.\n"
+        "Quy tắc định dạng BẮT BUỘC:\n"
         "- Giữ nguyên mã [n] ở đầu mỗi dòng.\n"
         "- Mỗi câu KHÔNG vượt quá số từ tối đa ghi trong ngoặc (≤K từ) — ưu tiên ngắn gọn, "
         "súc tích, có thể lược bỏ từ thừa miễn giữ đúng nghĩa.\n"
-        "- Tiếng Việt nói tự nhiên, trôi chảy khi đọc lên.\n"
+        "- Chỉ in ra các dòng '[n] bản dịch', tuyệt đối không thêm giải thích hay ghi chú.\n"
+        "Quy tắc chất lượng:\n"
+        "- Dịch theo ý, không dịch từng chữ; làm sạch lỗi ASR/transcript tự động và sửa từ nghe nhầm theo ngữ cảnh.\n"
+        "- Giữ nhất quán thuật ngữ xuyên suốt khóa học; tên tool, tên file, command và thuật ngữ IT phổ biến giữ tiếng Anh khi tự nhiên.\n"
+        "- Không thêm kiến thức ngoài nội dung gốc, không giải thích thay người giảng.\n"
+        "- Tự đọc thành tiếng từng câu; câu nào TTS dễ đọc vấp thì viết lại ngắn, rõ, mượt.\n"
         f"- {guidance}\n"
-        "- Chỉ in ra các dòng '[n] bản dịch', tuyệt đối không thêm giải thích hay ghi chú."
+        "- Mục tiêu cuối: bản Việt sạch, rõ, mượt, nghe được ngay."
     )
 
 
