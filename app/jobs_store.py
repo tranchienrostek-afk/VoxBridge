@@ -126,6 +126,8 @@ def build_snapshot(job: Any) -> dict:
         "subtitle_file": job_dict.get("subtitle_file"),
         "subtitle_ass_file": job_dict.get("subtitle_ass_file"),
         "subtitle_styled_video_file": job_dict.get("subtitle_styled_video_file"),
+        "presentation_file": job_dict.get("presentation_file"),
+        "combined_file": job_dict.get("combined_file"),
         "run_dir": getattr(job, "run_dir", None),
         "live_sync": job_dict.get("live_sync"),
         "settings": {
@@ -136,6 +138,7 @@ def build_snapshot(job: Any) -> dict:
             "ai_auto": job.ai_auto,
             "auto_translate": job.auto_translate,
             "output_mode": job.output_mode,
+            "create_presentation": getattr(job, "create_presentation", False),
         },
     }
 

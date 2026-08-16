@@ -86,6 +86,11 @@ const subtitleChoiceImportBtn = $('subtitleChoiceImportBtn');
 const videoPlayer = $('videoPlayer');
 const videoSource = $('videoSource');
 const downloadLink = $('downloadLink');
+const presentationPlayer = $('presentationPlayer');
+const presentationSource = $('presentationSource');
+const togglePresentationBtn = $('togglePresentationBtn');
+const exportCombinedBtn = $('exportCombinedBtn');
+const combinedDownloadLink = $('combinedDownloadLink');
 const liveSyncResult = $('liveSyncResult');
 const liveSyncIdText = $('liveSyncIdText');
 const liveSyncAudioPreview = $('liveSyncAudioPreview');
@@ -112,11 +117,14 @@ const retryBtn = $('retryBtn');
 const cancelJobBtn = $('cancelJobBtn');
 const errorMessage = $('errorMessage');
 
-const STAGES = ['downloading', 'transcribing', 'awaiting_translation', 'translating', 'analyzing_characters', 'casting_voices', 'awaiting_cast_review', 'dubbing', 'merging', 'rendering_subtitles', 'done'];
+const STAGES = ['downloading', 'transcribing', 'awaiting_translation', 'translating', 'analyzing_characters', 'casting_voices', 'awaiting_cast_review', 'dubbing', 'merging', 'rendering_subtitles', 'rendering_presentation', 'done'];
 
 let gVoices = [];
 let outputModeTouched = false;
 let selectedCourseId = null;
+let presentationSync = null;
+let currentPresentationJobId = null;
+let combinedPollTimer = null;
 
 const ACTIVE_JOB_STORAGE_KEY = 'udemy-dubber:active-job';
 
@@ -1087,6 +1095,12 @@ dubForm.addEventListener('submit', async (e) => {
         formData.append('create_quiz', createQuizCheck.checked ? 'on' : 'off');
     }
 
+    // Presentation Video Checkbox
+    const createPresentationCheck = $('createPresentationCheck');
+    if (createPresentationCheck && createPresentationCheck.checked) {
+        formData.append('create_presentation', 'on');
+    }
+
     const outputMode = selectedOutputMode();
     const isCourseBatch = outputMode === 'live_sync'
         && processWholeCourseCheck
@@ -1512,6 +1526,164 @@ function showProgress() {
     etaTime.textContent = 'Đang ước tính...';
 }
 
+// Slave `presentationPlayer` to `videoPlayer`: mirrors play/pause/seek/rate,
+// snaps back on drift > 0.3s (adapted from extension/udemy-live-sync/sync-controller.js).
+function createPresentationSync(master, slave) {
+    const DRIFT_THRESHOLD = 0.3;
+    const MONITOR_MS = 750;
+    let intervalId = null;
+    let listeners = [];
+
+    const syncTime = () => { slave.currentTime = master.currentTime; };
+    const syncRate = () => { slave.playbackRate = Number(master.playbackRate) || 1; };
+    const playSlave = () => { syncRate(); syncTime(); slave.play().catch(() => {}); };
+    const pauseSlave = () => { slave.pause(); };
+    const correctDrift = () => {
+        if (master.paused) {
+            if (!slave.paused) pauseSlave();
+            return;
+        }
+        if (Math.abs(slave.currentTime - master.currentTime) > DRIFT_THRESHOLD) syncTime();
+        syncRate();
+        if (slave.paused) slave.play().catch(() => {});
+    };
+
+    function on(el, event, handler) {
+        el.addEventListener(event, handler);
+        listeners.push([el, event, handler]);
+    }
+
+    function attach() {
+        on(master, 'play', playSlave);
+        on(master, 'playing', playSlave);
+        on(master, 'pause', pauseSlave);
+        on(master, 'ended', pauseSlave);
+        on(master, 'seeking', syncTime);
+        on(master, 'seeked', () => { syncTime(); if (!master.paused) playSlave(); });
+        on(master, 'ratechange', syncRate);
+        on(master, 'timeupdate', correctDrift);
+        intervalId = setInterval(correctDrift, MONITOR_MS);
+        if (!master.paused) playSlave();
+    }
+
+    function detach() {
+        listeners.forEach(([el, event, handler]) => el.removeEventListener(event, handler));
+        listeners = [];
+        if (intervalId) clearInterval(intervalId);
+        intervalId = null;
+        pauseSlave();
+    }
+
+    return { attach, detach };
+}
+
+function updateCombinedLink(combinedFile) {
+    if (!combinedDownloadLink) return;
+    if (combinedFile) {
+        const url = `/api/downloads/${encodeURIComponent(combinedFile)}`;
+        combinedDownloadLink.href = url;
+        combinedDownloadLink.download = combinedFile;
+        combinedDownloadLink.classList.remove('hidden');
+    } else {
+        combinedDownloadLink.classList.add('hidden');
+    }
+}
+
+function hidePresentationControls() {
+    const videoPreview = document.querySelector('.video-preview');
+    if (presentationSync) {
+        presentationSync.detach();
+        presentationSync = null;
+    }
+    if (videoPreview) videoPreview.classList.remove('presentation-active');
+    if (presentationPlayer) {
+        presentationPlayer.pause();
+        presentationSource.removeAttribute('src');
+        presentationPlayer.load();
+    }
+    [togglePresentationBtn, exportCombinedBtn, combinedDownloadLink].forEach((el) => {
+        if (el) el.classList.add('hidden');
+    });
+    if (togglePresentationBtn) {
+        const label = togglePresentationBtn.querySelector('.btn-text');
+        if (label) label.textContent = 'Hiện bài trình bày';
+    }
+    if (combinedPollTimer) {
+        clearInterval(combinedPollTimer);
+        combinedPollTimer = null;
+    }
+    currentPresentationJobId = null;
+}
+
+if (togglePresentationBtn) {
+    togglePresentationBtn.addEventListener('click', () => {
+        const videoPreview = document.querySelector('.video-preview');
+        const label = togglePresentationBtn.querySelector('.btn-text');
+        const isActive = videoPreview && videoPreview.classList.contains('presentation-active');
+        if (isActive) {
+            if (presentationSync) presentationSync.detach();
+            if (videoPreview) videoPreview.classList.remove('presentation-active');
+            if (label) label.textContent = 'Hiện bài trình bày';
+        } else {
+            if (videoPreview) videoPreview.classList.add('presentation-active');
+            presentationSync = createPresentationSync(videoPlayer, presentationPlayer);
+            presentationSync.attach();
+            if (label) label.textContent = 'Ẩn bài trình bày';
+        }
+    });
+}
+
+if (exportCombinedBtn) {
+    exportCombinedBtn.addEventListener('click', async () => {
+        if (!currentPresentationJobId) return;
+        const label = exportCombinedBtn.querySelector('.btn-text');
+        exportCombinedBtn.disabled = true;
+        if (label) label.textContent = 'Đang xuất video ghép...';
+
+        const pollStatus = async () => {
+            try {
+                const res = await fetch(`/api/jobs/${currentPresentationJobId}/export-combined`);
+                const data = await res.json();
+                if (data.status === 'done' && data.combined_file) {
+                    if (combinedPollTimer) { clearInterval(combinedPollTimer); combinedPollTimer = null; }
+                    updateCombinedLink(data.combined_file);
+                    exportCombinedBtn.disabled = false;
+                    if (label) label.textContent = 'Xuất video ghép';
+                    toast('Đã xuất video ghép!');
+                } else if (data.status === 'error') {
+                    if (combinedPollTimer) { clearInterval(combinedPollTimer); combinedPollTimer = null; }
+                    exportCombinedBtn.disabled = false;
+                    if (label) label.textContent = 'Xuất video ghép';
+                    toast(data.error || 'Xuất video ghép thất bại.');
+                }
+            } catch (err) {
+                // giu nguyen trang thai dang cho, poll tiep lan sau
+            }
+        };
+
+        try {
+            const res = await fetch(`/api/jobs/${currentPresentationJobId}/export-combined`, { method: 'POST' });
+            const data = await res.json();
+            if (data.status === 'done' && data.combined_file) {
+                updateCombinedLink(data.combined_file);
+                exportCombinedBtn.disabled = false;
+                if (label) label.textContent = 'Xuất video ghép';
+                toast('Đã xuất video ghép!');
+            } else if (data.status === 'error') {
+                exportCombinedBtn.disabled = false;
+                if (label) label.textContent = 'Xuất video ghép';
+                toast(data.error || 'Xuất video ghép thất bại.');
+            } else {
+                combinedPollTimer = setInterval(pollStatus, 2000);
+            }
+        } catch (err) {
+            exportCombinedBtn.disabled = false;
+            if (label) label.textContent = 'Xuất video ghép';
+            toast('Không gọi được API xuất video ghép.');
+        }
+    });
+}
+
 function showResult(data) {
     const container = document.querySelector('.container');
     if (container) container.classList.remove('wide-container');
@@ -1547,6 +1719,7 @@ function showResult(data) {
         [srtDownloadLink, assDownloadLink, styledVideoDownloadLink].forEach((el) => {
             if (el) el.classList.add('hidden');
         });
+        hidePresentationControls();
         return;
     }
 
@@ -1592,6 +1765,20 @@ function showResult(data) {
                 styledVideoDownloadLink.classList.add('hidden');
             }
         }
+
+        // Show presentation-video toggle + export button when available
+        if (data.presentation_file) {
+            presentationSource.src = `/api/downloads/${encodeURIComponent(data.presentation_file)}`;
+            presentationPlayer.load();
+            currentPresentationJobId = data.id;
+            if (togglePresentationBtn) togglePresentationBtn.classList.remove('hidden');
+            if (exportCombinedBtn) exportCombinedBtn.classList.remove('hidden');
+            updateCombinedLink(data.combined_file);
+        } else {
+            hidePresentationControls();
+        }
+    } else {
+        hidePresentationControls();
     }
 }
 
@@ -1655,6 +1842,7 @@ function resetToForm() {
         currentPreviewAudio.pause();
         currentPreviewAudio = null;
     }
+    hidePresentationControls();
 }
 
 newJobBtn.addEventListener('click', resetToForm);
@@ -1841,6 +2029,7 @@ async function redoJob(jobId) {
         if (settings.content_mode) formData.append('content_mode', settings.content_mode);
         if (settings.ai_auto) formData.append('ai_auto', 'on');
         if (settings.auto_translate) formData.append('auto_translate', 'on');
+        if (settings.create_presentation) formData.append('create_presentation', 'on');
         // Udemy can needs cookies again — reuse whichever cookie_ref the form already has.
         if (typeof currentCookieRef !== 'undefined' && currentCookieRef) {
             formData.append('cookie_ref', currentCookieRef);

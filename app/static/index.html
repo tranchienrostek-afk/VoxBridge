@@ -264,6 +264,12 @@
                     <label for="createQuizCheck">📝 Tự động tạo câu hỏi trắc nghiệm (AI Quiz)</label>
                 </div>
 
+                <!-- Presentation Video Checkbox -->
+                <div class="checkbox-group checkbox-spaced">
+                    <input type="checkbox" id="createPresentationCheck" name="create_presentation" value="on">
+                    <label for="createPresentationCheck">🖼 Tạo video bài trình bày (slide đồng bộ theo lời thoại)</label>
+                </div>
+
                 <!-- Manual controls (ẩn khi AI auto bật) -->
                 <div class="input-group output-mode-box">
                     <label>Che do dau ra</label>
@@ -669,6 +675,11 @@
                             <div class="stage-label">🔤 Phụ đề</div>
                         </div>
                         <div class="pipeline-connector"></div>
+                        <div class="pipeline-stage" data-stage="rendering_presentation">
+                            <div class="stage-dot"></div>
+                            <div class="stage-label">🖼 Trình bày</div>
+                        </div>
+                        <div class="pipeline-connector"></div>
                         <div class="pipeline-stage" data-stage="done">
                             <div class="stage-dot"></div>
                             <div class="stage-label">✅ Xong</div>
@@ -849,6 +860,9 @@
                     <source id="videoSource" type="video/mp4">
                     Trình duyệt không hỗ trợ video.
                 </video>
+                <video id="presentationPlayer" muted playsinline preload="metadata">
+                    <source id="presentationSource" type="video/mp4">
+                </video>
             </div>
 
             <div class="result-actions">
@@ -868,6 +882,18 @@
                 <a id="styledVideoDownloadLink" class="btn-secondary hidden" href="#" download>
                     <span class="btn-icon" aria-hidden="true">🎬</span>
                     <span class="btn-text">Tải video có burn-in phụ đề</span>
+                </a>
+                <button class="btn-secondary hidden" id="togglePresentationBtn">
+                    <span class="btn-icon" aria-hidden="true">🖼</span>
+                    <span class="btn-text">Hiện bài trình bày</span>
+                </button>
+                <button class="btn-secondary hidden" id="exportCombinedBtn">
+                    <span class="btn-icon" aria-hidden="true">🎬</span>
+                    <span class="btn-text">Xuất video ghép</span>
+                </button>
+                <a id="combinedDownloadLink" class="btn-secondary hidden" href="#" download>
+                    <span class="btn-icon" aria-hidden="true">💾</span>
+                    <span class="btn-text">Tải video ghép</span>
                 </a>
                 <button class="btn-secondary" id="newJobBtn">
                     <span class="btn-icon" aria-hidden="true">➕</span>

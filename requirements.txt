@@ -14,3 +14,4 @@ onnxruntime
 soundfile
 openai>=1.40
 python-dotenv>=1.0
+playwright>=1.40

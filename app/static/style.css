@@ -1402,6 +1402,21 @@ select option { background: var(--surface-solid); color: var(--text-1); }
 
 .video-preview video { width: 100%; display: block; }
 
+#presentationPlayer { display: none; }
+
+.video-preview.presentation-active {
+    display: flex;
+    gap: var(--space-3);
+    align-items: flex-start;
+}
+.video-preview.presentation-active video { width: 50%; }
+.video-preview.presentation-active #presentationPlayer { display: block; }
+
+@media (max-width: 900px) {
+    .video-preview.presentation-active { flex-direction: column; }
+    .video-preview.presentation-active video { width: 100%; }
+}
+
 .result-actions {
     display: flex;
     gap: var(--space-3);

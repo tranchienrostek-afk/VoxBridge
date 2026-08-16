@@ -264,6 +264,43 @@ def test_delete_recent_job_removes_snapshot_index_and_output_files(monkeypatch, 
     assert not os.path.exists(cookies_file)
 
 
+def test_delete_recent_job_removes_presentation_and_combined_artifacts(monkeypatch, tmp_path):
+    output_dir = str(tmp_path / "output")
+    downloads_dir = str(tmp_path / "downloads")
+    cookies_dir = str(tmp_path / "cookies")
+    monkeypatch.setattr(main, "OUTPUT_DIR", output_dir)
+    monkeypatch.setattr(main, "DOWNLOADS_DIR", downloads_dir)
+    monkeypatch.setattr(main, "COOKIES_DIR", cookies_dir)
+
+    job = _make_job("job-present-delete")
+    job.video_filename = "job-present-delete_vi.mp4"
+    job.presentation_filename = "job-present-delete_vi_present.mp4"
+    job.combined_filename = "job-present-delete_vi_combined.mp4"
+    job.update("done", 100, "Xong")
+    jobs_store.save_job_snapshot(output_dir, job)
+
+    os.makedirs(output_dir, exist_ok=True)
+    paths = {
+        name: os.path.join(output_dir, name)
+        for name in (
+            "job-present-delete_vi.mp4",
+            "job-present-delete_vi_present.mp4",
+            "job-present-delete_vi_present.json",
+            "job-present-delete_vi_combined.mp4",
+        )
+    }
+    for path in paths.values():
+        with open(path, "wb") as f:
+            f.write(b"x")
+
+    response = client.post("/api/jobs/history/job-present-delete/delete")
+    assert response.status_code == 200
+    assert response.json()["deleted"] is True
+
+    for path in paths.values():
+        assert not os.path.exists(path)
+
+
 def test_delete_recent_job_refuses_while_job_is_live(monkeypatch, tmp_path):
     output_dir = str(tmp_path / "output")
     monkeypatch.setattr(main, "OUTPUT_DIR", output_dir)

@@ -146,6 +146,31 @@ def test_recent_jobs_dashboard_lists_and_can_redo_interrupted_jobs():
     assert "formData.append('url', snapshot.source_url || snapshot.url)" in script
 
 
+def test_presentation_video_ui_is_wired():
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    script = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+
+    assert 'id="createPresentationCheck"' in html
+    assert 'name="create_presentation"' in html
+    assert 'id="presentationPlayer"' in html
+    assert 'id="presentationSource"' in html
+    assert 'id="togglePresentationBtn"' in html
+    assert 'id="exportCombinedBtn"' in html
+    assert 'id="combinedDownloadLink"' in html
+    assert 'data-stage="rendering_presentation"' in html
+
+    assert "createPresentationCheck" in script
+    assert "formData.append('create_presentation', 'on')" in script
+    assert "'rendering_presentation'" in script
+    assert "function createPresentationSync" in script
+    assert "presentation-active" in script
+    assert "export-combined" in script
+
+    assert ".presentation-active" in css
+    assert "#presentationPlayer" in css
+
+
 def test_learning_scores_dashboard_is_wired():
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     script = (STATIC_DIR / "app.js").read_text(encoding="utf-8")

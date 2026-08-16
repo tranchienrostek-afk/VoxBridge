@@ -71,3 +71,26 @@ def test_build_snapshot_captures_live_sync_metadata_when_present(tmp_path):
     snapshot = jobs_store.build_snapshot(job)
     assert snapshot["live_sync"]["sync_id"] == "ud_1_abc"
     assert snapshot["settings"]["output_mode"] == "live_sync"
+
+
+def test_build_snapshot_captures_presentation_and_combined_files(tmp_path):
+    job = _make_job()
+    job.presentation_filename = "lecture_vi_present.mp4"
+    job.combined_filename = "lecture_vi_combined.mp4"
+    job.create_presentation = True
+    job.update("done", 100, "Hoan thanh!")
+
+    snapshot = jobs_store.build_snapshot(job)
+    assert snapshot["presentation_file"] == "lecture_vi_present.mp4"
+    assert snapshot["combined_file"] == "lecture_vi_combined.mp4"
+    assert snapshot["settings"]["create_presentation"] is True
+
+
+def test_build_snapshot_presentation_fields_default_to_none(tmp_path):
+    job = _make_job()
+    job.update("done", 100, "Hoan thanh!")
+
+    snapshot = jobs_store.build_snapshot(job)
+    assert snapshot["presentation_file"] is None
+    assert snapshot["combined_file"] is None
+    assert snapshot["settings"]["create_presentation"] is False

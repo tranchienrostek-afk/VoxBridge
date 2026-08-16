@@ -1183,6 +1183,143 @@ async def test_dub_video_skips_internal_realign_when_segments_passed_by_caller(m
     assert all("packed_from" not in seg for seg in captured["segments"])
 
 
+def _write_silent_wav(path, duration_ms=2000, frame_rate=24000):
+    import wave
+    n_frames = int(frame_rate * duration_ms / 1000)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(frame_rate)
+        w.writeframes(b"\x00\x00" * n_frames)
+
+
+def _patch_dub_video_through_merge(monkeypatch):
+    """Lets dub_video() run all the way past the ffmpeg merge step (so
+    `os.path.exists(output_path)` is True and the subtitle/presentation hooks
+    execute) using a REAL pydub AudioSegment — unlike `_patch_dub_video_io`,
+    which fakes AudioSegment entirely and only needs to survive up to the
+    synthesize_tts_parallel() call. Every faked ffmpeg call just writes a
+    stand-in file at its own output path (cmd[-1])."""
+    from app import dubbing
+
+    class _FakeCompletedProcess:
+        returncode = 0
+
+    def fake_run_subprocess_tracked(cmd, active_subprocesses=None, **kwargs):
+        out = cmd[-1]
+        if out.endswith(".wav"):
+            _write_silent_wav(out, duration_ms=2000)
+        else:
+            with open(out, "wb") as f:
+                f.write(b"fake-mp4-bytes")
+        return _FakeCompletedProcess()
+
+    monkeypatch.setattr(dubbing, "run_subprocess_tracked", fake_run_subprocess_tracked)
+    monkeypatch.setattr(dubbing, "warm_vieneu_pool", lambda: None)
+    monkeypatch.setattr(dubbing.prosody, "build_context", lambda *a, **kw: None)
+
+    async def fake_synthesize_tts_parallel(segs, trans, *args, **kwargs):
+        return []
+
+    monkeypatch.setattr(dubbing, "synthesize_tts_parallel", fake_synthesize_tts_parallel)
+
+
+@pytest.mark.asyncio
+async def test_dub_video_invokes_presentation_hook_when_enabled(monkeypatch, tmp_path):
+    """create_presentation=True must call app.presentation.generate_presentation
+    with the final segments/translations/output video, and merge its returned
+    presentation_file/presentation_plan_file into the 'done' emit meta."""
+    from app import dubbing, presentation as presentation_module
+
+    work_dir = str(tmp_path)
+    output_path = os.path.join(work_dir, "out.mp4")
+    _patch_dub_video_through_merge(monkeypatch)
+
+    captured: dict = {}
+
+    async def fake_generate_presentation(**kwargs):
+        captured.update(kwargs)
+        return {
+            "presentation_file": "out_present.mp4",
+            "presentation_plan_file": "out_present.json",
+            "error": None,
+        }
+
+    monkeypatch.setattr(presentation_module, "generate_presentation", fake_generate_presentation)
+
+    emitted = []
+
+    async def progress_cb(stage, pct, msg, meta=None):
+        emitted.append((stage, pct, msg, meta or {}))
+
+    segments = [
+        {"start": 0.0, "end": 1.0, "text": "Hello there"},
+        {"start": 1.0, "end": 2.0, "text": "Welcome back"},
+    ]
+    translations = ["Xin chao", "Chao mung tro lai"]
+
+    success = await dubbing.dub_video(
+        video_path="fake_video.mp4",
+        output_path=output_path,
+        ffmpeg_exe="ffmpeg",
+        segments=segments,
+        translations=translations,
+        work_dir=work_dir,
+        progress_callback=progress_cb,
+        create_presentation=True,
+    )
+
+    assert success is True
+    # dub_video deep-copies `segments` and stamps an "idx" key onto each entry
+    # before this point, so compare on the fields that matter instead of
+    # exact dict equality against the caller's original (unstamped) list.
+    got_segments = captured.get("segments")
+    assert got_segments is not None
+    assert [{"start": s["start"], "end": s["end"], "text": s["text"]} for s in got_segments] == segments
+    assert captured.get("output_video") == output_path
+    assert captured.get("work_dir") == work_dir
+
+    done_events = [e for e in emitted if e[0] == "done"]
+    assert done_events, "done event was never emitted"
+    done_meta = done_events[-1][3]
+    assert done_meta.get("presentation_file") == "out_present.mp4"
+    assert done_meta.get("presentation_plan_file") == "out_present.json"
+
+
+@pytest.mark.asyncio
+async def test_dub_video_skips_presentation_hook_when_disabled(monkeypatch, tmp_path):
+    """create_presentation=False (the default) must never call generate_presentation."""
+    from app import dubbing, presentation as presentation_module
+
+    work_dir = str(tmp_path)
+    output_path = os.path.join(work_dir, "out.mp4")
+    _patch_dub_video_through_merge(monkeypatch)
+
+    called = {"n": 0}
+
+    async def fake_generate_presentation(**kwargs):
+        called["n"] += 1
+        return {"presentation_file": None, "presentation_plan_file": None, "error": None}
+
+    monkeypatch.setattr(presentation_module, "generate_presentation", fake_generate_presentation)
+
+    segments = [{"start": 0.0, "end": 1.0, "text": "Hello there"}]
+    translations = ["Xin chao"]
+
+    success = await dubbing.dub_video(
+        video_path="fake_video.mp4",
+        output_path=output_path,
+        ffmpeg_exe="ffmpeg",
+        segments=segments,
+        translations=translations,
+        work_dir=work_dir,
+        create_presentation=False,
+    )
+
+    assert success is True
+    assert called["n"] == 0
+
+
 @pytest.mark.asyncio
 async def test_synthesize_tts_parallel_non_auto_does_not_touch_translations_out(monkeypatch):
     """translations_out không bị thay đổi khi auto_translate=False."""

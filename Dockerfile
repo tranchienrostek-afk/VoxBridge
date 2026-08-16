@@ -22,6 +22,9 @@ RUN python -c "import whisper; whisper.load_model('small')"
 # Pre-download VieNeu TTS model to avoid download at runtime
 RUN python -c "from vieneu import Vieneu; Vieneu()"
 
+# Chromium for Playwright (renders presentation-video slides to PNG)
+RUN playwright install --with-deps chromium
+
 # Copy application code
 COPY app/ ./app/
 

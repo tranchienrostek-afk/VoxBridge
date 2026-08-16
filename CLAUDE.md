@@ -259,11 +259,56 @@ several anchor cues and then cutting the resulting WAV at detected silence gaps 
 align with the internal punctuation boundaries — keeps prosody continuity across a
 long spoken sentence while still anchoring each clause to the timeline separately.
 - Jobs live in an **in-memory `jobs` dict** (lost on restart); `run_job` is launched with `asyncio.create_task`.
-- A `Job` carries `status` through `queued → downloading → transcribing → awaiting_translation → translating → dubbing → merging → done|error` plus a `progress` 0–100 and a `logs` list.
+- A `Job` carries `status` through `queued → downloading → transcribing → awaiting_translation → translating → dubbing → merging → rendering_subtitles → rendering_presentation → done|error` plus a `progress` 0–100 and a `logs` list.
 - **`awaiting_translation`**: when not using auto-translate, the job pauses here. The web UI shows a translation panel with the English transcript for copy, a prompt hint, and a textarea to paste the Vietnamese translation. `POST /api/jobs/{id}/translation` resumes the job.
 - **Progress percentage is split by stage** across the pipeline (download 5–40%, transcribe 42–55%, translate/TTS 56–85%, overlay 86–90%, merge 92–100%).
 - SSE endpoint `/api/jobs/{id}/stream` replays `logs` and emits a `complete` event on terminal states. `Job._event` (an `asyncio.Event`) wakes the stream on each update.
 - `to_dict()` exposes the output as `output_file` = the **basename** (`video_filename`), which the frontend passes to `/api/downloads/{filename}` (served from `OUTPUT_DIR`).
+
+### Presentation video (2026-08-16)
+
+Optional feature: tick "🖼 Tạo video bài trình bày" (`create_presentation` form
+field) when creating a dub job to also generate a synced slide-deck video
+alongside the dubbed `_vi.mp4`.
+
+- **`app/presentation.py`** — the whole feature lives here. `generate_slide_plan()`
+  asks `ai_client.chat_json` (chunked at `AI_CHUNK_MAX_CUES` cues per call) to
+  group cues into "slides" (title + 2–5 bullets, 15–45s each); `validate_and_repair_plan()`
+  clamps/repairs the AI's cue-index output and auto-fills any uncovered cue
+  range with `build_fallback_plan()` (pure rule-based grouping — also the
+  entire fallback when AI is unavailable). `build_timeline()` turns a plan
+  into `(variant_key, duration_s)` entries that exactly cover
+  `[0, video_duration_s]`, one variant per (slide, active-bullet) combo, with
+  short gaps (<1s) keeping the previous highlight to avoid flicker.
+  `render_variants_to_pngs()` (Playwright, optional import — missing
+  package/Chromium just skips the feature with a Vietnamese log line, the job
+  never fails) screenshots one PNG per variant with content-hash dedup, then
+  `assemble_presentation_video()` runs the bundled ffmpeg over a concat-demuxer
+  file to produce `<stem>_present.mp4` (1280×720, CFR 25fps) directly in
+  `OUTPUT_DIR`, alongside a `<stem>_present.json` plan file.
+- **Pipeline hook**: `app/dubbing.py::dub_video()` calls `generate_presentation()`
+  right after the subtitle-artifacts block (both segments and final
+  translations are guaranteed in scope there in every branch, unlike in
+  `app/main.py`), before the `done` emit — mirrors the existing
+  `subtitle_styled_video_file` precedent. `create_presentation` is a `dub_video`
+  kwarg wired through all 4 call sites in `main.py`'s `run_job`.
+- **live_sync jobs never get a presentation video** — `create_presentation` is
+  forced `False` at job-creation time when `output_mode == "live_sync"`, and
+  the live_sync branch returns before `dub_video` is ever called anyway
+  (belt-and-suspenders).
+- **Player UX**: result card gets a "Hiện bài trình bày" toggle — when on, the
+  main dubbed `<video>` and a second muted `<video id="presentationPlayer">`
+  go side-by-side (`.video-preview.presentation-active`), JS-synced
+  (`createPresentationSync` in `app.js`, adapted from
+  `extension/udemy-live-sync/sync-controller.js`'s drift-correction loop:
+  0.3s threshold, 750ms poll). "Xuất video ghép" hits
+  `POST /api/jobs/{id}/export-combined` (`app/routes_presentation.py`) which
+  hstacks the two videos via ffmpeg into `<stem>_combined.mp4`; idempotent
+  (returns immediately if the file already exists) and poll-based on the
+  frontend since a long lecture's re-encode can take minutes.
+- Playwright is a new dependency (`requirements.txt`, `Dockerfile` runs
+  `playwright install --with-deps chromium`); on Windows dev machines run
+  `python -m playwright install chromium` once after `pip install -r requirements.txt`.
 
 ## Dependencies
 

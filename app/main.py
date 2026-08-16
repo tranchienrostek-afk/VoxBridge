@@ -281,6 +281,9 @@ app.include_router(_jobs_history_router)
 from app.routes_learning import router as _learning_router  # noqa: E402
 app.include_router(_learning_router)
 
+from app.routes_presentation import router as _presentation_router  # noqa: E402
+app.include_router(_presentation_router)
+
 
 class Job:
     def __init__(
@@ -307,6 +310,7 @@ class Job:
         output_mode: str = "video",
         force_rebuild_live_sync: bool = False,
         create_quiz: bool = True,
+        create_presentation: bool = False,
     ):
         self.id = job_id
         self.download_url = url
@@ -315,6 +319,9 @@ class Job:
         self.output_mode = output_mode
         self.force_rebuild_live_sync = force_rebuild_live_sync
         self.create_quiz = create_quiz
+        self.create_presentation = create_presentation
+        self.presentation_filename: Optional[str] = None
+        self.combined_filename: Optional[str] = None
         self.cookies_file = cookies_file
         self.browser_name = browser_name
         self.user_agent = user_agent
@@ -434,6 +441,8 @@ class Job:
             "subtitle_file": self.subtitle_filename or self.metrics.get("srt_file"),
             "subtitle_ass_file": self.subtitle_ass_filename or self.metrics.get("ass_file"),
             "subtitle_styled_video_file": self.subtitle_styled_video_filename or self.metrics.get("styled_video_file"),
+            "presentation_file": self.presentation_filename or self.metrics.get("presentation_file"),
+            "combined_file": self.combined_filename or self.metrics.get("combined_file"),
             "error": self.error,
             "logs": self.logs,
             "multi_voice_cast": self.multi_voice_cast,
@@ -1787,6 +1796,7 @@ async def run_job(job: Job):
                     segments=segments,
                     timer=_timer,
                     job=job,
+                    create_presentation=job.create_presentation,
                 )
             else:
                 # ── Không có phụ đề/cache: cần audio→Whisper nên không overlap được ──
@@ -1819,6 +1829,7 @@ async def run_job(job: Job):
                     subtitle_options=job.subtitle_options,
                     job=job,
                     timer=_timer,
+                    create_presentation=job.create_presentation,
                 )
 
         elif segments:
@@ -1941,6 +1952,7 @@ async def run_job(job: Job):
                 segments=segments,
                 timer=_timer,
                 job=job,
+                create_presentation=job.create_presentation,
             )
 
         else:
@@ -1993,6 +2005,7 @@ async def run_job(job: Job):
                 subtitle_options=job.subtitle_options,
                 job=job,
                 timer=_timer,
+                create_presentation=job.create_presentation,
             )
 
 
@@ -2007,6 +2020,8 @@ async def run_job(job: Job):
                 job.subtitle_ass_filename = job.metrics["ass_file"]
             if job.metrics.get("styled_video_file"):
                 job.subtitle_styled_video_filename = job.metrics["styled_video_file"]
+            if job.metrics.get("presentation_file"):
+                job.presentation_filename = job.metrics["presentation_file"]
             job.update("done", 100, f"Hoan thanh! Video: {output_filename}")
             # Persist TTS quality events (fallback/retake records) next to the
             # output BEFORE cleanup wipes run_dir, so voice-drift complaints stay
@@ -2443,6 +2458,7 @@ async def create_job(
     output_mode: Optional[str] = Form(None),
     force_rebuild_live_sync: Optional[str] = Form(None),
     create_quiz: Optional[str] = Form(None),
+    create_presentation: Optional[str] = Form(None),
 ):
     """Create a new dubbing job."""
     import os
@@ -2586,6 +2602,7 @@ async def create_job(
         is_multi_voice = True
         
     fb_voice = voice_fallback or "Ngọc Linh"
+    wants_presentation = create_presentation in ("on", "true", "1", True)
 
     job = Job(
         job_id, raw_url, cookies_file, user_agent=user_agent, source=source,
@@ -2602,6 +2619,7 @@ async def create_job(
         output_mode=chosen_output_mode,
         force_rebuild_live_sync=force_rebuild_live_sync in ("on", "true", "1", True),
         create_quiz=create_quiz != "off",
+        create_presentation=wants_presentation and chosen_output_mode == "video",
     )
     jobs[job_id] = job
 

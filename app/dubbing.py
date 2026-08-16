@@ -699,6 +699,7 @@ async def dub_video(
     job: Optional[Any] = None,
     segments: Optional[list[dict]] = None,
     timer: Optional[StageTimer] = None,
+    create_presentation: bool = False,
 ) -> bool:
     """
     Full dubbing pipeline: extract audio → transcribe → translate → TTS → merge.
@@ -1370,12 +1371,48 @@ async def dub_video(
                 except Exception as _sub_err:
                     print(f"[SUBTITLE] Lỗi tạo phụ đề (bỏ qua): {_sub_err}", flush=True)
 
+            # ─── Video bài trình bày (slide đồng bộ theo cue) ──────────────────
+            _present_meta: dict = {}
+            if create_presentation:
+                try:
+                    from app.presentation import generate_presentation
+                    await emit(
+                        "rendering_presentation", 98,
+                        "Đang tạo video bài trình bày (slide đồng bộ theo phụ đề)...",
+                    )
+                    _pr = await generate_presentation(
+                        segments=segments,
+                        translations=_final_trans,
+                        output_video=output_path,
+                        work_dir=work_dir,
+                        ffmpeg_exe=ffmpeg_exe,
+                        active_subprocesses=getattr(job, "active_subprocesses", None),
+                    )
+                    if _pr.get("presentation_file"):
+                        _present_meta["presentation_file"] = _pr["presentation_file"]
+                        _present_meta["presentation_plan_file"] = _pr.get("presentation_plan_file")
+                        await emit(
+                            "rendering_presentation", 99,
+                            f"Đã tạo video bài trình bày: {_pr['presentation_file']}",
+                            _present_meta,
+                        )
+                    elif _pr.get("error"):
+                        _present_meta["presentation_error"] = _pr["error"]
+                        await emit(
+                            "rendering_presentation", 99,
+                            f"Bỏ qua video bài trình bày: {_pr['error']}",
+                            _present_meta,
+                        )
+                except Exception as _pr_err:
+                    print(f"[PRESENT] Lỗi tạo video bài trình bày (bỏ qua): {_pr_err}", flush=True)
+
             await emit(
                 "done", 100,
                 f"Hoàn thành! Video: {os.path.basename(output_path)}",
                 {
                     "srt_file": os.path.basename(srt_path) if srt_path else None,
                     **_sub_meta,
+                    **_present_meta,
                 },
             )
             # Persist stage timings before cleanup wipes work_dir.

@@ -154,7 +154,10 @@ async def delete_recent_job(job_id: str):
     if snapshot is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    for field in ("output_file", "subtitle_file", "subtitle_ass_file", "subtitle_styled_video_file"):
+    for field in (
+        "output_file", "subtitle_file", "subtitle_ass_file", "subtitle_styled_video_file",
+        "presentation_file", "combined_file",
+    ):
         filename = snapshot.get(field)
         if not filename:
             continue
@@ -165,9 +168,15 @@ async def delete_recent_job(job_id: str):
 
     output_file = snapshot.get("output_file") or ""
     if output_file.endswith("_vi.mp4"):
-        events_filename = output_file.rsplit(".", 1)[0] + ".tts_quality_events.jsonl"
+        stem = output_file.rsplit(".", 1)[0]
+        events_filename = stem + ".tts_quality_events.jsonl"
         try:
             os.remove(os.path.join(OUTPUT_DIR, events_filename))
+        except OSError:
+            pass
+        present_plan_filename = stem + "_present.json"
+        try:
+            os.remove(os.path.join(OUTPUT_DIR, present_plan_filename))
         except OSError:
             pass
 
