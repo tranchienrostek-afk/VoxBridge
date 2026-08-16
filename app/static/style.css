@@ -544,6 +544,17 @@ select option { background: var(--surface-solid); color: var(--text-1); }
     margin-bottom: 0 !important;
 }
 
+.checkbox-group input[type="checkbox"]:disabled,
+.checkbox-group input[type="radio"]:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+.checkbox-group input[type="checkbox"]:disabled + label,
+.checkbox-group input[type="radio"]:disabled + label {
+    cursor: not-allowed;
+    opacity: 0.6;
+}
+
 .checkbox-spaced { margin-bottom: var(--space-4); }
 .checkbox-stack { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-1); }
 .checkbox-stack.hidden { display: none; }

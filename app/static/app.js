@@ -91,6 +91,8 @@ const presentationSource = $('presentationSource');
 const togglePresentationBtn = $('togglePresentationBtn');
 const exportCombinedBtn = $('exportCombinedBtn');
 const combinedDownloadLink = $('combinedDownloadLink');
+const createPresentationCheck = $('createPresentationCheck');
+const presentationLiveSyncHint = $('presentationLiveSyncHint');
 const liveSyncResult = $('liveSyncResult');
 const liveSyncIdText = $('liveSyncIdText');
 const liveSyncAudioPreview = $('liveSyncAudioPreview');
@@ -481,6 +483,13 @@ function updateOutputModeState() {
     }
     if (!isLiveSync && processWholeCourseCheck) {
         processWholeCourseCheck.checked = false;
+    }
+    if (createPresentationCheck) {
+        createPresentationCheck.disabled = isLiveSync;
+        if (isLiveSync) createPresentationCheck.checked = false;
+    }
+    if (presentationLiveSyncHint) {
+        presentationLiveSyncHint.style.display = isLiveSync ? '' : 'none';
     }
     if (submitBtn) {
         const text = submitBtn.querySelector('.btn-text');
@@ -1096,8 +1105,7 @@ dubForm.addEventListener('submit', async (e) => {
     }
 
     // Presentation Video Checkbox
-    const createPresentationCheck = $('createPresentationCheck');
-    if (createPresentationCheck && createPresentationCheck.checked) {
+    if (createPresentationCheck && createPresentationCheck.checked && !createPresentationCheck.disabled) {
         formData.append('create_presentation', 'on');
     }
 

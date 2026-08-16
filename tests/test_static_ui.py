@@ -171,6 +171,23 @@ def test_presentation_video_ui_is_wired():
     assert "#presentationPlayer" in css
 
 
+def test_presentation_checkbox_disabled_in_live_sync_mode():
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    script = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+
+    assert 'id="presentationLiveSyncHint"' in html
+
+    match = re.search(
+        r"function updateOutputModeState\(\)\s*\{(.*?)\n\}",
+        script,
+        re.DOTALL,
+    )
+    assert match, "updateOutputModeState function body not found"
+    body = match.group(1)
+    assert "createPresentationCheck.disabled = isLiveSync" in body
+    assert "presentationLiveSyncHint" in body
+
+
 def test_learning_scores_dashboard_is_wired():
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     script = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
