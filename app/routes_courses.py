@@ -52,7 +52,7 @@ async def create_or_resume_course(
     from app.cookies import is_udemy_url
     from app.dub_helpers import list_preset_voices
     from app.main import COOKIES_DIR, MAX_COOKIE_UPLOAD_BYTES, OUTPUT_DIR, BASE_DIR, cookie_refs
-    from app.course_batch import run_course_batch
+    from app.course_batch import course_batch_tasks, run_course_batch, running_course_batches, track_course_batch_task
 
     raw_url = (course_url or "").strip()
     if not raw_url:
@@ -150,7 +150,12 @@ async def create_or_resume_course(
         )
         course_batches.save_course_batch(OUTPUT_DIR, state)
 
-    asyncio.create_task(run_course_batch(OUTPUT_DIR, BASE_DIR, course_id, cookie_refs))
+    existing_task = course_batch_tasks.get(course_id)
+    if course_id in running_course_batches or (existing_task and not existing_task.done()):
+        return course_batches.load_course_batches_index(OUTPUT_DIR).get(course_id)
+
+    task = asyncio.create_task(run_course_batch(OUTPUT_DIR, BASE_DIR, course_id, cookie_refs))
+    track_course_batch_task(course_id, task)
 
     return course_batches.load_course_batches_index(OUTPUT_DIR).get(course_id)
 
@@ -181,13 +186,30 @@ async def get_course_detail(course_id: str):
 @router.post("/api/courses/{course_id}/resume")
 async def resume_course(course_id: str):
     from app.main import OUTPUT_DIR, BASE_DIR, cookie_refs
-    from app.course_batch import run_course_batch, running_course_batches
+    from app.course_batch import course_batch_tasks, run_course_batch, running_course_batches, track_course_batch_task
 
     state = course_batches.load_course_batch(OUTPUT_DIR, course_id)
     if state is None:
         raise HTTPException(status_code=404, detail="Course not found")
-    if course_id in running_course_batches:
+    existing_task = course_batch_tasks.get(course_id)
+    if course_id in running_course_batches or (existing_task and not existing_task.done()):
         raise HTTPException(status_code=409, detail="Course batch is already running")
 
-    asyncio.create_task(run_course_batch(OUTPUT_DIR, BASE_DIR, course_id, cookie_refs))
+    task = asyncio.create_task(run_course_batch(OUTPUT_DIR, BASE_DIR, course_id, cookie_refs))
+    track_course_batch_task(course_id, task)
     return course_batches.load_course_batches_index(OUTPUT_DIR).get(course_id)
+
+
+@router.post("/api/courses/{course_id}/batch/cancel")
+async def cancel_course_batch(course_id: str):
+    """Cancel a running course batch. Mirrors /api/jobs/{id}/cancel's
+    response contract for consistency, though — unlike single jobs — there is
+    no persistent registry to 404 against for a never-started course_id, so
+    an unknown id simply falls into the "inactive" branch below."""
+    from app.course_batch import course_batch_tasks
+
+    task = course_batch_tasks.get(course_id)
+    if task and not task.done():
+        task.cancel()
+        return {"status": "cancelling", "message": "Đang hủy tiến trình xử lý khóa học..."}
+    return {"status": "inactive", "message": "Không có tiến trình nào đang chạy cho khóa học này."}

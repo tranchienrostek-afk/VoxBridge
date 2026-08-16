@@ -8,6 +8,7 @@ constructing a synthetic, unregistered `Job` per lecture.
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 
 from app import course_batches
@@ -15,6 +16,21 @@ from app import live_sync as _live_sync
 from app.run_context import cleanup_run_dir, create_run_dir
 
 running_course_batches: set[str] = set()
+# Task references for running batches, so a course-batch can actually be
+# cancelled (POST /api/courses/{course_id}/batch/cancel) — running_course_batches
+# above is only a re-entrancy dedupe guard, not a cancellation handle.
+course_batch_tasks: dict[str, asyncio.Task] = {}
+
+
+def track_course_batch_task(course_id: str, task: asyncio.Task) -> asyncio.Task:
+    course_batch_tasks[course_id] = task
+
+    def _forget(done_task: asyncio.Task, cid: str = course_id) -> None:
+        if course_batch_tasks.get(cid) is done_task:
+            course_batch_tasks.pop(cid, None)
+
+    task.add_done_callback(_forget)
+    return task
 
 
 def _resolve_cookie_info(cookie_ref: Optional[str], cookie_refs: dict) -> tuple[Optional[str], Optional[str]]:
@@ -104,6 +120,23 @@ async def run_course_batch(output_dir: str, base_dir: str, course_id: str, cooki
                         output_dir, course_id, lecture["lecture_id"], "error",
                         error=job.error or job.message or "Khong ro nguyen nhan loi",
                     )
+            except asyncio.CancelledError:
+                # Unlike the single-job path (run_job in main.py), this batch's
+                # own Task has no /cancel-endpoint-side kill — cancelling here
+                # is the only place that can stop a still-running yt-dlp/ffmpeg
+                # subprocess for the CURRENT lecture before cleanup_run_dir
+                # below deletes the directory it's writing into.
+                from app.main import _kill_job_subprocesses
+                _kill_job_subprocesses(job)
+                course_batches.set_lecture_status(
+                    output_dir,
+                    course_id,
+                    lecture["lecture_id"],
+                    "pending",
+                    error="Da huy boi nguoi dung",
+                    course_status="pending",
+                )
+                raise
             except Exception as exc:  # a single lecture's failure must not abort the batch
                 course_batches.set_lecture_status(
                     output_dir, course_id, lecture["lecture_id"], "error", error=str(exc)

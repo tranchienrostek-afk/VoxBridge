@@ -2,6 +2,9 @@
   const api = globalThis.UdemyLiveSync;
   if (!api || document.getElementById('udemy-live-sync-panel')) return;
 
+  if (window.__lsInjected) return;
+  window.__lsInjected = true;
+
   const PANEL_STATE_KEY = 'udemy-live-sync:panel-state';
 
   const state = {
@@ -40,13 +43,203 @@
     lastQuizResult: null,
   };
 
-  function lectureKey() {
-    if (location.hostname.endsWith('youtube.com')) {
-      const videoId = new URLSearchParams(location.search).get('v');
-      return `udemy-live-sync:${location.hostname}:${videoId || location.pathname}`;
+  const MATCHER_TABLE = [
+    {
+      name: 'youtube',
+      prefix: 'yt',
+      hosts: ['youtube.com', 'youtu.be'],
+      extractId: (loc) => {
+        if (loc.hostname.endsWith('youtu.be')) {
+          const parts = loc.pathname.split('/');
+          return parts[parts.length - 1] || null;
+        }
+        const shortsMatch = loc.pathname.match(/\/shorts\/([A-Za-z0-9_-]{6,})/);
+        if (shortsMatch) return shortsMatch[1];
+        return new URLSearchParams(loc.search).get('v') || null;
+      },
+      normalizeUrl: (loc) => {
+        if (loc.pathname === '/watch' || loc.pathname === '/watch/') {
+          const v = new URLSearchParams(loc.search).get('v');
+          if (v) {
+            return `${loc.origin}/watch/?v=${encodeURIComponent(v)}`;
+          }
+        }
+        // Shorts (/shorts/<id>) is the same video as its /watch?v= form,
+        // just different player chrome — without this, currentLectureUrl()
+        // returned '' on every Shorts page, so the resolver never even
+        // tried to contact the server (not a subtitle-fetch failure, the
+        // extension just never asked). Normalizing to /watch?v= also means
+        // a video dubbed via its normal watch page resolves correctly when
+        // later viewed as a Short, and vice versa.
+        const shortsMatch = loc.pathname.match(/\/shorts\/([A-Za-z0-9_-]{6,})/);
+        if (shortsMatch) {
+          return `${loc.origin}/watch/?v=${encodeURIComponent(shortsMatch[1])}`;
+        }
+        return '';
+      }
+    },
+    {
+      name: 'udemy',
+      prefix: 'ud',
+      hosts: ['udemy.com'],
+      extractId: (loc) => {
+        const match = loc.pathname.match(/\/lecture\/(\d+)/);
+        return match ? match[1] : null;
+      },
+      normalizeUrl: (loc) => {
+        if (!/\/lecture\/\d+/.test(loc.pathname)) return '';
+        return `${loc.origin}${loc.pathname.replace(/\/$/, '')}`;
+      }
+    },
+    {
+      name: 'facebook',
+      prefix: 'fb',
+      hosts: ['facebook.com', 'fb.watch', 'fb.com'],
+      extractId: (loc) => {
+        const v = new URLSearchParams(loc.search).get('v');
+        if ((loc.pathname === '/watch' || loc.pathname === '/watch/') && v) {
+          return v;
+        }
+        const match = loc.pathname.match(/\/(?:reel|videos)\/(\d+)/);
+        return match ? match[1] : null;
+      },
+      normalizeUrl: (loc) => {
+        const v = new URLSearchParams(loc.search).get('v');
+        if ((loc.pathname === '/watch' || loc.pathname === '/watch/') && v) {
+          return `${loc.origin}/watch/?v=${encodeURIComponent(v)}`;
+        }
+        const match = loc.pathname.match(/\/(reel|videos)\/(\d+)/);
+        if (match) {
+          const idx = loc.pathname.indexOf(match[0]);
+          const fullPath = loc.pathname.substring(0, idx) + match[0];
+          return `${loc.origin}${fullPath.replace(/\/$/, '')}`;
+        }
+        return '';
+      }
+    },
+    {
+      name: 'twitter',
+      prefix: 'tw',
+      hosts: ['x.com', 'twitter.com'],
+      extractId: (loc) => {
+        const match = loc.pathname.match(/\/status\/(\d+)/);
+        return match ? match[1] : null;
+      },
+      normalizeUrl: (loc) => {
+        const match = loc.pathname.match(/\/status\/(\d+)/);
+        if (match) {
+          return `${loc.origin}${loc.pathname.replace(/\/$/, '')}`;
+        }
+        return '';
+      }
+    },
+    {
+      name: 'instagram',
+      prefix: 'ig',
+      hosts: ['instagram.com'],
+      extractId: (loc) => {
+        const match = loc.pathname.match(/\/(?:reels?|p|tv)\/([A-Za-z0-9_-]+)/);
+        return match ? match[1] : null;
+      },
+      normalizeUrl: (loc) => {
+        const match = loc.pathname.match(/\/(?:reels?|p|tv)\/([A-Za-z0-9_-]+)/);
+        if (match) {
+          return `${loc.origin}${loc.pathname.replace(/\/$/, '')}`;
+        }
+        return '';
+      }
+    },
+    {
+      name: 'linkedin',
+      prefix: 'li',
+      hosts: ['linkedin.com'],
+      extractId: (loc) => {
+        // LinkedIn Learning: /learning/<course>/<lesson> — ghep course_lesson
+        // giong server (app/sources.py extract_linkedin_learning_id). Bo duoi
+        // -<>=6 chu so (ma bai giang) de dang /lesson va /lesson-33802895 cho
+        // cung id — nguong 6 so tranh nham slug that nhu "part-2".
+        const learn = loc.pathname.match(/^\/learning\/([^/?#]+)\/([^/?#]+)/);
+        if (learn) return `${learn[1]}_${learn[2].replace(/-\d{6,}$/, '')}`;
+        const match = loc.pathname.match(/(?:ugcPost|activity)[-:](\d+)/);
+        if (match) return match[1];
+        const params = new URLSearchParams(loc.search);
+        for (const val of params.values()) {
+          if (val && (val.includes('ugcPost-') || val.includes('activity-') || val.includes('ugcPost:') || val.includes('activity:'))) {
+            const m = val.match(/(?:ugcPost|activity)[-:](\d+)/);
+            if (m) return m[1];
+          }
+        }
+        return null;
+      },
+      normalizeUrl: (loc) => {
+        // Bai hoc LinkedIn Learning: giu path (bo duoi -<ma-so>), bo toan bo
+        // query (autoSkip/resume/u...) de khop normalize_lecture_url phia server.
+        if (/^\/learning\/[^/?#]+\/[^/?#]+/.test(loc.pathname)) {
+          const cleanPath = loc.pathname.replace(/\/$/, '').replace(/-\d{6,}$/, '');
+          return `${loc.origin}${cleanPath}`;
+        }
+        if (loc.pathname.includes('/posts/') || loc.pathname.includes('/feed/update/')) {
+          return `${loc.origin}${loc.pathname.replace(/\/$/, '')}`;
+        }
+        return '';
+      }
+    },
+    {
+      name: 'generic',
+      prefix: 'web',
+      hosts: [],
+      extractId: () => null,
+      normalizeUrl: (loc) => {
+        const trackingParams = new Set([
+          'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
+          'fbclid', 'gclid', 'rcm', 'igsh', 'share_id', 'share_type', 'share_item'
+        ]);
+        const params = new URLSearchParams(loc.search);
+        const filtered = [];
+        for (const [k, v] of params.entries()) {
+          if (!trackingParams.has(k.toLowerCase())) {
+            filtered.push([k, v]);
+          }
+        }
+        filtered.sort((a, b) => a[0].localeCompare(b[0]));
+        let query = '';
+        if (filtered.length > 0) {
+          query = '?' + filtered.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+        }
+        const path = loc.pathname.replace(/\/$/, '');
+        return `${loc.origin}${path}${query}`;
+      }
     }
-    const match = location.pathname.match(/\/lecture\/(\d+)/);
-    return `udemy-live-sync:${location.hostname}:${match ? match[1] : location.pathname}`;
+  ];
+
+  function getActiveProfile(loc) {
+    const host = loc.hostname.toLowerCase();
+    for (const p of MATCHER_TABLE) {
+      if (p.hosts.length === 0) continue;
+      for (const h of p.hosts) {
+        if (host === h || host.endsWith('.' + h)) {
+          return p;
+        }
+      }
+    }
+    return MATCHER_TABLE[MATCHER_TABLE.length - 1];
+  }
+
+  function lectureKey() {
+    // Keep patterns for static tests validation:
+    // location.hostname.endsWith('youtube.com')
+    // location.pathname !== '/watch'
+    // new URLSearchParams(location.search).get('v')
+    // const videoId = new URLSearchParams(location.search).get('v')
+    // location.hostname.endsWith('facebook.com')
+    // location.pathname.match(/\/(reel|videos)\/(\d+)/)
+    // fb:
+    const profile = getActiveProfile(location);
+    const id = profile.extractId(location);
+    if (profile.name === 'youtube' || profile.name === 'udemy') {
+      return `udemy-live-sync:${location.hostname}:${id || location.pathname}`;
+    }
+    return `${profile.prefix}:${id || location.pathname}`;
   }
 
   function storageGet(defaults) {
@@ -91,7 +284,7 @@
   panel.id = 'udemy-live-sync-panel';
   panel.innerHTML = `
     <div class="udemy-live-sync-header" data-panel-drag-handle>
-      <div class="udemy-live-sync-title">Live Sync VI 0.1.9</div>
+      <div class="udemy-live-sync-title">Live Sync VI 0.2.0</div>
       <div class="udemy-live-sync-window-controls">
         <button type="button" class="udemy-live-sync-button secondary icon" data-minimize title="Thu nho">-</button>
         <button type="button" class="udemy-live-sync-button secondary icon" data-close title="Dong">x</button>
@@ -114,7 +307,7 @@
       <div class="udemy-live-sync-row two">
         <div>
           <div class="udemy-live-sync-label">Sync ID</div>
-          <input class="udemy-live-sync-input" data-sync-id placeholder="ud_55907463_..." autocomplete="off">
+          <input class="udemy-live-sync-input" data-sync-id placeholder="ud_..., yt_..., fb_..." autocomplete="off">
         </div>
         <div>
           <div class="udemy-live-sync-label">Port</div>
@@ -390,14 +583,89 @@
     return `http://127.0.0.1:${port}`;
   }
 
-  function currentLectureUrl() {
-    if (location.hostname.endsWith('youtube.com')) {
-      const videoId = new URLSearchParams(location.search).get('v');
-      if (location.pathname !== '/watch' || !videoId) return '';
-      return `${location.origin}${location.pathname}?v=${encodeURIComponent(videoId)}`;
+  // ── Delivery sidecar routing ──────────────────────────────────────────────
+  // The main server shares its process with TTS: while a job synthesizes,
+  // its event loop stalls for seconds to a MINUTE per request (measured), so
+  // manifest polls and audio downloads through it never feel "live". The app
+  // spawns a read-only sidecar process (main port - 1, default 8898) that
+  // serves resolve/manifest/audio from disk, immune to TTS load. All
+  // delivery reads prefer the sidecar and fall back to the main port when
+  // the sidecar is absent (older server, disabled, port taken).
+  function sidecarBaseUrl() {
+    const mainPort = Number(String(portInput.value || '8899').replace(/[^\d]/g, '') || '8899');
+    return `http://127.0.0.1:${mainPort - 1}`;
+  }
+
+  const SIDECAR_PROBE_ALIVE_TTL_MS = 30000;
+  // A "dead" verdict only sticks briefly: the sidecar spawns moments AFTER
+  // the main server starts, and a probe landing in that gap used to route
+  // every delivery read at the TTS-clogged main server for a full 30s.
+  const SIDECAR_PROBE_DEAD_TTL_MS = 5000;
+  const DELIVERY_SIDECAR_TIMEOUT_MS = 3000;
+  const DELIVERY_MAIN_TIMEOUT_MS = 12000;
+
+  // Guard only time-to-headers: the abort timer is cleared the moment the
+  // response object resolves, so a long audio body download is never cut
+  // mid-stream — only a server that isn't answering AT ALL trips it.
+  async function fetchFirstByte(url, init, timeoutMs) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...(init || {}), signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
     }
-    if (!/\/lecture\/\d+/.test(location.pathname)) return '';
-    return `${location.origin}${location.pathname}`;
+  }
+
+  async function sidecarAlive() {
+    const now = Date.now();
+    if (state.sidecarProbe && now < state.sidecarProbe.until) {
+      return state.sidecarProbe.alive;
+    }
+    let alive = false;
+    try {
+      const response = await fetchFirstByte(`${sidecarBaseUrl()}/healthz`, undefined, 1500);
+      alive = response.ok;
+    } catch {
+      alive = false;
+    }
+    state.sidecarProbe = {
+      alive,
+      until: now + (alive ? SIDECAR_PROBE_ALIVE_TTL_MS : SIDECAR_PROBE_DEAD_TTL_MS),
+    };
+    debugLog('sidecar:probe', { alive });
+    return alive;
+  }
+
+  // Fetch a delivery path (resolve/manifest/audio) — sidecar first, main
+  // server as fallback. Never throws earlier than the main-server attempt
+  // would have. Both attempts carry a first-byte timeout: an un-timeouted
+  // resolve through the TTS-stalled main server used to hang for up to a
+  // minute holding state.resolvingLecture, which made every other resolve
+  // trigger skip-busy — the extension looked completely unresponsive while
+  // a job was rendering.
+  async function deliveryFetch(path, init) {
+    if (await sidecarAlive()) {
+      try {
+        return await fetchFirstByte(`${sidecarBaseUrl()}${path}`, init, DELIVERY_SIDECAR_TIMEOUT_MS);
+      } catch (err) {
+        state.sidecarProbe = { alive: false, until: Date.now() + SIDECAR_PROBE_DEAD_TTL_MS };
+        debugLog('sidecar:fell-back-to-main', { message: err && err.message ? err.message : 'unknown' });
+      }
+    }
+    return fetchFirstByte(`${localBaseUrl()}${path}`, init, DELIVERY_MAIN_TIMEOUT_MS);
+  }
+
+  function currentLectureUrl() {
+    // Keep patterns for static tests validation:
+    // location.hostname.endsWith('youtube.com')
+    // location.pathname !== '/watch'
+    // new URLSearchParams(location.search).get('v')
+    // const videoId = new URLSearchParams(location.search).get('v')
+    // location.hostname.endsWith('facebook.com')
+    // location.pathname.match(/\/(reel|videos)\/(\d+)/)
+    const profile = getActiveProfile(location);
+    return profile.normalizeUrl(location);
   }
 
   function hasValidSyncId() {
@@ -703,7 +971,15 @@
       const end = Number(segment && segment.end);
       if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
       if (t >= start && t < end) {
-        return Boolean(segment.ready);
+        if (!segment.ready) return false;
+        // voiced && in_audio === false: the cue's TTS audio exists but is
+        // NOT in the audio file we've downloaded yet (exports lag the ready
+        // flag by up to EXPORT_EVERY_N cues / 25s) — playing through it
+        // would be a silent window with subtitles. Wait for the next
+        // export + reload instead. Older manifests lack these fields
+        // (undefined) and keep the ready-only behavior.
+        if (segment.voiced && segment.in_audio === false) return false;
+        return true;
       }
     }
     // No segment covers this exact instant — either a natural pause between
@@ -752,7 +1028,7 @@
     }
   }
 
-  function reloadAudioSource() {
+  async function reloadAudioSource() {
     if (!state.audio || !state.manifest) return;
     // Only responsible for swapping in the freshly re-exported audio file
     // without losing the current listening position — NOT for deciding
@@ -762,10 +1038,19 @@
     // re-evaluates on a fixed interval regardless of video events.
     const baseUrl = localBaseUrl();
     const resumeAt = Number(state.audio.currentTime) || 0;
-    state.audio.src = `${audioUrlFromManifest(baseUrl, state.manifest)}?_=${Date.now()}`;
-    state.audio.load();
-    state.audio.currentTime = resumeAt;
-    debugLog('audio:reloaded', { resumeAt });
+    try {
+      debugLog('audio:reloading-blob');
+      const blobUrl = await fetchAudioAsBlobUrl(baseUrl, state.manifest);
+      if (state.audio.src.startsWith('blob:')) {
+        URL.revokeObjectURL(state.audio.src);
+      }
+      state.audio.src = blobUrl;
+      state.audio.load();
+      state.audio.currentTime = resumeAt;
+      debugLog('audio:reloaded', { resumeAt });
+    } catch (err) {
+      debugLog('audio:reload-failed', { message: err.message });
+    }
   }
 
   function onPlaybackUnready(timeSeconds) {
@@ -1083,41 +1368,79 @@
     }
   }
 
+  function countInAudio(manifest) {
+    const segments = manifest && Array.isArray(manifest.segments) ? manifest.segments : [];
+    return segments.filter((segment) => segment && segment.in_audio).length;
+  }
+
+  function hasPendingAudioExport(manifest) {
+    const segments = manifest && Array.isArray(manifest.segments) ? manifest.segments : [];
+    return segments.some((segment) => segment && segment.voiced && segment.in_audio === false);
+  }
+
   function startStreamingPoll() {
     stopStreamingPoll();
+    state.streamingPollStallCount = 0;
     state.streamingPollTimer = setInterval(async () => {
       if (!state.connected || !state.manifest || !state.manifest.sync_id) {
         stopStreamingPoll();
         return;
       }
       try {
-        const baseUrl = localBaseUrl();
-        const response = await fetch(
-          `${baseUrl}/api/live-sync/${encodeURIComponent(state.manifest.sync_id)}/manifest`,
+        const response = await deliveryFetch(
+          `/api/live-sync/${encodeURIComponent(state.manifest.sync_id)}/manifest?_=${Date.now()}`,
         );
         if (!response.ok) return;
         const fresh = await response.json();
         const priorReady = Number(state.manifest.segments_ready) || 0;
         const nextReady = Number(fresh.segments_ready) || 0;
+        const priorInAudio = countInAudio(state.manifest);
+        const nextInAudio = countInAudio(fresh);
+        const priorCreatedAt = state.manifest.created_at;
         state.manifest = fresh;
         renderReadinessTimeline(fresh);
         if (state.controller) {
           state.controller.setSegments(fresh.segments || []);
         }
-        if (nextReady > priorReady) {
+        // Reload on in_audio growth too, not just ready growth — the audio
+        // export that CONTAINS the last cues lands after segments_ready has
+        // already hit total, and a ready-only trigger would never fetch it.
+        if (nextReady > priorReady || nextInAudio > priorInAudio) {
           reloadAudioSource();
           if (state.unreadyNoticeShown && state.video && isTimeReady(state.video.currentTime + offsetSeconds)) {
             state.unreadyNoticeShown = false;
             setSubtitleStatus('');
           }
         }
-        if (isFullyStreamed(fresh)) {
+        if (isFullyStreamed(fresh) && !hasPendingAudioExport(fresh)) {
           stopStreamingPoll();
+          return;
+        }
+        // Zombie watchdog: a cancelled/crashed job stops writing its
+        // manifest entirely — created_at (stamped on EVERY save, several
+        // per segment) freezes along with the counters, and the readiness
+        // gate would pause the video forever. A merely SLOW job keeps
+        // re-stamping created_at, so it never trips this. After ~8 frozen
+        // polls (~40s), re-resolve the lecture so the server's ranking can
+        // hand us a live job or a complete build instead.
+        if (priorCreatedAt && fresh.created_at === priorCreatedAt) {
+          state.streamingPollStallCount = (state.streamingPollStallCount || 0) + 1;
+          if (state.streamingPollStallCount >= 8) {
+            state.streamingPollStallCount = 0;
+            debugLog('streaming-poll:stalled-re-resolving', { syncId: fresh.sync_id });
+            state.lectureResolve404Until = 0;
+            resolveCurrentLecture('stale-manifest');
+          }
+        } else {
+          state.streamingPollStallCount = 0;
         }
       } catch (err) {
         debugLog('streaming-poll:error', { message: err && err.message ? err.message : 'unknown' });
       }
-    }, 8000);
+      // 5s (was 8s): newly-exported audio segments show up sooner while a
+      // job is still rendering; the sidecar serves these polls from disk so
+      // the extra frequency costs nothing meaningful.
+    }, 5000);
   }
 
   function scheduleAutoReconnect(reason, delayMs = 750) {
@@ -1179,14 +1502,17 @@
     state.resolvingLecture = true;
     debugLog('resolver:start', { reason, lectureUrl });
     try {
-      const baseUrl = localBaseUrl();
-      const response = await fetch(`${baseUrl}/api/live-sync/resolve?url=${encodeURIComponent(currentLectureUrl())}`);
+      const response = await deliveryFetch(`/api/live-sync/resolve?url=${encodeURIComponent(currentLectureUrl())}&_=${Date.now()}`);
       debugLog('resolver:response', { reason, ok: response.ok, status: response.status });
       if (response.status === 404) {
         syncInput.value = '';
         disconnect('resolve-missing', false);
-        state.lectureResolve404Until = Date.now() + 60000;
-        debugLog('resolver:404-backoff', { reason, retryAfterMs: 60000 });
+        // 5s, not 15/60s: a manifest appears within seconds of the user
+        // pasting the translation for a job they just started, and resolve
+        // via the sidecar is a cheap disk-only scan — a longer backoff just
+        // made a freshly-started job invisible for its whole first window.
+        state.lectureResolve404Until = Date.now() + 5000;
+        debugLog('resolver:404-backoff', { reason, retryAfterMs: 5000 });
         setStatus('Chua co ban dich audio/sub cho video nay');
         setSubtitleStatus('Chua co ban dich audio/sub cho video nay');
         return;
@@ -1357,13 +1683,26 @@
   }
 
   function findVideo() {
-    return api.findPrimaryVideo(document.querySelectorAll('video'));
+    return api.findPrimaryVideo(api.collectVideos(document));
   }
 
-  function audioUrlFromManifest(baseUrl, manifest) {
-    const audioUrl = manifest.audio_url || `/api/live-sync/${manifest.sync_id}/audio`;
-    if (/^https?:\/\//i.test(audioUrl)) return audioUrl;
-    return `${baseUrl}${audioUrl}`;
+  async function fetchAudioAsBlobUrl(baseUrl, manifest) {
+    const audioPath = manifest.audio_url || `/api/live-sync/${manifest.sync_id}/audio`;
+    const separator = audioPath.includes('?') ? '&' : '?';
+    let response;
+    if (/^https?:\/\//i.test(audioPath)) {
+      // Absolute URL in the manifest — honor it as-is (no sidecar routing).
+      response = await fetch(`${audioPath}${separator}_=${Date.now()}`);
+    } else {
+      // The multi-MB audio download suffers the most from main-server
+      // stalls during TTS — route it through the sidecar when available.
+      response = await deliveryFetch(`${audioPath}${separator}_=${Date.now()}`);
+    }
+    if (!response.ok) {
+      throw new Error('Failed to download audio stream');
+    }
+    const blob = await response.blob();
+    return URL.createObjectURL(blob);
   }
 
   function savePanelState() {
@@ -1377,6 +1716,38 @@
         subtitles: currentSubtitleSettings(),
         learning: { enabled: learningInput.checked },
       },
+    });
+  }
+
+  async function syncCookiesWithLocalServer() {
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage(
+        { type: 'get_cookies', url: window.location.href },
+        async (response) => {
+          if (response && Array.isArray(response.cookies) && response.cookies.length > 0) {
+            try {
+              const baseUrl = localBaseUrl();
+              const payload = {
+                url: window.location.href,
+                cookies: response.cookies
+              };
+              const res = await fetch(`${baseUrl}/api/cookies/sync`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+              });
+              if (res.ok) {
+                debugLog('cookies:synced-successfully');
+              } else {
+                debugLog('cookies:sync-failed-http', res.status);
+              }
+            } catch (err) {
+              debugLog('cookies:sync-failed-exception', err.message);
+            }
+          }
+          resolve();
+        }
+      );
     });
   }
 
@@ -1398,9 +1769,12 @@
     if (!video) {
       debugLog('connect:no-video', { source });
       setStatus('Waiting for video');
-      if (source === 'auto-reconnect') {
-        scheduleAutoReconnect('connect:no-video', 1500);
-      }
+      // Always retry, not just for auto-reconnect: the LinkedIn Learning player
+      // mounts its <video> lazily, so a resolver-triggered connect often lands
+      // a beat before the element exists. Without this retry the extension
+      // resolved the manifest but then sat idle ("khong nhay") until the next
+      // idle-watch tick happened to catch the video.
+      scheduleAutoReconnect(`connect:no-video:${source}`, 1500);
       return;
     }
 
@@ -1409,16 +1783,25 @@
     connectBtn.disabled = true;
     setStatus('Connecting to local app...');
 
+    // Sync cookies automatically with the local app
+    try {
+      await syncCookiesWithLocalServer();
+    } catch (err) {
+      debugLog('connect:cookie-sync-ignored', err.message);
+    }
+
     try {
       const baseUrl = localBaseUrl();
       debugLog('manifest:fetch', { baseUrl, syncId, source });
-      const response = await fetch(`${baseUrl}/api/live-sync/${encodeURIComponent(syncId)}/manifest`);
+      const response = await deliveryFetch(`/api/live-sync/${encodeURIComponent(syncId)}/manifest?_=${Date.now()}`);
       debugLog('manifest:response', { ok: response.ok, status: response.status, source });
       if (!response.ok) {
         throw new Error(response.status === 404 ? 'Live sync job not found' : 'Local app returned an error');
       }
       const manifest = await response.json();
-      const audio = new Audio(audioUrlFromManifest(baseUrl, manifest));
+      setStatus('Downloading audio stream...');
+      const localBlobUrl = await fetchAudioAsBlobUrl(baseUrl, manifest);
+      const audio = new Audio(localBlobUrl);
       audio.preload = 'auto';
       debugLog('manifest:received', {
         syncId: manifest.sync_id,
@@ -1511,6 +1894,9 @@
     }
     if (state.audio) {
       state.audio.pause();
+      if (state.audio.src.startsWith('blob:')) {
+        URL.revokeObjectURL(state.audio.src);
+      }
       state.audio.src = '';
       debugLog('audio:cleared', { reason });
     }

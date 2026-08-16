@@ -5,6 +5,7 @@ def test_quality_event_summary_is_empty_without_file(tmp_path):
         "tts_quality_event_count": 0,
         "tts_fallback_count": 0,
         "tts_retake_count": 0,
+        "tts_cue_failed_count": 0,
     }
 
 
@@ -34,6 +35,7 @@ def test_quality_event_meta_for_emit_includes_zero_summary_when_cinematic(monkey
         "tts_quality_event_count": 0,
         "tts_fallback_count": 0,
         "tts_retake_count": 0,
+        "tts_cue_failed_count": 0,
     }
 
 

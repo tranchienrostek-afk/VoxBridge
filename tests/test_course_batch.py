@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from app import course_batch, course_batches, live_sync
@@ -190,3 +192,75 @@ async def test_settings_fixed_across_all_lectures_in_batch(tmp_path, monkeypatch
     assert all(j.tts_engine == "vieneu" for j in seen_jobs)
     assert all(j.voice == "Ngọc Linh" for j in seen_jobs)
     assert all(j.content_mode == "education" for j in seen_jobs)
+
+
+class _FakeSubprocess:
+    def __init__(self):
+        self.killed = False
+
+    def poll(self):
+        return None if not self.killed else 0
+
+    def kill(self):
+        self.killed = True
+
+
+@pytest.mark.asyncio
+async def test_run_course_batch_can_be_cancelled_and_kills_subprocess(tmp_path, monkeypatch):
+    """Regression for the audit finding that course batches had NO
+    cancellation mechanism at all — no stored task, no route. Cancelling the
+    batch's own asyncio.Task must propagate CancelledError out of the
+    awaited run_live_sync_job() call, kill any subprocess the current
+    lecture's job had registered, and leave running_course_batches clean."""
+    output_dir = str(tmp_path / "output")
+    _seed_state(output_dir, lecture_ids=("1", "2"))
+    course_batches.set_lecture_status(output_dir, "1", "1", "done", sync_id="already_done")
+
+    started = asyncio.Event()
+    fake_proc_holder = {}
+
+    async def spy_run_live_sync_job(job, run_dir, progress_cb):
+        fake_proc = _FakeSubprocess()
+        job.active_subprocesses.append(fake_proc)
+        fake_proc_holder["proc"] = fake_proc
+        started.set()
+        await asyncio.sleep(10)  # blocks until cancelled
+
+    monkeypatch.setattr(main, "run_live_sync_job", spy_run_live_sync_job)
+
+    task = asyncio.create_task(course_batch.run_course_batch(output_dir, str(tmp_path), "1", {}))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert "1" not in course_batch.running_course_batches
+    assert fake_proc_holder["proc"].killed is True
+
+    state = course_batches.load_course_batch(output_dir, "1")
+    assert state["lectures"][0]["status"] == "done"
+    lec = state["lectures"][1]
+    assert lec["status"] == "pending"
+    assert lec["current_stage"] is None
+    assert lec["current_message"] is None
+    assert "huy" in (lec["error"] or "").lower()
+    assert state["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_course_batch_task_done_callback_keeps_newer_task_registered():
+    async def finished_immediately():
+        return None
+
+    first = asyncio.create_task(finished_immediately())
+    second = asyncio.create_task(asyncio.sleep(10))
+    try:
+        course_batch.course_batch_tasks.clear()
+        course_batch.track_course_batch_task("1", first)
+        course_batch.track_course_batch_task("1", second)
+        await asyncio.sleep(0)
+
+        assert course_batch.course_batch_tasks["1"] is second
+    finally:
+        second.cancel()
+        course_batch.course_batch_tasks.clear()

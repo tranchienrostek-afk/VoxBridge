@@ -24,10 +24,35 @@
     return intrinsicWidth * intrinsicHeight;
   }
 
+  // Collect <video> elements including those inside open shadow roots.
+  // document.querySelectorAll('video') does NOT cross shadow boundaries, and
+  // the LinkedIn Learning player renders its <video> inside a web component —
+  // so on that site the plain query finds nothing and live-sync never connects.
+  function collectVideos(root) {
+    const found = [];
+    const seen = new Set();
+    const stack = [root];
+    while (stack.length) {
+      const current = stack.pop();
+      if (!current || typeof current.querySelectorAll !== 'function') continue;
+      Array.from(current.querySelectorAll('video')).forEach((video) => {
+        if (!seen.has(video)) {
+          seen.add(video);
+          found.push(video);
+        }
+      });
+      Array.from(current.querySelectorAll('*')).forEach((el) => {
+        if (el && el.shadowRoot) stack.push(el.shadowRoot);
+      });
+    }
+    return found;
+  }
+
   function findPrimaryVideo(videos) {
-    return Array.from(videos || [])
-      .filter((video) => mediaArea(video) > 0)
-      .sort((a, b) => mediaArea(b) - mediaArea(a))[0] || null;
+    const usable = Array.from(videos || []).filter((video) => mediaArea(video) > 0);
+    const playing = usable.filter((video) => video && !video.paused && !video.ended && video.readyState >= 2);
+    const pool = playing.length ? playing : usable;
+    return pool.sort((a, b) => mediaArea(b) - mediaArea(a))[0] || null;
   }
 
   function normalizeAmbient(ambient) {
@@ -335,5 +360,6 @@
     findActiveSubtitle,
     findActiveSubtitleCue,
     findPrimaryVideo,
+    collectVideos,
   };
 });

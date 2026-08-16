@@ -120,6 +120,12 @@ def generate_comparison_md(name_a: str, report_a: Dict[str, Any], name_b: str, r
     wer_str_a = f"{wer_a * 100:.2f}%" if wer_a is not None else "N/A"
     wer_str_b = f"{wer_b * 100:.2f}%" if wer_b is not None else "N/A"
     
+    nat_score_a = metrics_a.get("naturalness", {}).get("naturalness_score")
+    nat_score_b = metrics_b.get("naturalness", {}).get("naturalness_score")
+    
+    voice_consistency_a = metrics_a.get("naturalness", {}).get("metrics", {}).get("voice_consistency")
+    voice_consistency_b = metrics_b.get("naturalness", {}).get("metrics", {}).get("voice_consistency")
+    
     md = f"""# Báo cáo Benchmark So Sánh A/B: {name_a} vs {name_b}
 
 Bảng so sánh định lượng chất lượng lồng tiếng giữa hai phiên bản đầu ra theo các tiêu chí Release Gates và tham số chất lượng.
@@ -140,6 +146,8 @@ Bảng so sánh định lượng chất lượng lồng tiếng giữa hai phiê
 | **Nhất quán âm lượng (LRA)** | Càng nhỏ càng tốt | {format_value(lra_a)} LU | {format_value(lra_b)} LU | - |
 | **Phương sai âm thoại (Var)** | Càng nhỏ càng tốt | {format_value(consistency_a)} | {format_value(consistency_b)} | Biểu thị độ ổn định mic/giọng |
 | **Độ nổi thoại (Intelligibility)** | `> 1.0` | {format_value(intelligibility_a)}x | {format_value(intelligibility_b)}x | Tỉ lệ cường độ RMS thoại VI / gốc |
+| **Độ tự nhiên (Naturalness)** | `≥ 0.70` (Warning-only) | {format_value(nat_score_a)} | {format_value(nat_score_b)} | Biểu thị độ tự nhiên tổng hợp |
+| **Nhất quán giọng (Consistency)** | `≥ 0.85` (Warning-only) | {format_value(voice_consistency_a)} | {format_value(voice_consistency_b)} | Timbre invariant (1 video = 1 giọng) |
 
 ## 2. Nhận Xét & Phân Tích Khoảng Cách
 

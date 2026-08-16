@@ -1,0 +1,336 @@
+[1] AI đã giúp tôi lấy lại ít nhất 20 giờ
+[2] mỗi tuần, và nó cũng có thể làm điều tương tự
+[3] cho bạn. Hãy nghĩ xem bạn có thể làm gì
+[4] với thêm 20 giờ. Đó là thời gian dành cho
+[5] con cái, thời gian để cuối cùng lấy lại vóc dáng, thời gian để
+[6] làm điều mà bạn cứ luôn miệng nói rằng mình
+[7] sẽ làm, nhưng đến giờ còn
+[8] chưa bắt đầu. Đó là lý do vì sao tôi đã có thể
+[9] đi khắp thế giới cùng gia đình
+[10] suốt nhiều tuần liền, không phải ngồi trong những cuộc họp
+[11] luôn ngốn mất thời gian của tôi, và
+[12] vận hành hàng chục công ty vẫn tiếp tục phát triển mà không cần tôi có mặt. Tôi không
+[13] thuê thêm người hay làm việc cực hơn. Tôi chỉ
+[14] học cách để AI làm việc thay mình, nhờ đó
+[15] mỗi ngày nó đều mua lại thời gian cho tôi.
+[16] Vậy nên, hãy bắt đầu với thay đổi nhanh nhất
+[17] mà bạn có thể làm: kết nối AI với
+[18] thế giới của bạn. AI càng hiểu bạn,
+[19] nó càng nhanh giúp bạn lấy lại
+[20] thời gian, bởi vì nó càng có nhiều bối cảnh,
+[21] càng có nhiều chi tiết,
+[22] thì càng có thể đưa ra quyết định tốt hơn thay cho bạn.
+[23] Và tôi biết bạn đang nghĩ gì. Tôi không
+[24] muốn đưa thông tin công ty mình cho AI.
+[25] Bạn đã làm thế rồi. Tôi khá chắc bạn dùng
+[26] Gmail. Tôi khá chắc bạn đang dùng mạng xã
+[27] hội cho công việc kinh doanh của mình, và các trung tâm dữ liệu,
+[28] con người của họ, đội ngũ bảo mật của họ
+[29] còn an toàn hơn của bạn rất nhiều. Vậy nên,
+[30] cứ để họ dùng đi để bạn còn
+[31] tận dụng được nó. Đây là hai
+[32] cách nhanh nhất để đưa bối cảnh của bạn cho AI.
+[33] Một là connectors. Trong AI,
+[34] bạn bấm nút dấu cộng, vào
+[35] connectors, rồi bắt đầu kết nối tất cả ứng dụng bạn có. Tôi đang nói đến
+[36] Gmail, lịch, Notion, Slack. Kết nối
+[37] tất cả vào đó để khi bạn trao đổi
+[38] về nó, bạn không cần phải copy
+[39] rồi paste mọi thứ vào nữa. Bạn muốn nói
+[40] là thôi đừng lặp lại chính mình. Bạn
+[41] không cần phải nói với AI những điều mà nó có thể tự tìm.
+[42] Đó là cách bạn cung cấp cho nó toàn bộ
+[43] bối cảnh về những gì bạn đã làm rồi.
+[44] Và thứ hai, dùng giọng nói để đọc cho nó.
+[45] Dùng giọng nói để kể cho nó nhiều thứ hơn.
+[46] Hãy nói với nó về tầm nhìn của bạn. Bạn có thể dùng
+[47] WhisperFlow, Super Whisper, hoặc đơn giản là
+[48] nút mic của AI. Bạn càng cung cấp nhiều bối cảnh,
+[49] thì nó sẽ càng có thể
+[50] giúp bạn tốt hơn. Tôi không muốn lãng phí
+[51] thời gian gõ phím. Tôi nói nhanh gấp ba lần
+[52] so với lúc tôi gõ. Vậy tại sao tôi lại không dùng
+[53] giọng nói để cung cấp dữ liệu cho AI? Nếu bạn đang dùng AI
+[54] mỗi ngày, và bạn nên làm vậy,
+[55] thì bước đầu tiên này sẽ giúp bạn tiết kiệm ít nhất một
+[56] hoặc hai giờ mỗi tuần. Nhưng đây mới chỉ là khởi đầu,
+[57] các bạn của tôi ạ. Giờ chúng ta cần lấy lại
+[58] thời gian bằng một framework mà tôi đã dùng
+[59] nhiều năm nay, gọi là Buy Back Loop. Và
+[60] bước đầu tiên là kiểm toán thời gian của bạn.
+[61] Cách dễ nhất để lấy lại thời gian là
+[62] nhìn ra bạn đang đánh mất nó ở đâu. Hãy tìm ra
+[63] những việc bạn cần ngừng làm để
+[64] tạo ra khoảng trống và bắt đầu làm
+[65] những việc kiếm ra nhiều tiền hơn cho bạn.
+[66] Hầu hết các chủ doanh nghiệp đều có thể dễ dàng lấy lại
+[67] tám đến chín giờ mỗi tuần nếu
+[68] họ dừng lại để xem lịch của mình, nếu
+[69] họ chịu chậm lại để hỏi rằng: "Mình
+[70] đang làm gì mà AI có thể tự động hóa
+[71] được?" Còn tất cả những cuộc họp này thì sao,
+[72] những cuộc họp mà tôi chẳng cần phải tham gia? Điều gì sẽ xảy ra
+[73] nếu tôi biến một cuộc họp 60 phút thành
+[74] 45 phút, rồi từ 45 xuống 30, và từ 30
+[75] xuống 15, rồi từ 15 xuống 5, và từ 5 thành
+[76] một tin nhắn văn bản? Trước đây, làm kiểu phân tích đó
+[77] khiến tôi mất hàng tuần. Với AI, tôi có thể
+[78] làm xong trong 10 phút. Cách đây vài tháng,
+[79] tôi để AI phân tích lịch của mình. Nó nhận ra
+[80] tôi đang dành rất nhiều thời gian cho một
+[81] quản lý danh mục đầu tư. Nó thách tôi
+[82] giảm từ ba cuộc họp một tuần xuống
+[83] còn một cuộc, và chỉ dùng thời gian của mình để chuẩn bị
+[84] và nhận báo cáo, để tôi không cần phải
+[85] có mặt trong những cuộc gọi đó. Rồi sau đó, tôi
+[86] áp dụng chính quy trình đó cho mọi thứ khác. Nếu
+[87] nó biết mục tiêu của tôi, nó biết nơi tôi muốn đến,
+[88] nó biết tôi nên ở đâu vào
+[89] cuối quý, thì nó thật sự có thể
+[90] chất vấn tôi về việc
+[91] tôi đang dùng thời gian như thế nào để đảm bảo tôi hoàn thành
+[92] những việc đó. Bởi vì nó có toàn bộ
+[93] bối cảnh mà tôi đã cung cấp cho nó trước đó bằng
+[94] connectors và bằng cách nói chuyện, nên nó có thể
+[95] đưa ra những gợi ý theo cách mà không ai
+[96] khác có thể nhìn ra. Vậy làm sao để bạn khiến AI
+[97] kiểm toán thời gian của mình? Đầu tiên, khi AI đã
+[98] kết nối với lịch của bạn, hãy hỏi nó thế này,
+[99] "Hãy kiểm toán 2 tuần gần đây trong lịch của tôi
+[100] dựa trên tài liệu mục tiêu theo quý của tôi trong
+[101] Notion. Bạn hẳn đã có nó rồi. Hãy cho tôi biết
+[102] những cuộc họp nào tôi không nên tham gia, những việc nào
+[103] không đúng cấp độ lương của tôi, và tôi đang lãng phí
+[104] thời gian ở đâu. Hãy hỏi tôi những câu hỏi tốt hơn trước
+[105] để có thêm bối cảnh." Nhân tiện,
+[106] đó chính là cách tiếp cận,
+[107] để nó hỏi bạn nhằm làm rõ trước khi
+[108] đưa ra câu trả lời. Thứ hai, sau đó hãy chạy prompt này,
+[109] "Dựa trên điều đó, hãy xây cho tôi một lịch mẫu
+[110] về việc tôi thực sự nên
+[111] dành thời gian vào đâu và giải thích cho tôi
+[112] lý do của bạn." Thấy chưa, tôi rất thích
+[113] phần lý do đó vì nó sẽ dạy tôi
+[114] cách nó suy nghĩ, để sau này tôi cũng có thể
+[115] dùng chính kiểu lập luận đó. Và
+[116] thứ ba, cuối cùng hãy nói những lời này. Giờ hãy cho
+[117] tôi biết ba việc hàng đầu tôi cần tập trung
+[118] để biến thay đổi này thành hiện thực, và hãy
+[119] thật cụ thể. Ai trong nhóm của tôi sẽ tham gia,
+[120] tác động là gì, và kế hoạch là gì?
+[121] Mẹo chuyên nghiệp ở đây là tự động hóa toàn bộ
+[122] việc kiểm toán để nó chạy mỗi tuần. Nó sẽ phát hiện
+[123] vấn đề trước khi nó trở thành vấn đề.
+[124] Tôi đã thiết lập điều này trong hệ thống tự động hóa của mình
+[125] để nó luôn phân tích,
+[126] luôn đưa ra đề xuất. Vậy nên vào cuối
+[127] tuần, vào thứ Sáu lúc 4 giờ,
+[128] tôi nhận được một thông báo cho tôi biết những cơ hội để chỉnh lịch cho
+[129] tuần tiếp theo. Nếu bạn làm toàn bộ quy trình này,
+[130] bạn sẽ bắt đầu nhận ra những
+[131] cuộc họp mà mình không nên tham gia, bạn sẽ nhận ra nơi
+[132] mình đang dành quá nhiều
+[133] thời gian để lấy những thông tin mà
+[134] lẽ ra ai đó chỉ cần gửi cho bạn,
+[135] và bạn sẽ פשוט tìm ra nhiều cách để
+[136] làm việc hiệu quả hơn. Tôi đã viết cả một
+[137] cuốn sách về triết lý này trong cuốn
+[138] Buy Back Your Time. Nếu bạn muốn dùng AI để
+[139] hỗ trợ việc đó, chỉ cần bảo nó
+[140] dùng những framework của tôi để phân tích
+[141] lịch của bạn và cho bạn phản hồi theo cách mà tôi
+[142] đã viết trong sách. Rồi tiện thể thì hãy đi mua
+[143] cho mình một bản. Giờ nếu bạn là
+[144] chủ doanh nghiệp, chạy bài kiểm toán này sẽ
+[145] cho bạn thấy mọi thứ đang hỏng ở đâu. Cấu trúc
+[146] đội ngũ, nhịp vận hành của đội ngũ,
+[147] những thứ âm thầm khiến bạn tốn
+[148] rất nhiều thời gian. Đó chính xác là lý do tôi đã tạo ra
+[149] workbook Scale Your Business của mình. Mỗi
+[150] giai đoạn và từng bước để xây dựng một
+[151] doanh nghiệp vận hành như một cỗ máy, để
+[152] cuối cùng bạn có thể mua lại thời gian của mình.
+[153] Nếu bạn muốn nó, chỉ cần tìm tôi trên
+[154] Instagram và nhắn cho tôi cụm từ YouTube
+[155] scale, tôi sẽ gửi cho bạn. Tính đến đây,
+[156] bạn đã tiết kiệm được khoảng tám đến chín giờ,
+[157] nhưng chúng ta muốn 20. Vậy làm sao để thực sự
+[158] đạt được điều đó? Bước hai, chuyển giao công việc.
+[159] Giờ thì chúng ta đã xác định được trong ngày của bạn đâu
+[160] là những thứ chỉ toàn
+[161] nhiễu. Nó không thực sự là công việc, được chứ? Nhưng
+[162] vẫn có những việc cần phải xảy ra,
+[163] đúng không? Hộp thư đến, những tin nhắn ping, và
+[164] những câu hỏi giống nhau mà tôi bị hỏi lặp đi lặp lại
+[165] mãi, sẽ phải có ai đó
+[166] trả lời chúng. Và đây là những việc
+[167] rất dễ được xử lý bởi người khác.
+[168] Tôi từng đọc một nghiên cứu của Đại học Carleton
+[169] nói rằng mọi người dành một phần ba
+[170] thời gian ở văn phòng chỉ để đọc
+[171] và gửi email. Đó là 11,7 giờ
+[172] trong thời gian làm việc của bạn bị tiêu tốn vào
+[173] email. Và 30% trong số
+[174] những email đó thậm chí còn không khẩn cấp hay quan trọng.
+[175] Và đó mới chỉ là một ví dụ về loại công việc
+[176] mà bạn nên chuyển giao ngay thôi. Đây là cách
+[177] chúng ta gỡ nó khỏi vai bạn và để AI xử lý
+[178] theo cách mà bạn không phải hoảng lên.
+[179] Đầu tiên, chúng ta phải ghi lại quy trình
+[180] và có vài cách để làm
+[181] điều đó. Một là phương pháp camcorder. Đây là
+[182] lúc bạn chia sẻ màn hình. Tôi thích
+[183] dùng Zoom. Bạn chỉ cần chia sẻ màn hình trên
+[184] Zoom, ghi hình lại, và ghi lại
+[185] chính mình khi xử lý email. Bạn nói thành
+[186] tiếng và nói rằng: "Giờ tôi có email này
+[187] từ Bob, và vì anh ấy thuộc bộ phận này
+[188] nên tôi làm thế này." Bạn ghi lại
+[189] chính mình đang làm việc đó vì điều bạn
+[190] đang làm là xây dựng bộ huấn luyện
+[191] để AI có thể dùng và bắt đầu làm việc đó
+[192] thay cho bạn. Một cách khác, và đây là
+[193] điều tôi thực sự khuyến nghị, là dùng
+[194] connectors kết nối với hệ thống email của bạn rồi bảo nó đi qua toàn bộ
+[195] email của bạn để hiểu giọng điệu
+[196] và phong cách của bạn, cách bạn trả lời, bạn
+[197] trả lời ai, và bạn làm điều đó như thế nào. Bạn
+[198] đã có sẵn dữ liệu huấn luyện rồi, chỉ cần để
+[199] connector làm phần nặng nhọc
+[200] và trích hệ thống đó ra thôi. Giờ bạn đã có
+[201] ví dụ, bạn đã có bản phân tích về cách
+[202] bạn xử lý email. Giờ bạn yêu cầu AI
+[203] biến nó thành một system prompt,
+[204] nghĩa là bộ hướng dẫn cho cách
+[205] AI thực sự có thể xử lý hộp thư đến của bạn để
+[206] bạn không phải làm lại nữa. Số
+[207] ba, bàn giao nó cho AI. Tôi
+[208] luôn nói: "Dùng token trước, tuyển người sau."
+[209] Hầu hết mọi người đều nói: "Tôi cần thuê
+[210] ai đó." Nhưng tôi sẽ nói: "Hoặc bạn chỉ cần dùng
+[211] một ít token, một ít AI để giải quyết
+[212] vấn đề và xem bạn có thể đi xa hơn đến đâu
+[213] mà không cần phải thêm một người
+[214] toàn thời gian vào đội." Nếu bạn có thể nói ra
+[215] công việc đó, AI có thể làm công việc đó.
+[216] Tôi nghĩ phần lớn mọi người theo mặc định là giao việc cho
+[217] một con người. Tôi đang thách bạn, trước khi
+[218] làm điều đó, hãy thử để AI làm
+[219] cho bạn. Có thể lúc đầu nó chỉ bắt đầu bằng việc sắp xếp
+[220] và viết nháp cho bạn thôi, nhưng
+[221] còn hơn là không có gì, đúng chứ? Nếu bạn chỉ
+[222] bắt đầu từ đó, bạn sẽ lấy lại được một nửa quỹ
+[223] thời gian đó. Và nếu vì lý do nào đó,
+[224] hệ thống đó không hiệu quả và bạn thực sự
+[225] cần con người, thì điều hay ho là
+[226] system prompt của AI đó sẽ trở thành
+[227] playbook mà người đó làm theo. Cách này
+[228] giúp bạn tiết kiệm rất nhiều thời gian. Nếu bạn bắt đầu
+[229] tìm những cơ hội như thế này và dùng AI để nhấc những phần việc lớn ra khỏi
+[230] vai mình, bạn sẽ tiết kiệm ít nhất 20
+[231] giờ một tuần. Nhắc lại nhé, riêng email thôi đã có thể là 11,7
+[232] giờ trong số đó, rồi ghi chú cuộc họp, viết
+[233] bản nháp đầu tiên của mọi thứ, theo dõi
+[234] mọi người, kiểm tra đi kiểm tra lại
+[235] hết lần này đến lần khác, tự xây cho mình một
+[236] dashboard để bạn không phải hoảng lên
+[237] vào ban đêm vì sợ mình bỏ sót điều gì.
+[238] Được chứ? AI có thể làm điều này cho bạn, và rồi
+[239] điều đó sẽ để lại cho bạn câu hỏi rằng,
+[240] "Này Dan, nếu tôi làm vậy, thì tôi
+[241] phải làm gì với ngần này thời gian?" Bước
+[242] ba, lấp đầy thời gian của bạn. AI vừa trả lại
+[243] thời gian cho bạn. Tuyệt vời. Nhưng đa số mọi người
+[244] lại lãng phí nó bằng cách ra biển
+[245] hoặc ngồi xem Netflix
+[246] hoặc cầm điện thoại lên rồi tán gẫu với
+[247] bạn bè. Còn bạn, bạn cần dồn
+[248] thời gian đó trở lại vào doanh nghiệp để phát triển nó.
+[249] Đây không phải là tuần làm việc bốn giờ. Điều
+[250] đó không phải thứ tôi đăng ký. Phần
+[251] phụ đề cuốn sách của tôi nói: "Và xây dựng
+[252] đế chế của bạn." Nếu bạn đang ở đây, bạn là một
+[253] người xây đế chế. Đây là cách chúng ta lấp đầy
+[254] thời gian của mình bằng những việc thật sự
+[255] đưa doanh nghiệp tiến lên, chứ không phải mấy việc bận rộn
+[256] tưởng như hiệu quả nhưng chẳng tạo ra gì. Đầu tiên, chúng ta muốn nhìn
+[257] vào tất cả những việc còn lại trong lịch
+[258] và tự hỏi, "Việc này có
+[259] kiếm ra tiền cho tôi không? Và nó có làm tôi hứng lên không? Nó có
+[260] khiến tôi thấy vui và hào hứng
+[261] khi làm không, hay tôi ghét nó? Có phải
+[262] đây là kiểu việc rút cạn năng lượng không?" Đấy,
+[263] công việc của bạn trong cuộc sống là liên tục tìm ra
+[264] những việc có cả hai yếu tố đó, những việc vừa
+[265] kiếm ra nhiều tiền cho bạn vừa là thứ bạn thích làm.
+[266] Hãy tưởng tượng nếu mỗi sáng bạn thức dậy và
+[267] mọi thứ đều xanh, toàn là những cơ hội tạo ra năng lượng và kiếm
+[268] rất nhiều tiền. Khi đó bạn sẽ lao đến
+[269] văn phòng nhanh đến mức nào? Với tôi, đó là học
+[270] về AI, học về kinh doanh, trò chuyện với
+[271] cố vấn, tuyển người. Tất cả những
+[272] việc đó tôi thật sự rất thích, tạo nội dung cũng vậy.
+[273] Tôi mê nó. Vì sao? Đòn bẩy cực lớn. Tôi
+[274] có thể ngồi trong một căn phòng và nói chuyện với 18
+[275] người trong đội của mình, và điều đáng tiếc
+[276] là nó sẽ chỉ dừng lại ở 18
+[277] người đó thôi. Nhưng khi tôi lên đây, quay một video,
+[278] nó đạt một triệu lượt xem. Tôi biết rằng
+[279] mình đã hỗ trợ được rất nhiều người. Điều đó
+[280] khiến tôi hứng khởi. Và nó tạo ra cơ hội
+[281] cho danh mục đầu tư của tôi, cho những người
+[282] trong đội của tôi, và tôi nghĩ điều đó
+[283] thật sự rất tuyệt. Vậy nên, toàn bộ ý ở đây là chúng ta phải
+[284] lấy những hoạt động đó và chặn lịch
+[285] cho chúng, bởi vì nếu không,
+[286] tin tôi đi, nếu trong lịch không có gì
+[287] và thời gian của chúng ta không được cam kết,
+[288] người khác sẽ bước vào và lấy mất thời gian của ta.
+[289] Vì vậy, những việc đó phải được xếp vào trước,
+[290] không phải sau. Giờ thì đây là một mẹo hay. Hãy dùng
+[291] khoảng thời gian bạn vừa lấy lại được để học cách dùng
+[292] AI, để nó dạy bạn cách lấy lại thêm thời gian.
+[293] Ý tôi là trò này có nhiều cấp độ lắm. Nếu
+[294] bạn chưa đào sâu vào agents, thì đó là
+[295] một cơ hội rất lớn. Vậy nên hãy dùng khoảng thời gian bạn
+[296] lấy lại được nhờ AI để đi học thêm về AI
+[297] để bạn còn lấy lại thêm thời gian nữa. Mới
+[298] hôm qua thôi, một khách hàng coaching của tôi
+[299] nói rằng anh ấy đã dành vài
+[300] tháng gần đây để thật sự học AI, triển khai
+[301] nó và kích hoạt nó trong doanh nghiệp của mình, và
+[302] giờ anh ấy có một công ty trị giá
+[303] hàng triệu đô mà chỉ phải dành chưa đến 10 giờ
+[304] mỗi tuần cho nó. Giờ thì anh ấy đang nghĩ xem
+[305] tiếp theo là gì. Anh ấy đang nhìn vào những cơ hội để
+[306] làm những điều thật sự khiến mình hứng khởi. Và
+[307] trước khi bắt đầu, anh ấy thậm chí còn chẳng biết gì về AI
+[308] cả. Và bạn cũng có thể làm điều này.
+[309] Giờ thì AI đã biết thế giới của bạn. Nó có
+[310] bối cảnh. Nó đã kiểm toán thời gian của bạn. Nó đã
+[311] chuyển bớt việc bận rộn cho người khác.
+[312] Nó đã mua lại thời gian, ít nhất là
+[313] 20 giờ mỗi tuần cho bạn, và bạn đang
+[314] dồn những giờ đó trở lại vào đúng
+[315] những việc quan trọng. Những việc khiến bạn hứng khởi.
+[316] Những việc kiếm ra tiền cho bạn. Nhưng có
+[317] một điều này. AI sẽ không thay thế
+[318] bạn. Nó chỉ giải phóng
+[319] thời gian để bạn có thể tập trung vào những điều
+[320] quan trọng nhất. Đừng ngồi đó
+[321] chịu đựng và xây một cuộc đời mà bạn ghét. Hãy dùng AI
+[322] để xây một cuộc đời bạn muốn. Vậy nên, hãy để lại
+[323] một bình luận bên dưới và cho tôi biết,
+[324] bạn sẽ cam kết điều gì? Bạn sẽ
+[325] dùng AI thế nào để lấy lại dù chỉ một giờ
+[326] thôi, hay hai giờ, hay 11,7 giờ? Ở phần bình luận bên dưới, hãy cho tôi biết,
+[327] bạn sẽ làm gì? Tôi cần biết. Và
+[328] nhớ nhé, nếu bạn muốn workbook Scale Your
+[329] Business của tôi, với từng giai đoạn và từng
+[330] bước để xây một doanh nghiệp vận hành như
+[331] một cỗ máy, chỉ cần tìm tôi trên Instagram
+[332] và nhắn cho tôi cụm từ YouTube scale, tôi sẽ
+[333] gửi cho bạn. Nếu bạn lo rằng mình đang
+[334] lãng phí cuộc đời và bạn muốn có
+[335] vài chiến lược của tôi, chỉ cần bấm vào
+[336] video đó, tôi sẽ gặp bạn ở phía bên kia.

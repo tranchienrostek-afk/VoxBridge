@@ -229,6 +229,94 @@ def dbfs(x: np.ndarray) -> float:
     return 20.0 * float(np.log10(rms))
 
 
+def estimate_f0_median(
+    samples: np.ndarray, sr: int,
+    fmin: float = 70.0, fmax: float = 400.0,
+    frame_ms: float = 40.0, hop_ms: float = 20.0,
+) -> Optional[float]:
+    """Median fundamental frequency (Hz) via per-frame autocorrelation.
+
+    Pure numpy, CPU-cheap — a "lite" pitch tracker for measurement only
+    (Naturalness Critic f0_continuity metric, and Phase 2 dynamics analysis).
+    Skips near-silent and non-periodic (unvoiced/noise) frames. Returns
+    ``None`` when there isn't enough voiced signal to estimate pitch.
+    """
+    x = np.asarray(samples, dtype=np.float64)
+    if x.size == 0:
+        return None
+    frame_len = max(1, int(sr * frame_ms / 1000.0))
+    hop_len = max(1, int(sr * hop_ms / 1000.0))
+    min_lag = max(1, int(sr / fmax))
+    max_lag = max(min_lag + 1, int(sr / fmin))
+    if len(x) <= max_lag:
+        return None
+
+    f0s = []
+    for start in range(0, len(x) - frame_len + 1, hop_len):
+        frame = x[start:start + frame_len]
+        if frame.size <= max_lag:
+            continue
+        frame = frame - frame.mean()
+        rms = float(np.sqrt(np.mean(frame * frame)))
+        if rms < 1e-4:
+            continue  # silence/near-silence — skip (voiced-only estimate)
+        ac = np.correlate(frame, frame, mode="full")
+        ac = ac[len(ac) // 2:]
+        if len(ac) <= max_lag or ac[0] <= 0:
+            continue
+        window = ac[min_lag:max_lag]
+        if window.size == 0:
+            continue
+        peak_idx = int(np.argmax(window)) + min_lag
+        periodicity = ac[peak_idx] / ac[0]
+        if periodicity < 0.3:
+            continue  # not periodic enough — likely unvoiced/noise
+        f0 = sr / peak_idx
+        if fmin <= f0 <= fmax:
+            f0s.append(f0)
+
+    if not f0s:
+        return None
+    return float(np.median(f0s))
+
+
+def spectral_profile_vector(samples: np.ndarray, sr: int, n_bands: int = 13) -> Optional[np.ndarray]:
+    """Cheap timbre fingerprint: log-energy across ``n_bands`` mel-spaced bands.
+
+    Pure numpy FFT — not a true MFCC (no DCT decorrelation step), but captures
+    spectral shape well enough to flag a different speaker/timbre for the
+    voice-consistency naturalness metric.
+    """
+    x = np.asarray(samples, dtype=np.float64)
+    if x.size < 256:
+        return None
+    windowed = x * np.hanning(len(x))
+    spec = np.abs(np.fft.rfft(windowed))
+    freqs = np.fft.rfftfreq(len(x), d=1.0 / sr)
+
+    fmax = min(8000.0, sr / 2.0 - 1.0)
+    fmin = 50.0
+    if fmax <= fmin:
+        return None
+
+    def _hz_to_mel(f: float) -> float:
+        return 2595.0 * np.log10(1.0 + f / 700.0)
+
+    def _mel_to_hz(m: float) -> float:
+        return 700.0 * (10.0 ** (m / 2595.0) - 1.0)
+
+    mel_edges = np.linspace(_hz_to_mel(fmin), _hz_to_mel(fmax), n_bands + 2)
+    hz_edges = _mel_to_hz(mel_edges)
+
+    bands = np.zeros(n_bands, dtype=np.float64)
+    for i in range(n_bands):
+        lo, hi = hz_edges[i], hz_edges[i + 2]
+        mask = (freqs >= lo) & (freqs < hi)
+        bands[i] = float(np.sum(spec[mask] ** 2)) if np.any(mask) else 0.0
+
+    return np.log(bands + 1e-8)
+
+
 def _peak_limit(x: np.ndarray, ceil: float = PEAK_LIMIT) -> np.ndarray:
     """Chống clip: dọn NaN/Inf rồi scale xuống nếu đỉnh vượt ``ceil``."""
     x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
@@ -432,8 +520,79 @@ def build_context(en_path: str, segments: list, cfg: Optional[ProsodyConfig] = N
     return ProsodyContext(en=en, sr=sr, ref_dbfs=ref, cfg=cfg)
 
 
-def apply_segment_prosody(vi_wav_path: str, segment: dict, ctx: ProsodyContext) -> float:
-    """Áp khớp cường độ + độ to lên file VI (ghi đè). Trả ``en_onset_ms`` (>= 0)."""
+def _intensity_scale(voice_directive) -> float:
+    """Map a directive's ``intensity`` (0..1) to a prosody-strength multiplier.
+
+    Deliberately asymmetric around the configured base strength: calm cues
+    (intensity 0) get toned DOWN to 50% of the tuned default; climactic cues
+    (intensity 1) reach the FULL tuned default, never beyond it. This keeps
+    the loud/emphatic end within the already-validated safe ceiling (no risk
+    of new clipping/tone damage) while still making calm passages read
+    noticeably gentler — the audible "climax vs calm" difference.
+    """
+    intensity = float(np.clip(getattr(voice_directive, "intensity", 0.5), 0.0, 1.0))
+    return 0.5 + 0.5 * intensity
+
+
+def precompute_segment_gains(ctx: ProsodyContext, segments: list[dict], performance_plan=None):
+    """Precompute and smooth/clamp loudness gains for all segments.
+
+    This avoids out-of-order concurrency issues in parallel workers.
+    """
+    if not ctx or not ctx.cfg.do_loudness:
+        return
+
+    gains = []
+    for i, seg in enumerate(segments):
+        try:
+            en_slice = slice_segment(ctx.en, ctx.sr, float(seg["start"]), float(seg["end"]))
+        except Exception:
+            gains.append(0.0)
+            continue
+        if en_slice.size == 0:
+            gains.append(0.0)
+            continue
+
+        en_seg_dbfs = dbfs(en_slice)
+        if en_seg_dbfs <= SILENCE_DBFS:
+            gains.append(0.0)
+            continue
+
+        directive = performance_plan.directive_for(i) if performance_plan else None
+        scale = _intensity_scale(directive) if directive is not None else 1.0
+
+        rel_db = en_seg_dbfs - ctx.ref_dbfs
+        gain_db = float(np.clip(rel_db * ctx.cfg.loud_strength, -ctx.cfg.max_gain_db * scale, ctx.cfg.max_gain_db * scale))
+        gains.append(gain_db)
+
+    from app.dub_helpers import is_cinematic_quality_enabled
+    if is_cinematic_quality_enabled():
+        clamped_gains = []
+        running_avg = 0.0
+        alpha = 0.3
+        for i, g in enumerate(gains):
+            if i == 0:
+                clamped_gains.append(g)
+                running_avg = g
+            else:
+                g_clamped = float(np.clip(g, running_avg - 2.0, running_avg + 2.0))
+                clamped_gains.append(g_clamped)
+                running_avg = alpha * g_clamped + (1 - alpha) * running_avg
+        gains = clamped_gains
+
+    ctx.segment_gains = {i: g for i, g in enumerate(gains)}
+
+
+def apply_segment_prosody(
+    vi_wav_path: str, segment: dict, ctx: ProsodyContext, voice_directive=None,
+) -> float:
+    """Áp khớp cường độ + độ to lên file VI (ghi đè). Trả ``en_onset_ms`` (>= 0).
+
+    When *voice_directive* is given (single-voice dynamics or drama casting),
+    ``energy_strength``/``emphasis_strength``/``max_gain_db`` are scaled by its
+    ``intensity`` (see ``_intensity_scale``) — the SAME voice reads calmer or
+    more emphatic without ever changing ``voice_name``/pitch.
+    """
     cfg = ctx.cfg
     try:
         en_slice = slice_segment(ctx.en, ctx.sr, float(segment["start"]), float(segment["end"]))
@@ -444,25 +603,49 @@ def apply_segment_prosody(vi_wav_path: str, segment: dict, ctx: ProsodyContext) 
 
     en_seg_dbfs = dbfs(en_slice)
 
+    energy_strength = cfg.energy_strength
+    emphasis_strength = cfg.emphasis_strength
+    max_gain_db = cfg.max_gain_db
+    if voice_directive is not None:
+        scale = _intensity_scale(voice_directive)
+        energy_strength = cfg.energy_strength * scale
+        emphasis_strength = cfg.emphasis_strength * scale
+        max_gain_db = cfg.max_gain_db * scale
+
     if cfg.do_energy:
         try:
             env = energy_envelope(en_slice, ctx.sr)
-            transfer_energy_envelope(vi_wav_path, env, cfg.energy_strength)
+            transfer_energy_envelope(vi_wav_path, env, energy_strength)
         except Exception as e:
             print(f"[WARN] prosody energy: {e}", flush=True)
 
-    if cfg.emphasis and cfg.emphasis_strength > 0.0:
+    if cfg.emphasis and emphasis_strength > 0.0:
         try:
-            apply_emphasis_peaks(vi_wav_path, en_slice, ctx.sr, cfg.emphasis_strength)
+            apply_emphasis_peaks(vi_wav_path, en_slice, ctx.sr, emphasis_strength)
         except Exception as e:
             print(f"[WARN] prosody emphasis: {e}", flush=True)
 
     loud_gain = 0.0
     if cfg.do_loudness:
         try:
-            loud_gain = match_loudness(
-                vi_wav_path, en_seg_dbfs, ctx.ref_dbfs, cfg.loud_strength, cfg.max_gain_db
-            )
+            segment_gains = getattr(ctx, "segment_gains", None)
+            segment_idx = segment.get("idx")
+            if segment_gains is not None and segment_idx is not None and segment_idx in segment_gains:
+                gain_db = segment_gains[segment_idx]
+                if abs(gain_db) >= 1e-3:
+                    try:
+                        vi, sr_vi = _read_wav_mono(vi_wav_path)
+                        if len(vi) > 0:
+                            factor = 10.0 ** (gain_db / 20.0)
+                            out = _peak_limit(vi.astype(np.float64) * factor)
+                            sf.write(vi_wav_path, out.astype(np.float32), sr_vi, subtype="PCM_16")
+                            loud_gain = gain_db
+                    except Exception as e:
+                        print(f"[WARN] prosody loudness precomputed application: {e}", flush=True)
+            else:
+                loud_gain = match_loudness(
+                    vi_wav_path, en_seg_dbfs, ctx.ref_dbfs, cfg.loud_strength, max_gain_db
+                )
         except Exception as e:
             print(f"[WARN] prosody loudness: {e}", flush=True)
 
@@ -492,7 +675,7 @@ def apply_segment_prosody(vi_wav_path: str, segment: dict, ctx: ProsodyContext) 
 def _stretch_then_prosody(wav_path: str, orig_dur_ms: int, ffmpeg_exe: str,
                           max_tempo: float, sr: int,
                           segment: dict, ctx: Optional["ProsodyContext"],
-                          voice_directive=None):
+                          voice_directive=None, active_subprocesses: Optional[list] = None):
     """check_and_stretch → (nếu có ctx) áp prosody.
 
     Trả ``(path, dur, onset_ms, required_tempo, applied_tempo)`` hoặc None.
@@ -502,14 +685,17 @@ def _stretch_then_prosody(wav_path: str, orig_dur_ms: int, ffmpeg_exe: str,
     """
     from app.dub_helpers import check_and_stretch  # lazy: tránh import vòng
 
-    res = check_and_stretch(wav_path, orig_dur_ms, ffmpeg_exe, max_tempo, sr, voice_directive)
+    res = check_and_stretch(
+        wav_path, orig_dur_ms, ffmpeg_exe, max_tempo, sr, voice_directive,
+        active_subprocesses=active_subprocesses,
+    )
     if res is None:
         return None
     path, dur, required_tempo, applied_tempo = res
     onset_ms = 0.0
     if ctx is not None:
         try:
-            onset_ms = apply_segment_prosody(path, segment, ctx)
+            onset_ms = apply_segment_prosody(path, segment, ctx, voice_directive)
         except Exception as e:
             print(f"[WARN] prosody bỏ qua segment: {e}", flush=True)
     return (path, dur, onset_ms, required_tempo, applied_tempo)

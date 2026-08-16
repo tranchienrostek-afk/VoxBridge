@@ -29,17 +29,13 @@ _LOCK = threading.Lock()
 
 def _video_id(url: str) -> str:
     """Return a stable, short key for the video URL."""
-    # YouTube: ?v=ID or youtu.be/ID
-    m = re.search(r"[?&]v=([A-Za-z0-9_-]{6,})", url)
-    if m:
-        return f"yt_{m.group(1)}"
-    m = re.search(r"youtu\.be/([A-Za-z0-9_-]{6,})", url)
-    if m:
-        return f"yt_{m.group(1)}"
-    # Udemy lecture ID
-    m = re.search(r"/lecture/(\d+)", url)
-    if m:
-        return f"ud_{m.group(1)}"
+    from app.sources import resolve_profile
+    profile = resolve_profile(url)
+    vid = profile.extract_id(url)
+    if vid:
+        return f"{profile.prefix}_{vid}"
+    if profile.name == "facebook":
+        return "fb_" + hashlib.md5(url.encode()).hexdigest()[:10]
     return "h_" + hashlib.md5(url.encode()).hexdigest()[:10]
 
 
@@ -173,3 +169,113 @@ def save_translations_cache(
         _update_idx(downloads_dir, vid, key, os.path.abspath(t_path))
     except Exception:
         pass
+
+
+# ── Subtitles ──────────────────────────────────────────────────────────────────
+
+def get_cached_subtitle(url: str, downloads_dir: str) -> Optional[str]:
+    """Return cached subtitle file path (.vtt) for this URL if still on disk, else None."""
+    try:
+        vid = _video_id(url)
+        with _LOCK:
+            idx = _load_idx(downloads_dir)
+        p = idx.get(vid, {}).get("subtitle")
+        if p and os.path.isfile(p) and os.path.getsize(p) > 0:
+            return p
+    except Exception:
+        pass
+    return None
+
+
+def save_subtitle_cache(url: str, subtitle_path: str, downloads_dir: str) -> None:
+    """Record a subtitle file path (.vtt) in the cache."""
+    try:
+        vid = _video_id(url)
+        sub_dir = os.path.join(_cache_dir(downloads_dir), "subtitles")
+        os.makedirs(sub_dir, exist_ok=True)
+        # Copy the subtitle file to cache directory to make it persistent
+        cached_sub_path = os.path.join(sub_dir, f"{vid}.vtt")
+        import shutil
+        shutil.copy2(subtitle_path, cached_sub_path)
+        # Without this, the copied file is never discoverable: get_cached_subtitle()
+        # only ever looks at idx[vid]["subtitle"], never the filesystem directly.
+        _update_idx(downloads_dir, vid, "subtitle", os.path.abspath(cached_sub_path))
+    except Exception:
+        pass
+
+
+# ── TTS Cues Cache ─────────────────────────────────────────────────────────────
+
+def _tts_cue_hash(text_vi: str, voice_slug: Optional[str], engine: str) -> str:
+    """Return a stable MD5 hash representing this segment's TTS inputs."""
+    payload = f"{text_vi.strip()}_{voice_slug or 'default'}_{engine}"
+    return hashlib.md5(payload.encode("utf-8")).hexdigest()
+
+
+def get_cached_tts_cue(
+    downloads_dir: str,
+    video_id: Optional[str],
+    text_vi: str,
+    voice_slug: Optional[str],
+    engine: str,
+) -> Optional[str]:
+    """Retrieve path to a cached raw TTS WAV file if it exists and is valid."""
+    if not video_id:
+        return None
+    if os.environ.get("TTS_CUE_CACHE", "1").strip() in ("0", "false", "no", "off"):
+        return None
+
+    h = _tts_cue_hash(text_vi, voice_slug, engine)
+    path = os.path.join(downloads_dir, _SUBDIR, "tts", video_id, f"{h}.wav")
+    if os.path.isfile(path) and os.path.getsize(path) > 0:
+        try:
+            import soundfile as sf
+            info = sf.info(path)
+            if info.duration > 0:
+                return path
+        except Exception as e:
+            print(f"[WARN] Cached cue {path} is invalid ({e}). Deleting.", flush=True)
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+    return None
+
+
+def save_tts_cue_cache(
+    downloads_dir: str,
+    video_id: Optional[str],
+    text_vi: str,
+    voice_slug: Optional[str],
+    engine: str,
+    wav_path: str,
+) -> Optional[str]:
+    """Copy a generated wav_path to the persistent TTS cache directory."""
+    if not video_id:
+        return None
+    if os.environ.get("TTS_CUE_CACHE", "1").strip() in ("0", "false", "no", "off"):
+        return None
+    if not os.path.isfile(wav_path) or os.path.getsize(wav_path) == 0:
+        return None
+
+    h = _tts_cue_hash(text_vi, voice_slug, engine)
+    cache_dir = os.path.join(downloads_dir, _SUBDIR, "tts", video_id)
+    os.makedirs(cache_dir, exist_ok=True)
+    dst_path = os.path.join(cache_dir, f"{h}.wav")
+
+    # Atomic copy: write to temp and rename
+    tmp_dst = dst_path + ".tmp"
+    import shutil
+    try:
+        shutil.copyfile(wav_path, tmp_dst)
+        os.replace(tmp_dst, dst_path)
+        return dst_path
+    except Exception as e:
+        print(f"[WARN] Failed to cache TTS cue atomically: {e}", flush=True)
+        if os.path.exists(tmp_dst):
+            try:
+                os.remove(tmp_dst)
+            except Exception:
+                pass
+    return None
+

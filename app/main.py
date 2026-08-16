@@ -28,6 +28,7 @@ builtins.print = safe_print
 import json
 import os
 import shutil
+import subprocess
 import time
 import traceback
 import uuid
@@ -35,7 +36,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, Request
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -48,9 +49,28 @@ from app.cookies import (
     is_udemy_url,
     launch_udemy_debug_browser,
     netscape_file_has_access_token,
+    check_instagram_cdp_status,
+    export_instagram_cookies,
+    launch_instagram_debug_browser,
+    netscape_file_has_instagram_session,
+    write_netscape_cookies,
+    is_instagram_url as is_instagram_cookie_url,
+    check_linkedin_cdp_status,
+    export_linkedin_cookies,
+    launch_linkedin_debug_browser,
+    netscape_file_has_linkedin_session,
 )
-from app.downloader import download_lecture, is_youtube_url
+from app.cookie_registry import (
+    PLATFORM_AUTH_COOKIES,
+    PLATFORM_FOR_SOURCE,
+    evaluate_cookie_file,
+    find_usable_cookies,
+    get_latest,
+    record_latest,
+)
+from app.downloader import download_lecture, is_youtube_url, is_facebook_url, extract_facebook_video_id
 from app.dubbing import dub_video
+from app.timings import StageTimer
 from app.dub_helpers import (
     export_transcript_en,
     load_transcript_vi,
@@ -66,6 +86,8 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")
 OUTPUT_DIR = os.path.join(BASE_DIR, "output")
 COOKIES_DIR = os.path.join(BASE_DIR, "cookies")
+UPLOADS_DIR = os.path.join(DOWNLOADS_DIR, "_uploads")
+SUB_MANUAL_DIR = os.path.join(BASE_DIR, "sub_manual")
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 FFMPEG_EXE = os.path.join(BASE_DIR, "ffmpeg.exe")
@@ -76,8 +98,11 @@ if not os.path.exists(FFMPEG_EXE):
 
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
 MAX_COOKIE_UPLOAD_BYTES = 2 * 1024 * 1024
+MAX_VIDEO_UPLOAD_BYTES = 8 * 1024 * 1024 * 1024  # 8GB - generous cap for a local personal tool
+VIDEO_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024
+MAX_MANUAL_SUBTITLE_UPLOAD_BYTES = 5 * 1024 * 1024  # plain-text transcript, generous headroom
 
-for directory in [DOWNLOADS_DIR, OUTPUT_DIR, COOKIES_DIR]:
+for directory in [DOWNLOADS_DIR, OUTPUT_DIR, COOKIES_DIR, UPLOADS_DIR, SUB_MANUAL_DIR]:
     os.makedirs(directory, exist_ok=True)
 
 # Prevent Windows from sleeping while the server is running (allows screen to turn off)
@@ -92,10 +117,22 @@ if platform.system() == "Windows":
         print(f"[WARN] Khong the kich hoat che do chong ngu: {e}", flush=True)
 
 app = FastAPI(title="Udemy Video Dubber", version="2.0.0")
+import os
+cors_origins = ["http://127.0.0.1", "http://localhost"]
+cors_origin_regex = (
+    r"(chrome-extension://.*|https://.*\.udemy\.com|https://(.*\.)?youtube\.com"
+    r"|https://(.*\.)?facebook\.com|https://(.*\.)?x\.com|https://(.*\.)?twitter\.com"
+    r"|https://(.*\.)?instagram\.com|https://(.*\.)?linkedin\.com)"
+)
+
+if os.getenv("LIVE_SYNC_ANY_ORIGIN") == "1":
+    cors_origins = ["*"]
+    cors_origin_regex = None
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"(chrome-extension://.*|https://.*\.udemy\.com|https://(.*\.)?youtube\.com)",
-    allow_origins=["http://127.0.0.1", "http://localhost"],
+    allow_origin_regex=cors_origin_regex,
+    allow_origins=cors_origins,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
@@ -103,6 +140,137 @@ app.add_middleware(
 jobs: dict = {}
 cookie_refs: dict = {}
 active_tasks: dict = {}
+
+# ── Event-loop lag heartbeat ─────────────────────────────────────────────────
+# The server and TTS share one process: when synthesis saturates the CPU/GIL,
+# the asyncio loop can starve for tens of seconds and every HTTP request the
+# extension makes (manifest poll, audio blob) hangs with it — measured 12-64s
+# per request on a real uncached job (2026-07-08), which is why "progressive
+# delivery" produced nothing in the browser. This heartbeat makes that
+# starvation VISIBLE: `loop_lag_stats` is exposed so tests/scripts can gate on
+# it, and sustained lag prints a [WARN] so future regressions can't hide.
+loop_lag_stats: dict = {"last_ms": 0.0, "max_ms": 0.0, "warned_at": 0.0}
+_LOOP_LAG_INTERVAL_S = 0.5
+_LOOP_LAG_WARN_MS = 1000.0
+
+
+async def _loop_lag_heartbeat() -> None:
+    loop = asyncio.get_running_loop()
+    while True:
+        before = loop.time()
+        await asyncio.sleep(_LOOP_LAG_INTERVAL_S)
+        lag_ms = max(0.0, (loop.time() - before - _LOOP_LAG_INTERVAL_S) * 1000.0)
+        loop_lag_stats["last_ms"] = lag_ms
+        if lag_ms > loop_lag_stats["max_ms"]:
+            loop_lag_stats["max_ms"] = lag_ms
+        if lag_ms > _LOOP_LAG_WARN_MS:
+            now = time.monotonic()
+            # Throttle to one warning per 10s — under sustained starvation
+            # every tick would otherwise warn.
+            if now - loop_lag_stats["warned_at"] > 10.0:
+                loop_lag_stats["warned_at"] = now
+                print(
+                    f"[WARN] event-loop lag {lag_ms / 1000.0:.1f}s — HTTP requests "
+                    f"(extension manifest/audio polling) are stalling behind TTS work",
+                    flush=True,
+                )
+
+
+def _boost_event_loop_thread_priority() -> None:
+    """Raise the event-loop thread's OS priority (Windows only).
+
+    TTS deliberately saturates every core (6 workers × ONNX intra-op threads
+    at NORMAL priority) — that's what makes synthesis fast. But the HTTP
+    event loop runs at the same priority in the same process, so during
+    synthesis it gets scheduled so rarely that trivial requests took 12-64s
+    (measured 2026-07-08) and the extension received nothing "live". The
+    loop's work is tiny (parse request, hand file I/O to a worker thread);
+    letting it PREEMPT the inference threads costs synthesis nothing
+    measurable and keeps the server responsive. Disable with
+    LIVE_SYNC_LOOP_PRIORITY=0.
+    """
+    if platform.system() != "Windows":
+        return
+    if os.environ.get("LIVE_SYNC_LOOP_PRIORITY", "1").strip() == "0":
+        return
+    try:
+        import ctypes
+        THREAD_PRIORITY_ABOVE_NORMAL = 1
+        handle = ctypes.windll.kernel32.GetCurrentThread()
+        if ctypes.windll.kernel32.SetThreadPriority(handle, THREAD_PRIORITY_ABOVE_NORMAL):
+            print("[INFO] Event-loop thread priority: ABOVE_NORMAL (HTTP stays responsive during TTS)", flush=True)
+        else:
+            print("[WARN] SetThreadPriority failed for the event-loop thread", flush=True)
+    except Exception as e:
+        print(f"[WARN] Could not boost event-loop thread priority: {e}", flush=True)
+
+
+_sidecar_process = None
+LIVE_SYNC_SIDECAR_PORT = int(os.environ.get("LIVE_SYNC_SIDECAR_PORT", "8898"))
+
+
+def _spawn_delivery_sidecar() -> None:
+    """Start the read-only delivery sidecar as a child process.
+
+    Even with the loop-priority boost, TTS still produces multi-second GIL
+    stalls in this process (heartbeat measured 2.9-5.2s bursts on a real
+    uncached job) — enough to make the extension's audio-blob downloads
+    crawl. The sidecar serves resolve/manifest/audio from disk in its own
+    process, fully immune to synthesis load; the extension prefers it and
+    falls back to this server when it isn't running. Disable with
+    LIVE_SYNC_SIDECAR=0.
+    """
+    global _sidecar_process
+    if os.environ.get("LIVE_SYNC_SIDECAR", "1").strip() == "0":
+        return
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return  # tests exercise the sidecar app directly, never as a child process
+    try:
+        env = dict(os.environ)
+        env["OUTPUT_DIR"] = os.path.abspath(OUTPUT_DIR)
+        _sidecar_process = subprocess.Popen(
+            [
+                sys.executable, "-m", "uvicorn", "app.delivery_sidecar:app",
+                "--host", "127.0.0.1", "--port", str(LIVE_SYNC_SIDECAR_PORT),
+                "--log-level", "warning",
+            ],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        print(
+            f"[INFO] Delivery sidecar: http://127.0.0.1:{LIVE_SYNC_SIDECAR_PORT} "
+            f"(manifest/audio cho extension, mien nhiem voi tai TTS)",
+            flush=True,
+        )
+    except Exception as e:
+        _sidecar_process = None
+        print(f"[WARN] Khong khoi dong duoc delivery sidecar: {e} — extension se dung port chinh.", flush=True)
+
+
+@app.on_event("startup")
+async def _start_loop_lag_heartbeat() -> None:
+    # Runs ON the loop thread — exactly the thread whose priority we boost.
+    _boost_event_loop_thread_priority()
+    # Shorter GIL switch interval (default 5ms): executor threads doing
+    # Python-level work (numpy copies, pydub, json dumps of large manifests)
+    # yield the GIL sooner, shrinking the loop's worst-case wait per
+    # bytecode-bound stretch. Negligible throughput cost for this workload.
+    if os.environ.get("LIVE_SYNC_GIL_SWITCH", "1").strip() != "0":
+        sys.setswitchinterval(0.001)
+    asyncio.create_task(_loop_lag_heartbeat())
+    _spawn_delivery_sidecar()
+
+
+@app.on_event("shutdown")
+async def _stop_delivery_sidecar() -> None:
+    global _sidecar_process
+    if _sidecar_process is not None:
+        try:
+            _sidecar_process.terminate()
+        except Exception:
+            pass
+        _sidecar_process = None
 
 from app.routes_courses import router as _courses_router  # noqa: E402
 app.include_router(_courses_router)
@@ -173,6 +341,11 @@ class Job:
         self.video_filename: Optional[str] = None
         self.live_sync_id: Optional[str] = None
         self.segments_raw: Optional[list[dict]] = None
+        # Pre-pack segments (before merge_short_segments' output is optionally
+        # packed by pack_segments) — lets submit_translation() accept a
+        # translation pasted against either the packed or the original
+        # per-line numbering (see LIVE_SYNC_PACKING).
+        self.segments_prepack: Optional[list[dict]] = None
         self.imported_quiz: Optional[dict] = None
         self.live_sync_audio_url: Optional[str] = None
         self.live_sync_manifest_url: Optional[str] = None
@@ -189,6 +362,14 @@ class Job:
         self.voice_cast_overrides: dict = {}
         self._resume_cast_event = asyncio.Event()
         self.run_dir: Optional[str] = None
+        # Live handles to subprocesses spawned on behalf of this job (yt-dlp,
+        # ffmpeg extract/merge/stretch). Populated from worker threads via
+        # run_in_executor, read/killed from the main event-loop thread on
+        # cancel (see _kill_job_subprocesses). A plain list is safe here:
+        # append/remove/iterate are individually atomic under the GIL, and
+        # the kill sweep iterates a shallow copy to avoid mutate-while-
+        # iterate hazards against a concurrently appending worker thread.
+        self.active_subprocesses: list = []
 
         # ─── Manual translation workflow ───
         self.transcript_en: Optional[list[dict]] = None  # [{idx, text}, ...]
@@ -196,6 +377,11 @@ class Job:
         self.video_path: Optional[str] = None
         self.output_path: Optional[str] = None
         self._resume_event = asyncio.Event()
+
+        # ─── Manual subtitle import (auto subtitle download failed) ───
+        self.subtitle_choice: Optional[str] = None  # "download_video" | "manual_import"
+        self.manual_subtitle_path: Optional[str] = None
+        self._subtitle_choice_event = asyncio.Event()
 
     @property
     def elapsed_seconds(self) -> int:
@@ -261,7 +447,12 @@ class Job:
                 "audio_url": self.live_sync_audio_url,
                 "manifest_url": self.live_sync_manifest_url,
                 "cache_hit": self.live_sync_cache_hit,
-                "source_url": self.url,
+                # self.url is sanitize_url_for_display()'d (query string and
+                # fragment stripped, for the job-history list) — using it
+                # here breaks the "open original video" link for any URL
+                # that needs its query string to resolve (e.g. YouTube's
+                # ?v=<id>). download_url is the untouched original.
+                "source_url": self.download_url,
             }
         # Expose transcript when awaiting translation.
         if self.status == "awaiting_translation" and self.transcript_en:
@@ -295,7 +486,7 @@ async def translate_segments_concurrently(segments: list, job: Job, base_percent
     from deep_translator import GoogleTranslator
     from app.dub_helpers import translate_text_google, apply_tech_glossary
 
-    translator = GoogleTranslator(source='en', target='vi')
+    translator = GoogleTranslator(source='auto', target='vi')
     sem = asyncio.Semaphore(15)
     translated_count = 0
     total = len(segments)
@@ -398,7 +589,7 @@ async def _translate_google_fallback(segments: list, content_mode: str) -> list[
     from deep_translator import GoogleTranslator
     from app.dub_helpers import translate_text_google as _trans_google, apply_tech_glossary as _apply_glossary
     loop = asyncio.get_running_loop()
-    _g = GoogleTranslator(source="en", target="vi")
+    _g = GoogleTranslator(source="auto", target="vi")
     trans = []
     for seg in segments:
         try:
@@ -490,24 +681,61 @@ def _set_live_sync_result(job: Job, manifest: dict, cache_hit: bool) -> None:
 
 
 def _public_live_sync_manifest(manifest: dict, sync_id: Optional[str] = None) -> dict:
-    public_manifest = {
-        key: value
-        for key, value in manifest.items()
-        if key not in {"audio_path", "manifest_path"}
-    }
-    resolved_sync_id = sync_id or str(public_manifest.get("sync_id") or "")
-    public_manifest["audio_url"] = f"/api/live-sync/{resolved_sync_id}/audio"
-    public_manifest["manifest_url"] = f"/api/live-sync/{resolved_sync_id}/manifest"
-    return public_manifest
+    from app import live_sync as _live_sync
+    return _live_sync.public_manifest_payload(manifest, sync_id)
+
+
+async def _resolve_subtitle_gap(job: Job, progress_cb, job_download_dir: str) -> Optional[str]:
+    """Pause the job and let the user choose how to proceed when automatic
+    subtitle download comes back empty (e.g. YouTube rate-limiting the
+    caption endpoint — see the 429/DRM/PO-Token investigation this feature
+    grew out of).
+
+    Returns a ``sub_file`` path built from a manually-imported transcript, or
+    ``None`` to fall through to the caller's existing video-download +
+    Whisper fallback path.
+    """
+    job.subtitle_choice = None
+    job.manual_subtitle_path = None
+    job._subtitle_choice_event.clear()
+    await progress_cb(
+        "awaiting_subtitle_choice",
+        10,
+        "Không tải được phụ đề tự động — chọn tải video (nhận diện giọng nói) hoặc import file phụ đề thủ công.",
+    )
+    await job._subtitle_choice_event.wait()
+
+    if job.subtitle_choice == "manual_import" and job.manual_subtitle_path:
+        from app.dub_helpers import parse_manual_transcript_md, write_source_vtt, generated_subtitle_path
+        segments = parse_manual_transcript_md(job.manual_subtitle_path)
+        if not segments:
+            await progress_cb(
+                "downloading", 10,
+                "File phụ đề thủ công không đọc được nội dung — chuyển sang tải video.",
+            )
+            return None
+        sub_file = generated_subtitle_path(job_download_dir, job.id, lang="manual")
+        write_source_vtt(segments, sub_file)
+        await progress_cb(
+            "downloading", 12,
+            f"Đã import {len(segments)} câu từ file phụ đề thủ công.",
+        )
+        return sub_file
+
+    await progress_cb("downloading", 10, "Đang tải video để nhận diện giọng nói...")
+    return None
 
 
 async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
-    """Build or reuse a persistent narration track for the Udemy browser companion."""
+    """Build or reuse a persistent narration track for the Udemy, YouTube, or Facebook browser companion."""
     from app import live_sync as _live_sync
     from app.downloader import download_subtitles_only
     from app.dub_helpers import (
         force_thread_pool,
+        is_live_sync_packing_enabled,
+        is_permanently_skippable_cue,
         merge_short_segments,
+        pack_segments,
         parse_subtitle_file,
         split_long_segments,
         warm_vieneu_pool,
@@ -527,24 +755,119 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                 await progress_cb("done", 100, f"Live sync da san sang tu cache: {cached['sync_id']}")
                 return
 
-        await progress_cb("downloading", 8, "Dang tai phu de tieng Anh (khong tai video)...")
-        sub_file = await download_subtitles_only(
-            url=job.download_url,
-            cookies_file=job.cookies_file,
-            user_agent=job.user_agent,
-            source=job.source,
-            output_dir=job_download_dir,
-            ffmpeg_path=FFMPEG_EXE,
-        )
+        # Check cached subtitle first
+        from app import cache as _vcache
+        sub_file = None
+        if job.use_cache:
+            sub_file = _vcache.get_cached_subtitle(job.download_url, DOWNLOADS_DIR)
+            if sub_file:
+                await progress_cb("downloading", 8, "♻️ Phụ đề cache: Đang sử dụng phụ đề lưu trong cache...")
+
         if not sub_file:
-            await progress_cb("error", 20, "Live sync can phu de co timestamp; bai nay chua lay duoc phu de.")
-            job.error = "Missing subtitles for live sync"
-            return
+            await progress_cb("downloading", 8, "Dang tai phu de tieng Anh (khong tai video)...")
+            sub_file = await download_subtitles_only(
+                url=job.download_url,
+                cookies_file=job.cookies_file,
+                user_agent=job.user_agent,
+                source=job.source,
+                output_dir=job_download_dir,
+                ffmpeg_path=FFMPEG_EXE,
+                active_subprocesses=job.active_subprocesses,
+            )
+
+        if not sub_file:
+            sub_file = await _resolve_subtitle_gap(job, progress_cb, job_download_dir)
+
+        if not sub_file:
+            fallback_enabled = os.environ.get("LIVE_SYNC_WHISPER_FALLBACK", "").strip() != "0"
+            if fallback_enabled:
+                await progress_cb("downloading", 12, "Khong tim thay phu de — dang tai audio nhe de nhan dien giong noi...")
+                from app.downloader import download_audio_only
+                wav_path = await download_audio_only(
+                    url=job.download_url,
+                    cookies_file=job.cookies_file,
+                    user_agent=job.user_agent,
+                    source=job.source,
+                    output_dir=job_download_dir,
+                    ffmpeg_path=FFMPEG_EXE,
+                    progress_callback=progress_cb,
+                    active_subprocesses=job.active_subprocesses,
+                )
+                if not wav_path or not os.path.exists(wav_path):
+                    await progress_cb("error", 20, "Tai audio that bai de tu tao phu de.")
+                    job.error = "Audio download failed for live sync fallback"
+                    return
+
+                # Measure duration via wave stdlib module
+                import wave
+                try:
+                    with wave.open(wav_path, "rb") as wf:
+                        frames = wf.getnframes()
+                        rate = wf.getframerate()
+                        duration_sec = frames / float(rate)
+                except Exception:
+                    duration_sec = 600.0 # fallback
+
+                eta_min = int(round((duration_sec / 3.0) / 60.0))
+                eta_min = max(1, eta_min)
+                await progress_cb("downloading", 15, f"Dang nhan dien giong noi (thoi luong ~{int(duration_sec // 60)} phut) — du kien ~{eta_min} phut tren CPU...")
+
+                from app.dub_helpers import transcribe_audio, build_segments_from_words, write_source_vtt, generated_subtitle_path, resolve_whisper_language
+                import gc
+
+                # Execute Whisper in executor
+                whisper_model_name = os.environ.get("LIVE_SYNC_WHISPER_MODEL", os.environ.get("WHISPER_MODEL", "small")).strip()
+                loop = asyncio.get_running_loop()
+                
+                # Language auto-detect
+                lang_param = resolve_whisper_language(None)
+                
+                trans_res = await loop.run_in_executor(
+                    None,
+                    lambda: transcribe_audio(
+                        wav_path,
+                        model_name=whisper_model_name,
+                        language=lang_param,
+                        vad=True,
+                        word_timestamps=True,
+                    )
+                )
+                # Garbage collect Whisper models immediately to free up memory before VieNeu warm
+                gc.collect()
+
+                detected_lang = trans_res.get("language", "en")
+                segments = build_segments_from_words(trans_res)
+                
+                # Write to WebVTT
+                sub_file = generated_subtitle_path(job_download_dir, job.id, lang=detected_lang)
+                write_source_vtt(segments, sub_file)
+
+                # Persist to cache
+                if job.use_cache:
+                    _vcache.save_subtitle_cache(job.download_url, sub_file, DOWNLOADS_DIR)
+                    _vcache.save_segments_cache(job.download_url, segments, DOWNLOADS_DIR)
+            else:
+                await progress_cb("error", 20, "Live sync can phu de co timestamp; bai nay chua lay duoc phu de.")
+                job.error = "Missing subtitles for live sync"
+                return
 
         segments = parse_subtitle_file(sub_file)
+        segments_prepack: list[dict] = []
         if segments:
             segments = split_long_segments(segments, max_ms=12_000)
             segments = merge_short_segments(segments)
+            segments_prepack = segments
+            # Packing merges close-adjacent captions into fewer, longer TTS
+            # cues — shrinks tempo pressure per cue (the main driver of
+            # Vietnamese TTS overrunning its slot and colliding with the next
+            # cue) and cuts per-cue fixed overhead. Tradeoff: a packed cue
+            # displays as ONE longer caption instead of per-original-line —
+            # accepted; `always_attach_packed_from=True` keeps a mapping back
+            # to segments_prepack on EVERY segment (not just merged ones) so
+            # submit_translation can accept a translation pasted against
+            # either the packed or the original per-line numbering.
+            if is_live_sync_packing_enabled():
+                segments = pack_segments(segments, always_attach_packed_from=True)
         if not segments:
             await progress_cb("error", 20, "Khong doc duoc phu de de tao live sync.")
             job.error = "Subtitle parse failed"
@@ -552,6 +875,7 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
 
         job.transcript_en = segments
         job.segments_raw = segments
+        job.segments_prepack = segments_prepack or segments
         subtitle_checksum = _live_sync.file_sha256(sub_file)
 
         if job.auto_translate or job.ai_auto:
@@ -560,7 +884,14 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
             )
             job.transcript_vi = translations
         else:
-            formatted_segments = [{"idx": i + 1, "text": s["text"]} for i, s in enumerate(segments)]
+            formatted_segments = [
+                {
+                    "idx": i + 1,
+                    "text": s["text"],
+                    **({"packed_from": s["packed_from"]} if s.get("packed_from") else {}),
+                }
+                for i, s in enumerate(segments)
+            ]
             job.transcript_en = formatted_segments
             await progress_cb(
                 "awaiting_translation",
@@ -572,6 +903,14 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                 },
             )
             await job._resume_event.wait()
+            await _complete_pending_translation(job)
+            # Landmark right after resume: if a job ever freezes at the
+            # paste step again, presence/absence of this line pinpoints
+            # whether the runner coroutine actually woke up (2026-07-08:
+            # two jobs died invisibly with their last log being the
+            # submit_translation message — nothing distinguished "runner
+            # never woke" from "runner died mid-prep").
+            await progress_cb("translating", 56, "Đã nhận bản dịch — chuẩn bị pipeline TTS...")
             translations = job.transcript_vi or []
             import hashlib as _hashlib
             translation_hash = _hashlib.sha256(
@@ -579,12 +918,74 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
             ).hexdigest()[:16]
             settings = _live_sync_settings(job, translation_hash=translation_hash)
 
+        from app.dub_helpers import is_live_sync_punct_realign_enabled, realign_segments_by_punctuation
+        if is_live_sync_punct_realign_enabled():
+            segments, translations = realign_segments_by_punctuation(
+                segments, translations, segments_prepack=segments_prepack
+            )
+            job.transcript_vi = translations
+            job.transcript_en = segments
+            job.segments_raw = segments
+
         key = _live_sync.build_settings_key(job.download_url, settings, source=job.source)
         target_dir = _live_sync.artifact_dir(OUTPUT_DIR, key.sync_id)
         if target_dir is None:
             raise RuntimeError("Invalid live sync artifact id")
-        audio_filename = "audio.mp3"
-        audio_path = target_dir / audio_filename
+        # exported_indices: which segment indexes are actually CONTAINED in
+        # the audio file the /audio endpoint currently serves — snapshotted
+        # from the accumulator's placed set only on a verified export. The
+        # per-segment "in_audio" manifest field derives from this so the
+        # extension can distinguish "TTS done, audio arriving in the next
+        # export" (wait) from "audio already playable" — gating on the bare
+        # ready flag let playback run into cues whose sound wasn't in the
+        # downloaded blob yet (subs visible, no voice at the streaming
+        # frontier).
+        audio_export_state = {
+            "version": -1,
+            "filename": "",
+            "path": None,
+            "exported_indices": frozenset(),
+        }
+
+        def _versioned_audio_filename(version: int) -> str:
+            return f"audio_{version:06d}.mp3"
+
+        # Persistent accumulator: decodes+places each TTS clip exactly once
+        # instead of re-decoding and re-overlaying every completed clip from
+        # scratch on every periodic export (the old behavior scaled O(n) per
+        # call / O(n^2) over a run — measured export cost 0.13s at 8 placed
+        # clips vs 17.9s at 320 on the real video, not linear).
+        timeline_accumulator = _live_sync.TimelineAccumulator(segments)
+
+        # Cues that will NEVER produce TTS audio (too short, empty, or a
+        # bracketed non-speech marker like [Music]) — synthesize_and_fit
+        # always returns None for these, so a ready-count that only counts
+        # truthy results can never reach segments_total. That stalls
+        # isFullyStreamed() in the extension forever, which can pause
+        # playback indefinitely if the timeline ever lands inside one of
+        # these cues' windows. Counted as "ready" everywhere below instead.
+        #
+        # This is only the DELIBERATE-skip half of the picture: a cue that
+        # looks synthesizable up front but permanently fails every rung of
+        # the TTS retry ladder (garbled/unsupported characters, etc. — see
+        # the "cue_failed" event in dub_helpers.synthesize_and_fit) is NOT
+        # in this set, since is_permanently_skippable_cue can't know that in
+        # advance. That half is covered separately below via
+        # completed_indices/completed_snapshot: once on_segment_done has
+        # fired for an index (success, skip, or permanent failure alike),
+        # its fate is sealed — nothing will ever retry it again this job —
+        # so it should count as "ready" (stop blocking playback) regardless
+        # of whether real audio exists there. "Ready" therefore means
+        # "sealed", not "has real audio"; a permanently-failed cue just
+        # plays a silent gap instead of pausing the video forever.
+        skippable_indices = {
+            i for i, seg in enumerate(segments)
+            if is_permanently_skippable_cue(
+                seg.get("text", ""),
+                translations[i] if i < len(translations) else "",
+                int(seg.get("end", 0.0) * 1000) - int(seg.get("start", 0.0) * 1000),
+            )
+        }
 
         if job.tts_engine == "vieneu":
             force_thread_pool()
@@ -593,6 +994,11 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
         voice_name = _job_scoped_voice_name(job.voice, job.tts_engine, None, False)
 
         processing_indices: set[int] = set()
+        # Every idx that has passed through on_segment_done, success or not —
+        # forwarded to TimelineAccumulator so a permanently-failed cue (res
+        # stays None) doesn't stall the sequential anti-overlap placement
+        # walk waiting forever for a clip that will never arrive.
+        completed_indices: set[int] = set()
         last_duration_ms = {"value": 0}
 
         def _fallback_duration_ms() -> int:
@@ -609,17 +1015,69 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
             segments_ready: int,
             export_audio: bool = True,
             processing_snapshot: set[int] | None = None,
+            force_export: bool = False,
+            completed_snapshot: set[int] | None = None,
         ) -> dict:
-            if export_audio or not audio_path.is_file():
-                duration_ms = _live_sync.export_timeline_audio(segments, results_so_far, str(audio_path))
-                last_duration_ms["value"] = duration_ms
-            else:
-                duration_ms = last_duration_ms["value"] or _fallback_duration_ms()
+            # completed_snapshot MUST be taken at the same instant as
+            # results_so_far, not the live `completed_indices` set — a
+            # delayed/queued executor call would otherwise see a
+            # completed_indices that has grown past what results_so_far
+            # (frozen earlier) actually contains, and TimelineAccumulator's
+            # sequential walk would mark that index "done, nothing to
+            # place" and permanently skip real audio that simply hadn't
+            # made it into THIS snapshot yet (root cause of segments that
+            # show ready=true in the manifest but are silent in the
+            # exported track — see the two-silent-segment investigation).
+            # Needed unconditionally (not just when exporting audio) since
+            # it now also feeds the per-segment "ready" field below.
+            completed_for_export = (
+                completed_snapshot if completed_snapshot is not None else set(completed_indices)
+            )
+            # STRICTLY honor export_audio=False — never "helpfully" export
+            # because the recorded audio path looks missing. Forcing an
+            # export from a manifest-only path (on_segment_start) was one
+            # leg of the mass ready-but-silent bug: those calls reached the
+            # accumulator with an inconsistent results/completed pair and
+            # sealed completed-but-unexported cues silent forever. The
+            # initial placeholder save exports audio_000000 up front, so a
+            # real audio file always exists for the manifest to reference.
+            if export_audio:
+                next_version = int(audio_export_state["version"]) + 1
+                next_audio_filename = _versioned_audio_filename(next_version)
+                next_audio_path = target_dir / next_audio_filename
+                exported_ms = _live_sync.export_timeline_audio(
+                    segments, results_so_far, str(next_audio_path),
+                    accumulator=timeline_accumulator, force=force_export,
+                    completed_indices=completed_for_export,
+                )
+                # None = single-flight skip: no file was written for
+                # next_audio_path, so recording it would leave the manifest
+                # pointing at a phantom file. The is_file() check also
+                # covers an export that returned a duration without
+                # actually producing the file (crash between temp write
+                # and rename, mocked/lying exporter) — only advance
+                # version/filename/path on a verified real write.
+                if exported_ms is not None and next_audio_path.is_file():
+                    last_duration_ms["value"] = exported_ms
+                    audio_export_state["version"] = next_version
+                    audio_export_state["filename"] = next_audio_filename
+                    audio_export_state["path"] = next_audio_path
+                    # Snapshot AFTER the export so it reflects exactly what
+                    # the newly-served file contains.
+                    audio_export_state["exported_indices"] = frozenset(
+                        timeline_accumulator.placed_windows
+                    )
+            duration_ms = last_duration_ms["value"] or _fallback_duration_ms()
             processing_source = processing_snapshot if processing_snapshot is not None else set(processing_indices)
             active_processing = {
                 i for i in processing_source
                 if 0 <= i < len(segments) and not (i < len(results_so_far) and results_so_far[i])
             }
+            # Caption/ducking timing follows the ACTUAL placed audio window
+            # (post anti-drift shift), not the raw source-cue timestamp —
+            # otherwise the extension's caption/pause gating drifts out of
+            # sync with cues TimelineAccumulator had to shift forward.
+            placed = timeline_accumulator.placed_windows
             return {
                 "manifest_version": 1,
                 "sync_id": key.sync_id,
@@ -629,17 +1087,53 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                 "source_host": _live_sync.source_host(job.download_url),
                 "normalized_lecture_url": _live_sync.normalize_lecture_url(job.download_url),
                 "created_at": datetime.now().isoformat(),
-                "audio_filename": audio_filename,
+                "audio_filename": audio_export_state["filename"] or _versioned_audio_filename(0),
                 "duration_seconds": round(duration_ms / 1000, 3),
                 "subtitle_checksum": subtitle_checksum,
                 "segments": [
                     {
-                        "start": float(seg.get("start", 0.0)),
-                        "end": float(seg.get("end", 0.0)),
+                        "start": (placed[i][0] / 1000.0) if i in placed else float(seg.get("start", 0.0)),
+                        "end": (placed[i][1] / 1000.0) if i in placed else float(seg.get("end", 0.0)),
+                        "orig_start": float(seg.get("start", 0.0)),
+                        "orig_end": float(seg.get("end", 0.0)),
                         "text": str(seg.get("text", "")),
                         "translation": translations[i] if i < len(translations) else "",
-                        "ready": bool(results_so_far[i]) if i < len(results_so_far) else False,
+                        "ready": (
+                            (bool(results_so_far[i]) if i < len(results_so_far) else False)
+                            or i in skippable_indices
+                            or i in completed_for_export
+                        ),
+                        # voiced: real TTS audio exists for this cue (a ready
+                        # cue with voiced=False is silent by design — skipped
+                        # or permanently failed — and must not block playback).
+                        # in_audio: that audio is contained in the audio file
+                        # currently served by /audio. voiced && !in_audio ⇒
+                        # the sound arrives with the next export — the
+                        # extension waits instead of playing a silent window.
+                        "voiced": bool(results_so_far[i]) if i < len(results_so_far) else False,
+                        "in_audio": i in audio_export_state["exported_indices"],
                         "processing": i in active_processing,
+                        # Only present for a genuinely MERGED cue (packed_from
+                        # length > 1) — lets a future consumer re-split the one
+                        # long caption back into its original per-line timing
+                        # for display, without needing to re-derive it from
+                        # segments_prepack itself.
+                        **(
+                            {
+                                "packed_from": seg["packed_from"],
+                                "sub_segments": [
+                                    {
+                                        "start": float(segments_prepack[j].get("start", 0.0)),
+                                        "end": float(segments_prepack[j].get("end", 0.0)),
+                                        "text": str(segments_prepack[j].get("text", "")),
+                                    }
+                                    for j in seg["packed_from"]
+                                    if 0 <= j < len(segments_prepack)
+                                ],
+                            }
+                            if seg.get("packed_from") and len(seg["packed_from"]) > 1
+                            else {}
+                        ),
                     }
                     for i, seg in enumerate(segments)
                 ],
@@ -659,7 +1153,6 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
         # possible: the manifest exists long before job.status hits "done".
         loop = asyncio.get_running_loop()
         placeholder_results: list = [None] * len(segments)
-        exported_results: list = list(placeholder_results)
         await loop.run_in_executor(
             None, lambda: _live_sync.save_manifest(OUTPUT_DIR, _build_manifest(placeholder_results, 0))
         )
@@ -676,25 +1169,44 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
 
         async def on_segment_start(idx):
             processing_indices.add(idx)
-            snapshot = list(exported_results)
+            # snapshot + completed_snapshot MUST be taken from the LIVE
+            # results list in the same instant (no await in between) so the
+            # pair stays consistent: every idx in completed_snapshot already
+            # has live_results[idx] assigned (a real result, or None for a
+            # permanent failure). The old code paired the live completed set
+            # with `exported_results` — a list frozen at the last SUCCESSFUL
+            # export, which lags far behind while an export is in flight —
+            # and whenever that inconsistent pair reached the accumulator it
+            # sealed every completed-but-unexported cue permanently silent
+            # (58/143 cues on the fSq8TIY5T2A run).
+            snapshot = list(live_results)
             processing_snapshot = set(processing_indices)
-            ready_count = sum(1 for r in snapshot if r)
-            await loop.run_in_executor(
-                None,
-                lambda: _live_sync.save_manifest(
-                    OUTPUT_DIR,
-                    _build_manifest(
-                        snapshot,
-                        ready_count,
-                        export_audio=False,
-                        processing_snapshot=processing_snapshot,
-                    ),
-                ),
+            completed_snapshot = set(completed_indices)
+            ready_count = sum(
+                1 for i, r in enumerate(snapshot)
+                if r or i in skippable_indices or i in completed_snapshot
             )
+            try:
+                await loop.run_in_executor(
+                    None,
+                    lambda: _live_sync.save_manifest(
+                        OUTPUT_DIR,
+                        _build_manifest(
+                            snapshot,
+                            ready_count,
+                            export_audio=False,
+                            processing_snapshot=processing_snapshot,
+                            completed_snapshot=completed_snapshot,
+                        ),
+                    ),
+                )
+            except Exception as e:
+                print(f"[WARN] on_segment_start: Failed to save manifest: {e}", flush=True)
 
         async def on_segment_done(idx, res):
             processing_indices.discard(idx)
             live_results[idx] = res
+            completed_indices.add(idx)
             export_state["count"] += 1
             now = time.monotonic()
             due = (
@@ -706,36 +1218,128 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
             export_state["count"] = 0
             export_state["time"] = now
             snapshot = list(live_results)
+            # Snapshot completed_indices in the SAME instant as `snapshot` above —
+            # it must never drift ahead of what `snapshot` actually contains by
+            # the time this call's executor lambda finally runs (see the
+            # completed_snapshot comment in _build_manifest).
+            completed_snapshot = set(completed_indices)
             processing_snapshot = set(processing_indices)
-            ready_count = sum(1 for r in snapshot if r)
-            await loop.run_in_executor(
-                None,
-                lambda: _live_sync.save_manifest(
-                    OUTPUT_DIR,
-                    _build_manifest(snapshot, ready_count, processing_snapshot=processing_snapshot),
-                ),
+            ready_count = sum(
+                1 for i, r in enumerate(snapshot)
+                if r or i in skippable_indices or i in completed_snapshot
             )
-            exported_results[:] = snapshot
+            def _periodic_save():
+                # Refresh the active-stream stamp alongside each periodic
+                # save — the sidecar ignores stamps older than 5 minutes so a
+                # crashed server's mark can't pin a dead job as "active".
+                _live_sync.mark_stream_active(OUTPUT_DIR, key.sync_id)
+                _live_sync.save_manifest(
+                    OUTPUT_DIR,
+                    _build_manifest(
+                        snapshot,
+                        ready_count,
+                        processing_snapshot=processing_snapshot,
+                        completed_snapshot=completed_snapshot,
+                    ),
+                )
 
-        results = await synthesize_tts_parallel(
-            segments=segments,
-            translations=translations,
-            ffmpeg_exe=FFMPEG_EXE,
-            work_dir=run_dir,
-            progress_callback=progress_cb,
-            engine=job.tts_engine,
-            voice_name=voice_name,
-            scheduler_key=key.sync_id,
-            on_segment_start=on_segment_start,
-            on_segment_done=on_segment_done,
-        )
+            try:
+                await loop.run_in_executor(None, _periodic_save)
+            except Exception as e:
+                print(f"[WARN] on_segment_done: Failed to save manifest/audio for segment {idx}: {e}", flush=True)
+
+        from app.cache import _video_id
+        video_id = _video_id(job.download_url)
+
+        # Stamp this sync_id as actively streaming so the delivery sidecar
+        # (a separate process — it can't see get_scheduler()) ranks it first
+        # in resolve, same as the main server does via the in-memory
+        # scheduler registry.
+        _live_sync.mark_stream_active(OUTPUT_DIR, key.sync_id)
+        try:
+            results = await synthesize_tts_parallel(
+                segments=segments,
+                translations=translations,
+                ffmpeg_exe=FFMPEG_EXE,
+                work_dir=run_dir,
+                progress_callback=progress_cb,
+                engine=job.tts_engine,
+                voice_name=voice_name,
+                scheduler_key=key.sync_id,
+                on_segment_start=on_segment_start,
+                on_segment_done=on_segment_done,
+                video_id=video_id,
+            )
+        finally:
+            _live_sync.mark_stream_inactive(OUTPUT_DIR, key.sync_id)
 
         # Final save — guarantees a fully up-to-date manifest+audio regardless
         # of the incremental throttle above.
         processing_indices.clear()
-        ready_count = sum(1 for r in results if r)
-        manifest = _build_manifest(results, ready_count)
-        _live_sync.save_manifest(OUTPUT_DIR, manifest)
+
+        # Every index is done by now (synthesize_tts_parallel only returns after
+        # every on_segment_done has fired) — pass the full range explicitly
+        # rather than the live completed_indices set, so the guaranteed final
+        # placement pass can never be shortchanged by a stale/incomplete view.
+        # Also makes every segment count as "ready" here (sealed, whether it
+        # has real audio or not) — there is nothing left that could ever
+        # resolve a permanently-failed cue after this point.
+        final_completed = set(range(len(segments)))
+        ready_count = sum(
+            1 for i, r in enumerate(results)
+            if r or i in skippable_indices or i in final_completed
+        )
+        manifest = None
+        max_final_attempts = 5
+        for attempt in range(max_final_attempts):
+            try:
+                manifest = _build_manifest(
+                    results, ready_count, force_export=True, completed_snapshot=final_completed
+                )
+                _live_sync.save_manifest(OUTPUT_DIR, manifest)
+                break
+            except Exception as e:
+                if attempt == max_final_attempts - 1:
+                    print(f"[ERROR] Final save failed after {max_final_attempts} attempts: {e}", flush=True)
+                    # Audio export keeps failing (e.g. the extension is
+                    # actively streaming audio.mp3 via FileResponse, which
+                    # holds an open handle on Windows) — but the readiness
+                    # metadata below is already fully correct (final_completed
+                    # covers every index), and save_manifest is a plain
+                    # synchronous JSON write, not subject to the same
+                    # FileResponse file-lock contention as the audio export.
+                    # Without this, the on-disk manifest stays stuck at
+                    # whatever the last successful periodic on_segment_done
+                    # save left it at — FOREVER, since the job has already
+                    # finished and nothing will ever retry it again. That
+                    # desync is exactly what permanently stalls the
+                    # extension's isFullyStreamed() gate and pauses playback
+                    # indefinitely at a segment that's actually done.
+                    manifest = manifest or _build_manifest(results, ready_count, export_audio=False)
+                    try:
+                        _live_sync.save_manifest(OUTPUT_DIR, manifest)
+                    except Exception as e2:
+                        print(f"[ERROR] Final manifest-only fallback save also failed: {e2}", flush=True)
+                else:
+                    print(f"[WARN] Final save attempt {attempt + 1} failed: {e}. Retrying in 0.5s...", flush=True)
+                    await asyncio.sleep(0.5)
+
+        # Prune superseded progressive exports: every periodic export left a
+        # full-length audio_NNNNNN.mp3 (~6MB each on a 24-min video, 10+ per
+        # job) but only the final one is ever served again. Best-effort — a
+        # version an extension is still streaming holds a Windows file lock
+        # and simply survives until the next job prunes it. Stale *.tmp files
+        # (crashed/cancelled atomic exports) go the same way.
+        final_audio_name = str(audio_export_state["filename"] or "")
+        if final_audio_name:
+            for stale in list(target_dir.glob("audio_*.mp3")) + list(target_dir.glob("*.tmp")):
+                if stale.name == final_audio_name:
+                    continue
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
+
         loaded = _live_sync.load_manifest(OUTPUT_DIR, key.sync_id) or manifest
         _set_live_sync_result(job, loaded, cache_hit=False)
 
@@ -747,7 +1351,10 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
 
         await progress_cb("done", 100, f"Live sync da san sang: {key.sync_id}")
     finally:
-        cleanup_run_dir(run_dir)
+        if job.status == "done":
+            cleanup_run_dir(run_dir)
+        else:
+            print(f"[WARN] Live-sync job did not finish successfully (status={job.status}). Retaining run directory for debug/cache: {run_dir}", flush=True)
         if os.path.isdir(job_download_dir):
             try:
                 shutil.rmtree(job_download_dir)
@@ -797,6 +1404,11 @@ async def run_job(job: Job):
         run_dir = create_run_dir(BASE_DIR)
         job.run_dir = run_dir
 
+        # Shared StageTimer for the whole job — passed into dub_video so
+        # download/translate-guard/Whisper marks made here land in the same
+        # timings.json as dub_video's own stage marks (latency audit).
+        _timer = StageTimer()
+
         if job.multi_voice_cast:
             from app.dub_helpers import force_thread_pool as _force_thread_pool
             _force_thread_pool()
@@ -817,6 +1429,36 @@ async def run_job(job: Job):
                 )
                 job.error = "Cookies missing access_token (not logged in)"
                 return
+        elif job.source == "instagram":
+            if not job.cookies_file or not os.path.exists(job.cookies_file):
+                job.update("error", 0, "Can cookies.txt de tai video tu Instagram.")
+                job.error = "Missing cookies file"
+                return
+
+            if not netscape_file_has_instagram_session(job.cookies_file):
+                job.update(
+                    "error",
+                    0,
+                    "cookies.txt thieu sessionid (chua dang nhap). Bam 'Mo Edge helper' (Instagram), "
+                    "dang nhap instagram.com trong cua so do, roi bam 'Tao cookies.txt' lai.",
+                )
+                job.error = "Cookies missing sessionid (not logged in)"
+                return
+        elif job.source == "linkedin_learning":
+            if not job.cookies_file or not os.path.exists(job.cookies_file):
+                job.update("error", 0, "Can cookies.txt de tai video tu LinkedIn Learning.")
+                job.error = "Missing cookies file"
+                return
+
+            if not netscape_file_has_linkedin_session(job.cookies_file):
+                job.update(
+                    "error",
+                    0,
+                    "cookies.txt thieu li_at (chua dang nhap). Bam 'Mo Edge helper' (LinkedIn), "
+                    "dang nhap linkedin.com trong cua so do, roi bam 'Tao cookies.txt' lai.",
+                )
+                job.error = "Cookies missing li_at (not logged in)"
+                return
 
         if job.output_mode == "live_sync":
             await run_live_sync_job(job, run_dir, progress_cb)
@@ -825,8 +1467,18 @@ async def run_job(job: Job):
         job_download_dir = os.path.join(DOWNLOADS_DIR, job.id)
         os.makedirs(job_download_dir, exist_ok=True)
 
+        audio_first_task = None
+
         # ── Download helper: check cache first, save on success ──────────────
         async def _download_with_cache(cb=None) -> Optional[str]:
+            if audio_first_task is not None:
+                try:
+                    path = await audio_first_task
+                    if path and job.use_cache:
+                        _vcache.save_video_cache(job.download_url, path, DOWNLOADS_DIR)
+                    return path
+                except Exception as e:
+                    print(f"[WARN] audio_first_task failed: {e}", flush=True)
             cached = _vcache.get_cached_video(job.download_url, DOWNLOADS_DIR) if job.use_cache else None
             if cached:
                 job.update("downloading", 40, f"♻️ Video cache: {os.path.basename(cached)}")
@@ -836,6 +1488,7 @@ async def run_job(job: Job):
                 user_agent=job.user_agent, source=job.source,
                 output_dir=job_download_dir, ffmpeg_path=FFMPEG_EXE,
                 progress_callback=cb or progress_cb,
+                active_subprocesses=job.active_subprocesses,
             )
             if path and job.use_cache:
                 _vcache.save_video_cache(job.download_url, path, DOWNLOADS_DIR)
@@ -850,17 +1503,8 @@ async def run_job(job: Job):
         if job.use_cache:
             import glob
             import re
-            video_id = None
-            if is_youtube_url(job.download_url):
-                from urllib.parse import urlparse, parse_qs
-                parsed = urlparse(job.download_url)
-                v_list = parse_qs(parsed.query).get("v")
-                if v_list:
-                    video_id = v_list[0]
-            else:
-                match = re.search(r"/lecture/(\d+)", job.download_url)
-                if match:
-                    video_id = match.group(1)
+            from app.sources import resolve_profile
+            video_id = resolve_profile(job.download_url).extract_id(job.download_url)
 
             if video_id:
                 matching_dirs = []
@@ -875,7 +1519,6 @@ async def run_job(job: Job):
                     matching_dirs.sort(key=lambda p: len(os.listdir(p)), reverse=True)
                     best_path = matching_dirs[0]
                     print(f"[RESCUE] Best matching data found in {best_path}. Copying to {job_download_dir}...", flush=True)
-                    import shutil
                     loop = asyncio.get_running_loop()
                     for item in os.listdir(best_path):
                         s = os.path.join(best_path, item)
@@ -903,16 +1546,101 @@ async def run_job(job: Job):
                 source=job.source,
                 output_dir=job_download_dir,
                 ffmpeg_path=FFMPEG_EXE,
+                active_subprocesses=job.active_subprocesses,
             )
 
+            if not sub_file:
+                sub_file = await _resolve_subtitle_gap(job, progress_cb, job_download_dir)
+
             if sub_file:
-                from app.dub_helpers import parse_subtitle_file, split_long_segments, merge_short_segments
+                from app.dub_helpers import parse_subtitle_file, split_long_segments, merge_short_segments, maybe_pack_segments
                 segments = parse_subtitle_file(sub_file)
                 if segments:
                     segments = split_long_segments(segments, max_ms=12_000)
                     segments = merge_short_segments(segments)
+                    segments = maybe_pack_segments(segments)
                     if job.use_cache:
                         _vcache.save_segments_cache(job.download_url, segments, DOWNLOADS_DIR)
+            elif os.environ.get("AUDIO_FIRST_TRANSCRIBE", "").strip() != "0":
+                # Start downloading the full video in the background task
+                async def _bg_full_download():
+                    cached = _vcache.get_cached_video(job.download_url, DOWNLOADS_DIR) if job.use_cache else None
+                    if cached:
+                        return cached
+                    return await download_lecture(
+                        url=job.download_url, cookies_file=job.cookies_file,
+                        user_agent=job.user_agent, source=job.source,
+                        output_dir=job_download_dir, ffmpeg_path=FFMPEG_EXE,
+                        progress_callback=progress_cb,
+                        active_subprocesses=job.active_subprocesses,
+                    )
+                
+                audio_first_task = asyncio.create_task(_bg_full_download())
+
+                # Parallel audio download and Whisper transcription
+                try:
+                    job.update("downloading", 8, "Không tìm thấy phụ đề — đang tải audio song song để nhận diện...")
+                    from app.downloader import download_audio_only
+                    wav_path = await download_audio_only(
+                        url=job.download_url,
+                        cookies_file=job.cookies_file,
+                        user_agent=job.user_agent,
+                        source=job.source,
+                        output_dir=job_download_dir,
+                        ffmpeg_path=FFMPEG_EXE,
+                        progress_callback=progress_cb,
+                        active_subprocesses=job.active_subprocesses,
+                    )
+                    _timer.mark("audio_only_download_done")
+                    if wav_path and os.path.exists(wav_path):
+                        import wave
+                        try:
+                            with wave.open(wav_path, "rb") as wf:
+                                duration_sec = wf.getnframes() / float(wf.getframerate())
+                        except Exception:
+                            duration_sec = 600.0
+                        
+                        eta_min = max(1, int(round((duration_sec / 3.0) / 60.0)))
+                        job.update("downloading", 10, f"Đang nhận diện giọng nói (~{int(duration_sec // 60)} phút) — dự kiến ~{eta_min} phút...")
+                        
+                        from app.dub_helpers import transcribe_audio, build_segments_from_words, write_source_vtt, generated_subtitle_path, resolve_whisper_language
+                        import gc
+                        
+                        loop = asyncio.get_running_loop()
+                        lang_param = resolve_whisper_language(None)
+                        trans_res = await loop.run_in_executor(
+                            None,
+                            lambda: transcribe_audio(
+                                wav_path,
+                                model_name=WHISPER_MODEL,
+                                language=lang_param,
+                                vad=True,
+                                word_timestamps=True,
+                            )
+                        )
+                        gc.collect()
+                        _timer.mark("whisper_done")
+
+                        raw_segs = build_segments_from_words(trans_res)
+                        if raw_segs:
+                            from app.dubbing import is_cinematic_quality_enabled
+                            min_words = 8 if is_cinematic_quality_enabled() else 6
+                            from app.dub_helpers import split_long_segments, merge_short_segments, maybe_pack_segments
+                            segments = split_long_segments(raw_segs, max_ms=12_000)
+                            segments = merge_short_segments(segments, min_words=min_words)
+                            segments = maybe_pack_segments(segments)
+
+                            # Cache it
+                            if job.use_cache:
+                                _vcache.save_segments_cache(job.download_url, segments, DOWNLOADS_DIR)
+                                detected_lang = trans_res.get("language", "en")
+                                sub_file = generated_subtitle_path(job_download_dir, job.id, lang=detected_lang)
+                                write_source_vtt(segments, sub_file)
+                                _vcache.save_subtitle_cache(job.download_url, sub_file, DOWNLOADS_DIR)
+                                
+                            job.update("downloading", 15, f"Nhận diện giọng nói hoàn tất, thu được {len(segments)} phân đoạn.")
+                except Exception as e:
+                    print(f"[WARN] Audio-first transcription failed: {e}", flush=True)
 
         if job.ai_auto:
             # ─── AI Auto v2: suy luận AI chạy SONG SONG với tải video ───
@@ -950,7 +1678,8 @@ async def run_job(job: Job):
                 return trans, cfg
 
             if segments:
-                # ── Có phân đoạn (từ cache / phụ đề): pipeline suy luận ‖ tải ‖ pre-warm TTS ──
+                # ── Có phân đoạn (từ cache / phụ đề): tải ‖ suy luận, rồi TTS
+                # chồng lên PHẦN CÒN LẠI của tải (như nhánh pipelined bên dưới) ──
                 job.transcript_en = segments
                 job.update("downloading", 5, "🤖 AI Auto: tải video + phân tích song song...")
 
@@ -970,12 +1699,65 @@ async def run_job(job: Job):
                         print(f"[WARN] pre-warm VieNeu lỗi: {_e}", flush=True)
 
                 download_task = asyncio.create_task(_bg_download_ai())
-                reason_task = asyncio.create_task(_reason(segments))
                 warm_task = asyncio.create_task(_bg_warm())
-                video_path, (translations, cfg), _ = await asyncio.gather(
-                    download_task, reason_task, warm_task
-                )
-                job.transcript_vi = translations
+
+                # Suy luận AI + dịch là thuần văn bản — không cần video, nên
+                # chạy NGAY (không gather với download) để biết translations
+                # càng sớm càng tốt và bắt đầu TTS trong lúc download vẫn
+                # đang chạy dở, thay vì chờ CẢ HAI xong mới bắt đầu TTS.
+                translations, cfg = await _reason(segments)
+                from app.dub_helpers import is_batch_punct_realign_enabled, realign_segments_by_punctuation
+                if is_batch_punct_realign_enabled():
+                    segments, translations = realign_segments_by_punctuation(segments, translations)
+                    job.transcript_vi = translations
+                    job.transcript_en = segments
+                    job.segments_raw = segments
+                _timer.mark("translate_guard_done")
+
+                # Áp cấu hình AI (fail-open: field thiếu → giữ giá trị job).
+                ai_voice = cfg.get("voice") if cfg.get("voice") is not None else job.voice
+                ai_engine = cfg.get("tts_engine") or job.tts_engine
+                ai_clone = bool(cfg.get("clone_voice", job.clone_voice))
+                ai_emph = float(cfg["emphasis_strength"]) if "emphasis_strength" in cfg else job.emphasis_strength
+                ai_content = cfg.get("content_mode", job.content_mode)
+                ai_prosody_overrides = cfg.get("prosody")
+                ai_max_tempo = cfg.get("max_tempo")
+
+                performance_plan = None
+                if job.multi_voice_cast and ai_content == "drama":
+                    performance_plan = await run_casting_pipeline(job, segments, translations)
+
+                # Bắt đầu TTS NGAY khi có translations — chồng lên phần tải
+                # video còn lại (mirror nhánh pipelined bên dưới). Không có
+                # prosody_ctx ở đây (audio gốc chưa được trích xuất vì video
+                # chưa tải xong) — cùng đánh đổi mà nhánh pipelined đã chấp
+                # nhận từ trước; dub_video áp dụng cho pre_synthesized_results
+                # y hệt cách nó đã làm ở nhánh đó.
+                from app.dubbing import _job_scoped_voice_name as _job_scoped_voice_name_ai, synthesize_tts_parallel as _synthesize_tts_parallel_ai
+
+                async def _bg_tts_ai():
+                    if ai_clone and ai_engine == "vieneu":
+                        print(f"[VOICE] Job {job.id[:8]}: clone voice requires source audio; TTS will run after download", flush=True)
+                        return None
+                    single_voice_name = _job_scoped_voice_name_ai(
+                        ai_voice, ai_engine, performance_plan, ai_clone
+                    )
+                    if ai_engine == "vieneu":
+                        await warm_task  # idempotent — no-op if already warmed
+                    return await _synthesize_tts_parallel_ai(
+                        segments=segments,
+                        translations=translations,
+                        ffmpeg_exe=FFMPEG_EXE,
+                        work_dir=run_dir,
+                        progress_callback=progress_cb,
+                        engine=ai_engine,
+                        performance_plan=performance_plan,
+                        voice_name=single_voice_name,
+                    )
+
+                tts_task = asyncio.create_task(_bg_tts_ai())
+                video_path, tts_results = await asyncio.gather(download_task, tts_task)
+                _timer.mark("download_tts_done")
 
                 if not video_path:
                     _mark_video_download_failed(job, "Tai video that bai.")
@@ -987,37 +1769,30 @@ async def run_job(job: Job):
                 job.video_path = video_path
                 job.output_path = output_path
 
-                # Áp cấu hình AI (fail-open: field thiếu → giữ giá trị job).
-                ai_voice = cfg.get("voice") if cfg.get("voice") is not None else job.voice
-                ai_engine = cfg.get("tts_engine") or job.tts_engine
-                ai_clone = bool(cfg.get("clone_voice", job.clone_voice))
-                ai_emph = float(cfg["emphasis_strength"]) if "emphasis_strength" in cfg else job.emphasis_strength
-                ai_content = cfg.get("content_mode", job.content_mode)
-
-                performance_plan = None
-                if job.multi_voice_cast and ai_content == "drama":
-                    performance_plan = await run_casting_pipeline(job, segments, translations)
-
                 print(f"[TIMING] download_and_prep -> dub_video start: {job.elapsed_seconds:.1f}s", flush=True)
                 success = await dub_video(
                     video_path=video_path, output_path=output_path,
                     ffmpeg_exe=FFMPEG_EXE, whisper_model=WHISPER_MODEL,
                     progress_callback=progress_cb,
                     translations=translations,
+                    pre_synthesized_results=tts_results,
                     tts_engine=ai_engine, work_dir=run_dir,
                     emphasis_strength=ai_emph, clone_voice=ai_clone,
                     voice=ai_voice, content_mode=ai_content,
-                    prosody_overrides=cfg.get("prosody"),
-                    max_tempo=cfg.get("max_tempo"),
+                    prosody_overrides=ai_prosody_overrides,
+                    max_tempo=ai_max_tempo,
                     refine_cb=_refine_cb,
                     subtitle_options=job.subtitle_options,
                     performance_plan=performance_plan,
                     segments=segments,
+                    timer=_timer,
+                    job=job,
                 )
             else:
                 # ── Không có phụ đề/cache: cần audio→Whisper nên không overlap được ──
                 job.update("downloading", 5, "🤖 AI Auto: thiếu phụ đề → tải trước rồi suy luận sau nhận diện...")
                 video_path = await _download_with_cache()
+                _timer.mark("download_done")
                 if not video_path:
                     _mark_video_download_failed(job, "Tai video that bai.")
                     return
@@ -1043,6 +1818,7 @@ async def run_job(job: Job):
                     on_segments_ready=_on_segments_ready,
                     subtitle_options=job.subtitle_options,
                     job=job,
+                    timer=_timer,
                 )
 
         elif segments:
@@ -1066,6 +1842,7 @@ async def run_job(job: Job):
             if job.auto_translate or job.ai_auto:
                 translations = await acquire_guarded_translations(job, segments, job.content_mode, ai_mode=job.ai_auto)
                 job.transcript_vi = translations
+                _timer.mark("translate_guard_done")
             else:
                 # Manual translation: await user submission
                 formatted_segments = [{"idx": i + 1, "text": s["text"]} for i, s in enumerate(segments)]
@@ -1080,7 +1857,15 @@ async def run_job(job: Job):
                     },
                 )
                 await job._resume_event.wait()
+                await _complete_pending_translation(job)
                 translations = job.transcript_vi
+
+            from app.dub_helpers import is_batch_punct_realign_enabled, realign_segments_by_punctuation
+            if is_batch_punct_realign_enabled():
+                segments, translations = realign_segments_by_punctuation(segments, translations)
+                job.transcript_vi = translations
+                job.transcript_en = segments
+                job.segments_raw = segments
 
             performance_plan = None
             if job.multi_voice_cast and job.content_mode == "drama":
@@ -1123,6 +1908,7 @@ async def run_job(job: Job):
             # Wait for both download and TTS to finish
             job.update("downloading", job.progress, "Đang tải video và tổng hợp giọng nói song song...")
             video_path, tts_results = await asyncio.gather(download_task, tts_task)
+            _timer.mark("download_tts_done")
 
             if not video_path:
                 _mark_video_download_failed(job, "Tai video ngam that bai.")
@@ -1153,12 +1939,15 @@ async def run_job(job: Job):
                 subtitle_options=job.subtitle_options,
                 performance_plan=performance_plan,
                 segments=segments,
+                timer=_timer,
+                job=job,
             )
 
         else:
             # ─── Fallback: Traditional Sequential Flow ───
             job.update("downloading", 5, "Không có sẵn phụ đề. Đang tải video (tuần tự)...")
             video_path = await _download_with_cache()
+            _timer.mark("download_done")
 
             if not video_path:
                 _mark_video_download_failed(job, "Tai video that bai. Kiem tra lai link va cookies.")
@@ -1177,9 +1966,12 @@ async def run_job(job: Job):
                     segments_meta = job.transcript_en or []
                     translations = await acquire_guarded_translations(job, segments_meta, job.content_mode, ai_mode=job.ai_auto)
                     job.transcript_vi = translations
+                    _timer.mark("translate_guard_done")
                     return translations
                 else:
                     await job._resume_event.wait()
+                    await _complete_pending_translation(job)
+                    _timer.mark("translate_guard_done")
                     return job.transcript_vi
 
             print(f"[TIMING] download_and_prep -> dub_video start: {job.elapsed_seconds:.1f}s", flush=True)
@@ -1200,6 +1992,7 @@ async def run_job(job: Job):
                 on_segments_ready=_on_segments_ready,
                 subtitle_options=job.subtitle_options,
                 job=job,
+                timer=_timer,
             )
 
 
@@ -1253,6 +2046,12 @@ async def run_job(job: Job):
 
     except asyncio.CancelledError:
         print(f"[JOB CANCELLED] {job.id}", flush=True)
+        # Safety net: the /cancel endpoint already kills registered
+        # subprocesses immediately, but this must ALSO run here (before
+        # cleanup below) in case cancellation was triggered some other way
+        # (e.g. server shutdown) — otherwise a still-running ffmpeg/yt-dlp
+        # process could keep writing into run_dir right as it's deleted.
+        _kill_job_subprocesses(job)
         job.update("error", 0, "Tiến trình bị hủy bởi người dùng")
         job.error = "Cancelled by user"
         if hasattr(job, "run_dir") and job.run_dir:
@@ -1283,6 +2082,94 @@ async def get_voices():
     return {"voices": list_preset_voices()}
 
 
+@app.get("/api/tts-settings")
+async def get_tts_settings():
+    """Current VieNeu worker-count and ONNX thread settings for the UI's performance toggle.
+
+    `effective_workers` is what a NEW job would actually use right now
+    (may differ from `saved_workers` if VIENEU_WORKERS env is set, which
+    always overrides the UI setting). `pool_built` tells the UI whether a
+    change would apply immediately or only after a server restart — the
+    VieNeu pool is a process-wide singleton, built once and never rebuilt.
+    """
+    from app.dub_helpers import (
+        load_tts_worker_setting,
+        load_tts_onnx_threads_setting,
+        max_safe_vieneu_workers, is_vieneu_pool_built,
+        vieneu_effective_workers,
+        _vieneu_engine_threads,
+    )
+    max_workers = max_safe_vieneu_workers()
+    saved = load_tts_worker_setting()
+    saved_threads = load_tts_onnx_threads_setting()
+    
+    cpu = os.cpu_count() or 4
+    max_threads = max(4, cpu)
+    
+    return {
+        "saved_workers": saved,
+        # vieneu_effective_workers() (not the old _vieneu_worker_count()) so
+        # this reflects the actual virtual-worker count when shared-session
+        # mode is active — otherwise the UI would show a stale, much lower
+        # number than what a new job actually uses.
+        "effective_workers": vieneu_effective_workers(),
+        "max_safe_workers": max_workers,
+        "options": list(range(1, max_workers + 1)),
+        "pool_built": is_vieneu_pool_built(),
+        "env_override_active": bool(os.environ.get("VIENEU_WORKERS")),
+        
+        # ONNX Threads configuration
+        "saved_onnx_threads": saved_threads,
+        "effective_onnx_threads": _vieneu_engine_threads(),
+        "max_onnx_threads": max_threads,
+        "onnx_threads_options": [1, 2, 3, 4],
+        "env_onnx_threads_override_active": bool(os.environ.get("VIENEU_ONNX_THREADS")),
+    }
+
+
+@app.post("/api/tts-settings")
+async def set_tts_settings(
+    workers: Optional[int] = Form(None),
+    onnx_threads: Optional[int] = Form(None)
+):
+    """Persist the user's chosen VieNeu worker count or ONNX thread count (config/tts_settings.json).
+
+    Still re-validated against the RAM ceiling every time a job actually
+    reads it (`_vieneu_worker_count`) — this endpoint accepting a value
+    doesn't bypass that guard, it only rejects obviously-invalid input here.
+    """
+    from app.dub_helpers import (
+        save_tts_worker_setting,
+        save_tts_onnx_threads_setting,
+        max_safe_vieneu_workers,
+        is_vieneu_pool_built,
+    )
+
+    resp = {"ok": True}
+
+    if workers is not None:
+        max_workers = max_safe_vieneu_workers()
+        if workers < 1 or workers > max(max_workers, 1):
+            raise HTTPException(
+                status_code=400,
+                detail=f"workers phải trong khoảng 1-{max(max_workers, 1)} (giới hạn RAM hiện tại).",
+            )
+        save_tts_worker_setting(workers)
+        resp["saved_workers"] = workers
+
+    if onnx_threads is not None:
+        if onnx_threads < 1 or onnx_threads > 16:
+            raise HTTPException(
+                status_code=400,
+                detail="onnx_threads phải trong khoảng 1-16.",
+            )
+        save_tts_onnx_threads_setting(onnx_threads)
+        resp["saved_onnx_threads"] = onnx_threads
+
+    resp["applies_immediately"] = not is_vieneu_pool_built()
+    return resp
+
+
 @app.get("/api/cookies/status")
 async def get_cookie_status():
     """Check whether a local browser debug session can provide Udemy cookies."""
@@ -1304,6 +2191,7 @@ async def export_cookies():
         "user_agent": result.user_agent,
         "created_at": time.time(),
     }
+    record_latest(COOKIES_DIR, "udemy", result.filepath, result.user_agent)
     return result.to_public_dict()
 
 
@@ -1320,9 +2208,213 @@ async def launch_cookie_browser():
     return result.to_public_dict()
 
 
+@app.get("/api/cookies/instagram/status")
+async def get_instagram_cookie_status():
+    """Check whether a local browser debug session can provide Instagram cookies."""
+    return check_instagram_cdp_status().to_public_dict()
+
+
+@app.post("/api/cookies/instagram/export")
+async def export_instagram_cookies_endpoint():
+    """Create a server-side cookies.txt from the local Instagram browser tab."""
+    try:
+        result = export_instagram_cookies(COOKIES_DIR)
+    except CookieExportError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Khong the tao cookies.txt: {str(e)}")
+
+    cookie_refs[result.cookie_ref] = {
+        "path": result.filepath,
+        "user_agent": result.user_agent,
+        "created_at": time.time(),
+    }
+    record_latest(COOKIES_DIR, "instagram", result.filepath, result.user_agent)
+    return result.to_public_dict()
+
+
+@app.post("/api/cookies/instagram/launch-browser")
+async def launch_instagram_cookie_browser():
+    """Open a local Edge/Chrome helper window with CDP enabled for Instagram cookie export."""
+    try:
+        result = launch_instagram_debug_browser()
+    except CookieExportError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Khong the mo browser helper: {str(e)}")
+
+    return result.to_public_dict()
+
+
+@app.get("/api/cookies/linkedin/status")
+async def get_linkedin_cookie_status():
+    """Check whether a local browser debug session can provide LinkedIn cookies."""
+    return check_linkedin_cdp_status().to_public_dict()
+
+
+@app.post("/api/cookies/linkedin/export")
+async def export_linkedin_cookies_endpoint():
+    """Create a server-side cookies.txt from the local LinkedIn browser tab."""
+    try:
+        result = export_linkedin_cookies(COOKIES_DIR)
+    except CookieExportError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Khong the tao cookies.txt: {str(e)}")
+
+    cookie_refs[result.cookie_ref] = {
+        "path": result.filepath,
+        "user_agent": result.user_agent,
+        "created_at": time.time(),
+    }
+    record_latest(COOKIES_DIR, "linkedin", result.filepath, result.user_agent)
+    return result.to_public_dict()
+
+
+@app.get("/api/cookies/latest/{platform}")
+async def get_latest_cookie_state(platform: str):
+    """Kiem tra cookies gan nhat cua platform con dung duoc khong (offline check).
+
+    Tra ve metadata only — khong bao gio lo gia tri cookie.
+    """
+    if platform not in PLATFORM_AUTH_COOKIES:
+        raise HTTPException(status_code=400, detail="Platform khong ho tro kiem tra cookies.")
+
+    extra_candidates = []
+    shared_info = cookie_refs.get(f"{platform}_shared")
+    if shared_info and shared_info.get("path"):
+        extra_candidates.append(
+            {
+                "path": shared_info["path"],
+                "user_agent": shared_info.get("user_agent"),
+                "created_at": shared_info.get("created_at") or 0,
+            }
+        )
+    usable = find_usable_cookies(COOKIES_DIR, platform, extra_candidates=extra_candidates)
+    if usable:
+        return {
+            "platform": platform,
+            "usable": True,
+            "expires_at": usable.get("expires_at"),
+            "created_at": usable.get("created_at"),
+            "file": os.path.basename(usable["path"]),
+        }
+
+    entry = get_latest(COOKIES_DIR, platform)
+    reason = "not_found"
+    if entry:
+        reason = evaluate_cookie_file(platform, entry.get("path", "")).get("reason") or "not_found"
+    return {"platform": platform, "usable": False, "reason": reason}
+
+
+@app.post("/api/cookies/linkedin/launch-browser")
+async def launch_linkedin_cookie_browser():
+    """Open a local Edge/Chrome helper window with CDP enabled for LinkedIn cookie export."""
+    try:
+        result = launch_linkedin_debug_browser()
+    except CookieExportError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Khong the mo browser helper: {str(e)}")
+
+    return result.to_public_dict()
+
+
+from pydantic import BaseModel
+from typing import List
+
+
+class CookieSyncPayload(BaseModel):
+    url: str
+    cookies: List[dict]
+
+
+@app.post("/api/cookies/sync")
+async def sync_cookies_from_extension(payload: CookieSyncPayload):
+    """Receive cookies from the companion browser extension and save as shared cookie files."""
+    from app.sources import is_linkedin_url as _is_linkedin_cookie_url
+    page_url = payload.url.strip()
+    raw_cookies = payload.cookies
+    if not raw_cookies:
+        raise HTTPException(status_code=400, detail="No cookies provided.")
+
+    # Convert Chrome cookie format (expirationDate) to our internal format (expires)
+    normalized = []
+    for c in raw_cookies:
+        normalized.append({
+            "domain": c.get("domain", ""),
+            "path": c.get("path", "/"),
+            "secure": c.get("secure", False),
+            "expires": c.get("expirationDate", 0) or c.get("expires", 0),
+            "name": c.get("name", ""),
+            "value": c.get("value", ""),
+        })
+
+    # Determine platform from the page URL
+    if is_udemy_url(page_url):
+        platform = "udemy"
+        shared_ref = "udemy_shared"
+    elif is_instagram_cookie_url(page_url):
+        platform = "instagram"
+        shared_ref = "instagram_shared"
+    elif _is_linkedin_cookie_url(page_url):
+        # Cookies linkedin.com dung chung cho ca LinkedIn Learning.
+        platform = "linkedin"
+        shared_ref = "linkedin_shared"
+    else:
+        # Generic: save all cookies under the domain
+        platform = "generic"
+        shared_ref = "generic_shared"
+
+    filepath = os.path.join(COOKIES_DIR, f"cookies_{shared_ref}.txt")
+    cookie_count = write_netscape_cookies(normalized, filepath)
+
+    cookie_refs[shared_ref] = {
+        "path": filepath,
+        "user_agent": None,
+        "created_at": time.time(),
+    }
+    if platform in PLATFORM_AUTH_COOKIES:
+        record_latest(COOKIES_DIR, platform, filepath)
+
+    return {
+        "status": "ok",
+        "platform": platform,
+        "cookie_ref": shared_ref,
+        "cookie_count": cookie_count,
+    }
+
+
+async def _save_uploaded_video(upload: UploadFile, job_id: str) -> str:
+    """Stream an uploaded local video to disk and return its saved path.
+
+    Chunked (not a single .read()) so a multi-GB upload doesn't sit in memory
+    at once - unlike the small cookies.txt upload, which is capped at 2MB.
+    """
+    import re
+    safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", upload.filename or "video").strip(" ._") or "video"
+    dest_path = os.path.join(UPLOADS_DIR, f"{job_id}_{safe_name}")
+
+    total = 0
+    with open(dest_path, "wb") as handle:
+        while True:
+            chunk = await upload.read(VIDEO_UPLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_VIDEO_UPLOAD_BYTES:
+                handle.close()
+                os.remove(dest_path)
+                raise HTTPException(status_code=400, detail="File video vuot qua gioi han upload (8GB).")
+            handle.write(chunk)
+
+    return dest_path
+
+
 @app.post("/api/jobs")
 async def create_job(
-    url: str = Form(...),
+    url: Optional[str] = Form(None),
+    local_video: Optional[UploadFile] = File(None),
     cookie_ref: Optional[str] = Form(None),
     cookies: Optional[UploadFile] = File(None),
     auto_translate: Optional[str] = Form(None),
@@ -1353,23 +2445,40 @@ async def create_job(
     create_quiz: Optional[str] = Form(None),
 ):
     """Create a new dubbing job."""
-    if not url or not url.strip():
-        raise HTTPException(status_code=400, detail="URL is required")
-    raw_url = url.strip()
-
-    if is_youtube_url(raw_url):
-        source = "youtube"
-    elif is_udemy_url(raw_url):
-        source = "udemy"
-    else:
-        raise HTTPException(
-            status_code=400,
-            detail="URL phai thuoc udemy.com/fpt.udemy.com hoac youtube.com.",
-        )
-
-    chosen_output_mode = output_mode if output_mode in ("video", "live_sync") else "video"
+    import os
+    from app.sources import resolve_profile
 
     job_id = str(uuid.uuid4())[:8]
+    has_upload = bool(local_video and local_video.filename)
+
+    if not has_upload and (not url or not url.strip()):
+        raise HTTPException(status_code=400, detail="Can nhap URL hoac chon file video tren may.")
+
+    if has_upload:
+        raw_url = await _save_uploaded_video(local_video, job_id)
+        profile = resolve_profile(raw_url, source="local")
+    else:
+        raw_url = url.strip()
+        profile = resolve_profile(raw_url)
+        if profile.name != "local" and not raw_url.lower().startswith(("http://", "https://")):
+            raise HTTPException(
+                status_code=400,
+                detail="URL phai hop le (bat dau bang http:// hoac https://), hoac la duong dan file cuc bo da ton tai.",
+            )
+        if profile.name == "generic" and os.getenv("GENERIC_SOURCE", "1") == "0":
+            raise HTTPException(
+                status_code=400,
+                detail="URL phải thuộc udemy.com/fpt.udemy.com, youtube.com hoặc facebook.com.",
+            )
+    source = profile.name
+
+    # Local files aren't backed by a live browser tab, so live-sync (which
+    # needs the extension watching a real player) doesn't apply - always
+    # dub to a finished .mp4 instead.
+    if source == "local":
+        chosen_output_mode = "video"
+    else:
+        chosen_output_mode = output_mode if output_mode in ("video", "live_sync") else "video"
     cookies_file = None
     user_agent = None
 
@@ -1384,6 +2493,8 @@ async def create_job(
             os.chmod(cookies_file, 0o600)
         except OSError:
             pass
+        if source in PLATFORM_FOR_SOURCE:
+            record_latest(COOKIES_DIR, PLATFORM_FOR_SOURCE[source], cookies_file)
     elif cookie_ref:
         cookie_info = cookie_refs.get(cookie_ref)
         if not cookie_info or not os.path.exists(cookie_info["path"]):
@@ -1393,12 +2504,37 @@ async def create_job(
             )
         cookies_file = cookie_info["path"]
         user_agent = cookie_info.get("user_agent")
-    elif source == "udemy":
-        # YouTube does not need cookies; Udemy does.
-        raise HTTPException(
-            status_code=400,
-            detail="Can tao cookies.txt tren dashboard hoac upload file cookies.txt.",
-        )
+        if source in PLATFORM_FOR_SOURCE:
+            record_latest(COOKIES_DIR, PLATFORM_FOR_SOURCE[source], cookies_file, user_agent)
+    elif source in PLATFORM_FOR_SOURCE:
+        # Fallback: tu tai su dung cookies GAN NHAT con dung duoc cho platform
+        # (registry ben vung tren dia + file shared cua extension + ref trong RAM),
+        # da tham dinh offline: co cookie dang nhap va chua het han.
+        platform = PLATFORM_FOR_SOURCE[source]
+        _display_names = {"linkedin_learning": "LinkedIn Learning"}
+        extra_candidates = []
+        shared_info = cookie_refs.get(f"{platform}_shared")
+        if shared_info and shared_info.get("path"):
+            extra_candidates.append(
+                {
+                    "path": shared_info["path"],
+                    "user_agent": shared_info.get("user_agent"),
+                    "created_at": shared_info.get("created_at") or 0,
+                }
+            )
+        usable = find_usable_cookies(COOKIES_DIR, platform, extra_candidates=extra_candidates)
+        if usable:
+            cookies_file = usable["path"]
+            user_agent = usable.get("user_agent")
+        else:
+            display = _display_names.get(source, source.capitalize())
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Không có cookies {display} nào còn dùng được (chưa tạo, chưa đăng nhập hoặc đã hết hạn). "
+                    "Bấm 'Tạo cookies.txt' trên dashboard hoặc upload file cookies.txt."
+                ),
+            )
 
     # auto_translate comes as "on" from checkbox, or None if unchecked.
     is_auto = auto_translate in ("on", "true", "1", True)
@@ -1471,7 +2607,58 @@ async def create_job(
 
     task = asyncio.create_task(run_job(job))
     active_tasks[job_id] = task
+    add_done = getattr(task, "add_done_callback", None)
+    if callable(add_done):  # tolerate test doubles without the full Task API
+        add_done(lambda t, _job=job: _report_dead_job_task(t, _job))
     return job.to_dict()
+
+
+def _report_dead_job_task(task: "asyncio.Task", job: Job) -> None:
+    """Make silent job-task death VISIBLE.
+
+    A job task that ends while its job still reports an in-flight status
+    (not done/error) died without passing through run_job's handlers — the
+    dashboard would otherwise show it frozen mid-stage forever with no clue
+    anywhere (two real jobs died exactly like this on 2026-07-08: stuck at
+    'translating 56' after a translation paste, task gone, no error, no
+    traceback surfaced). Whatever the cause, convert it into a loud console
+    line + a visible error status so it can never be an invisible hang
+    again.
+    """
+    terminal = ("done", "error")
+    try:
+        exc = task.exception() if not task.cancelled() else None
+    except asyncio.CancelledError:
+        exc = None
+    if job.status in terminal and exc is None:
+        return
+    if task.cancelled():
+        if job.status not in terminal:
+            print(f"[WATCHDOG] Job {job.id}: task bị cancel khi job đang '{job.status}' — đánh dấu lỗi.", flush=True)
+            job.update("error", 0, "Tiến trình bị dừng bất thường (task cancelled).")
+            job.error = "Job task cancelled unexpectedly"
+    elif exc is not None:
+        import traceback as _tb
+        detail = "".join(_tb.format_exception(type(exc), exc, exc.__traceback__))
+        print(f"[WATCHDOG] Job {job.id}: task chết vì exception không được xử lý:\n{detail}", flush=True)
+        if job.status not in terminal:
+            job.update("error", 0, f"Tiến trình dừng bất thường: {exc}")
+            job.error = str(exc) or repr(exc)
+    elif job.status not in terminal:
+        print(
+            f"[WATCHDOG] Job {job.id}: task kết thúc khi job vẫn đang '{job.status}' "
+            f"({job.progress}%) — pipeline thoát mà không chốt trạng thái. Đánh dấu lỗi.",
+            flush=True,
+        )
+        job.update("error", 0, "Tiến trình kết thúc bất thường (không rõ nguyên nhân — xem console).")
+        job.error = "Job task ended without a terminal status"
+    # Persist the verdict so the dashboard/history reflect it even if the
+    # in-flight snapshot hooks never fire again for this job.
+    try:
+        from app import jobs_store as _jobs_store
+        _jobs_store.save_job_snapshot(OUTPUT_DIR, job)
+    except Exception:
+        pass
 
 
 @app.post("/api/jobs/{job_id}/translation")
@@ -1492,37 +2679,226 @@ async def submit_translation(job_id: str, request: Request):
 
     # Parse [n] lines.
     parsed = parse_numbered_lines(translation_text)
-    segment_count = len(job.transcript_en or [])
+    segments_en = job.transcript_en or []
+    segment_count = len(segments_en)
 
     if not parsed:
         raise HTTPException(status_code=400, detail="Không tìm thấy dòng nào có dạng [n] text")
 
-    # Build translations list, fallback Google for missing lines.
-    translations = []
-    segments_en = job.transcript_en or []
-    from deep_translator import GoogleTranslator
-    translator = GoogleTranslator(source='en', target='vi')
+    # Packing (LIVE_SYNC_PACKING) only ever REDUCES cue count relative to the
+    # original per-caption transcript, so a translation numbered against the
+    # PRE-pack transcript will contain line numbers beyond segment_count —
+    # unambiguous proof of which numbering the user used. Accept both so a
+    # translation already done against an earlier (unpacked) transcript_en.txt
+    # export doesn't need to be redone.
+    segments_prepack = job.segments_prepack or segments_en
+    prepack_count = len(segments_prepack)
+    using_prepack_numbering = (
+        prepack_count > segment_count and max(parsed.keys(), default=0) > segment_count
+    )
 
-    for i in range(1, segment_count + 1):
-        if i in parsed and parsed[i]:
-            translations.append(parsed[i])
-        elif i - 1 < len(segments_en):
-            # Fallback Google for missing line.
-            try:
-                val = translate_text_google(translator, segments_en[i - 1]["text"])
-                translations.append(val or "")
-            except Exception:
+    if using_prepack_numbering:
+        target_count = prepack_count
+        target_segments = segments_prepack
+    else:
+        target_count = segment_count
+        target_segments = segments_en
+
+    provided = {
+        i: parsed[i] for i in parsed if 1 <= i <= target_count and parsed[i]
+    }
+    missing = [i for i in range(1, target_count + 1) if i not in provided]
+
+    def _finalize_translations(filled: dict) -> list:
+        base = [filled.get(i, "") for i in range(1, target_count + 1)]
+        if not using_prepack_numbering:
+            return base
+        prepack_translations = base
+        translations = []
+        for seg in segments_en:
+            packed_from = seg.get("packed_from") if isinstance(seg, dict) else None
+            if packed_from:
+                # Space-joined to match how pack_segments merges the ORIGINAL
+                # English text for the same packed cue (dub_helpers.py:433:
+                # "seg['text'].rstrip() + ' ' + nxt['text'].lstrip()") — a
+                # comma separator would double up if a translated fragment
+                # already ends in its own punctuation.
+                parts = [prepack_translations[j] for j in packed_from if 0 <= j < prepack_count]
+                translations.append(" ".join(p.strip() for p in parts if p.strip()))
+            else:
                 translations.append("")
-        else:
-            translations.append("")
+        return translations
 
-    job.transcript_vi = translations
-    job.update("translating", 56, f"Đã nhận {len(parsed)}/{segment_count} câu dịch. Tiếp tục lồng tiếng...")
+    if not missing:
+        job.transcript_vi = _finalize_translations(provided)
+        job.update("translating", 56, f"Đã nhận {len(parsed)}/{segment_count} câu dịch. Tiếp tục lồng tiếng...")
+        # Resume the pipeline.
+        job._resume_event.set()
+        return {
+            "status": "ok",
+            "matched": len(parsed),
+            "total": segment_count,
+            "missing": 0,
+            "fallback_pending": 0,
+            "used_prepack_numbering": using_prepack_numbering,
+        }
 
-    # Resume the pipeline.
+    # Some line numbers didn't match this job's segmentation. The Google
+    # fallback for those lines used to run RIGHT HERE, synchronously, on the
+    # event loop — one blocking HTTP request per missing line. A paste whose
+    # numbering was off froze the ENTIRE server for minutes (py-spy caught
+    # MainThread inside deep_translator mid-SSL-handshake, 2026-07-08) and
+    # the job never reached TTS because _resume_event.set() sat below the
+    # loop. The fallback is now handed to the RESUMED job coroutine
+    # (_complete_pending_translation runs right after every
+    # _resume_event.wait()) which translates the gaps concurrently in
+    # executor threads — this endpoint returns immediately.
+    if len(missing) > target_count * 0.2:
+        print(
+            f"[WARN] submit_translation job {job_id}: {len(missing)}/{target_count} dòng dịch "
+            f"không khớp số thứ tự — bản dán vào có thể đánh số theo segmentation khác. "
+            f"Đang dịch bù nền bằng Google Translate.",
+            flush=True,
+        )
+    job.update(
+        "translating", 55,
+        f"Đã nhận {len(provided)}/{target_count} câu; đang dịch bù {len(missing)} dòng thiếu...",
+    )
+    job._pending_translation_fill = {
+        "provided": provided,
+        "missing": missing,
+        "target_segments": target_segments,
+        "finalize": _finalize_translations,
+        "target_count": target_count,
+    }
     job._resume_event.set()
 
-    return {"status": "ok", "matched": len(parsed), "total": segment_count}
+    return {
+        "status": "ok",
+        "matched": len(parsed),
+        "total": segment_count,
+        "missing": len(missing),
+        "fallback_pending": len(missing),
+        "used_prepack_numbering": using_prepack_numbering,
+    }
+
+
+async def _complete_pending_translation(job) -> None:
+    """Fill translation lines the paste didn't cover — concurrently, in
+    executor threads, on the JOB's own event loop.
+
+    Runs right after every ``job._resume_event.wait()`` site. Doing the
+    Google fallback here (instead of inside submit_translation) keeps the
+    HTTP endpoint instant and the event loop free; a failed line degrades to
+    an empty string exactly as the old inline fallback did.
+    """
+    pending = getattr(job, "_pending_translation_fill", None)
+    if not pending:
+        return
+    job._pending_translation_fill = None
+
+    provided = dict(pending["provided"])
+    missing = list(pending["missing"])
+    target_segments = pending["target_segments"]
+    finalize = pending["finalize"]
+    total_missing = len(missing)
+
+    from deep_translator import GoogleTranslator
+    translator = GoogleTranslator(source="auto", target="vi")
+    loop = asyncio.get_running_loop()
+    # Matches the rate-limit-safe concurrency the auto-translate pipeline
+    # already uses for Google calls (app/dubbing.py).
+    translate_sem = asyncio.Semaphore(10)
+    filled = dict(provided)
+    done_state = {"count": 0}
+
+    async def _translate_one(i: int) -> None:
+        source_seg = target_segments[i - 1] if i - 1 < len(target_segments) else None
+        source_text = str(source_seg.get("text", "")) if isinstance(source_seg, dict) else ""
+        value = ""
+        if source_text:
+            async with translate_sem:
+                try:
+                    value = await loop.run_in_executor(
+                        None, translate_text_google, translator, source_text
+                    ) or ""
+                except Exception:
+                    value = ""
+        filled[i] = value
+        done_state["count"] += 1
+        if done_state["count"] % 10 == 0 or done_state["count"] == total_missing:
+            job.update(
+                "translating", 55,
+                f"Đang dịch bù dòng thiếu ({done_state['count']}/{total_missing})...",
+            )
+
+    try:
+        await asyncio.gather(*(_translate_one(i) for i in missing))
+    finally:
+        # Always produce a full-length list — a translation failure degrades
+        # one line to empty (same as the old inline fallback), it must never
+        # leave transcript_vi shorter than the segment list.
+        job.transcript_vi = finalize(filled)
+        job.update(
+            "translating", 56,
+            f"Đã dịch bù {total_missing} dòng thiếu. Tiếp tục lồng tiếng...",
+        )
+
+
+@app.post("/api/jobs/{job_id}/subtitle-choice")
+async def submit_subtitle_choice(
+    job_id: str,
+    choice: str = Form(...),
+    file: Optional[UploadFile] = File(None),
+):
+    """Resume a job paused at awaiting_subtitle_choice.
+
+    Either proceed with the existing video-download + Whisper fallback
+    (``choice="download_video"``), or import a manually prepared transcript
+    (``choice="manual_import"`` + an uploaded .md/.txt file) — e.g. copied by
+    hand from YouTube's own transcript panel when automatic subtitle
+    download is rate-limited.
+    """
+    if job_id not in jobs:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    job = jobs[job_id]
+    if job.status != "awaiting_subtitle_choice":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Job is not awaiting a subtitle choice (status: {job.status})",
+        )
+
+    if choice not in ("download_video", "manual_import"):
+        raise HTTPException(status_code=400, detail="choice phai la 'download_video' hoac 'manual_import'")
+
+    if choice == "manual_import":
+        if not file or not file.filename:
+            raise HTTPException(status_code=400, detail="Can upload file phu de (.md/.txt) khi chon import thu cong.")
+        if not file.filename.lower().endswith((".md", ".txt")):
+            raise HTTPException(status_code=400, detail="Chi ho tro file .md hoac .txt.")
+
+        content = await file.read(MAX_MANUAL_SUBTITLE_UPLOAD_BYTES + 1)
+        if len(content) > MAX_MANUAL_SUBTITLE_UPLOAD_BYTES:
+            raise HTTPException(status_code=400, detail="File phu de thu cong vuot qua gioi han upload (5MB).")
+        if not content.strip():
+            raise HTTPException(status_code=400, detail="File phu de thu cong rong.")
+
+        import re
+        safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", file.filename).strip(" ._") or "transcript.md"
+        dest_path = os.path.join(SUB_MANUAL_DIR, f"{job_id}_{safe_name}")
+        with open(dest_path, "wb") as handle:
+            handle.write(content)
+        job.manual_subtitle_path = dest_path
+
+    job.subtitle_choice = choice
+    job.update(
+        "downloading", 10,
+        "Đã nhận file phụ đề thủ công, đang xử lý..." if choice == "manual_import" else "Đang tải video để nhận diện giọng nói...",
+    )
+    job._subtitle_choice_event.set()
+
+    return {"status": "ok", "choice": choice}
 
 
 @app.post("/api/jobs/{job_id}/voice-cast")
@@ -1575,23 +2951,80 @@ async def submit_voice_cast(job_id: str, request: Request):
     return {"status": "ok", "message": "Voice cast updated and resumed"}
 
 
+def _kill_job_subprocesses(job: "Job") -> None:
+    """Kill any subprocess still registered in `job.active_subprocesses`.
+
+    `asyncio.Task.cancel()` only injects `CancelledError` at the coroutine's
+    next `await` — it does NOT stop a subprocess (yt-dlp/ffmpeg) already
+    running in a worker thread, which otherwise keeps running to completion
+    in the background regardless of what the UI shows. Safe to call more
+    than once for the same job: `proc.poll() is None` skips anything already
+    dead, so calling this from both the cancel endpoint and run_job's
+    CancelledError handler is harmless.
+    """
+    for proc in list(getattr(job, "active_subprocesses", []) or []):
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except Exception as e:
+            print(f"[WARN] Failed to kill subprocess for job {job.id}: {e}", flush=True)
+
+
 @app.post("/api/jobs/{job_id}/cancel")
 async def cancel_job(job_id: str):
-    """Cancel a running dubbing job."""
+    """Cancel a running dubbing job.
+
+    The button must ALWAYS give the user a way out — every branch below
+    leaves the job in a terminal state. Two real failure modes shipped
+    before this: (1) a job surviving only as an on-disk snapshot (server
+    restarted since) got a 404 and the dashboard stayed frozen on 'Đang xử
+    lý' forever; (2) a job whose runner task had already died silently got
+    'inactive' back with its status untouched — same frozen dashboard.
+    """
     if job_id not in jobs:
-        raise HTTPException(status_code=404, detail="Job not found")
+        # Not in memory — likely created before a server restart. Close the
+        # on-disk snapshot so history/dashboard stop showing it as running.
+        from app import jobs_store as _jobs_store
+        snapshot = _jobs_store.load_job_snapshot(OUTPUT_DIR, job_id)
+        if not snapshot:
+            raise HTTPException(status_code=404, detail="Job not found")
+        if snapshot.get("status") not in ("done", "error"):
+            snapshot["status"] = "error"
+            snapshot["error"] = "Cancelled after server restart"
+            snapshot["message"] = "Tiến trình không còn chạy (server đã khởi động lại) — đã đóng."
+            snapshot["progress"] = 0
+            _jobs_store.update_jobs_index(OUTPUT_DIR, snapshot)
+            import json as _json
+            with open(_jobs_store.job_snapshot_path(OUTPUT_DIR, job_id), "w", encoding="utf-8") as fh:
+                _json.dump(snapshot, fh, ensure_ascii=False)
+        return {"status": "closed", "message": "Job không còn chạy (server đã khởi động lại) — đã đóng."}
 
     job = jobs[job_id]
     task = active_tasks.get(job_id)
 
     if task and not task.done():
         task.cancel()
+        _kill_job_subprocesses(job)
         job.update("error", 0, "Tiến trình bị hủy bởi người dùng")
         job.error = "Cancelled by user"
         job._event.set()
         return {"status": "cancelling", "message": "Đang hủy tiến trình..."}
-    else:
-        return {"status": "inactive", "message": "Tiến trình không chạy hoặc đã kết thúc."}
+
+    # Task already gone/finished. If the job still claims to be running,
+    # its runner died without a terminal status — close it out loudly
+    # instead of leaving the dashboard frozen.
+    if job.status not in ("done", "error"):
+        _kill_job_subprocesses(job)
+        job.update("error", 0, "Tiến trình đã dừng trước đó (task không còn chạy) — đã đóng.")
+        job.error = job.error or "Job task was already dead when cancelled"
+        job._event.set()
+        try:
+            from app import jobs_store as _jobs_store
+            _jobs_store.save_job_snapshot(OUTPUT_DIR, job)
+        except Exception:
+            pass
+        return {"status": "closed", "message": "Tiến trình đã dừng trước đó — đã đóng."}
+    return {"status": "inactive", "message": "Tiến trình không chạy hoặc đã kết thúc."}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -1640,28 +3073,43 @@ async def stream_job(job_id: str):
 
 
 @app.get("/api/live-sync/resolve")
-async def resolve_live_sync_manifest(url: str):
+async def resolve_live_sync_manifest(url: str, response: Response):
     """Resolve the saved live-sync manifest for the Udemy lecture currently open."""
     from app import live_sync as _live_sync
+    from app.dubbing import get_scheduler
 
     if not url or not url.strip() or len(url) > 2000:
         raise HTTPException(status_code=400, detail="Invalid URL")
 
-    manifest = _live_sync.resolve_manifest_for_url(OUTPUT_DIR, url)
+    # An actively-streaming job (registered TTS scheduler) outranks any saved
+    # manifest; without this, a completed OLD build could shadow the job the
+    # user just started for the same video — and a cancelled job's zombie
+    # manifest could shadow a complete build.
+    manifest = _live_sync.resolve_manifest_for_url(
+        OUTPUT_DIR, url, is_active=lambda sid: get_scheduler(sid) is not None
+    )
     if not manifest:
         raise HTTPException(status_code=404, detail="Chua co ban dich audio/sub cho video nay")
+
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
 
     return _public_live_sync_manifest(manifest, str(manifest["sync_id"]))
 
 
 @app.get("/api/live-sync/{sync_id}/manifest")
-async def get_live_sync_manifest(sync_id: str):
+async def get_live_sync_manifest(sync_id: str, response: Response):
     """Serve a local extension manifest without leaking filesystem paths."""
     from app import live_sync as _live_sync
 
     manifest = _live_sync.load_manifest(OUTPUT_DIR, sync_id)
     if not manifest:
         raise HTTPException(status_code=404, detail="Live sync job not found")
+
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
 
     return _public_live_sync_manifest(manifest, sync_id)
 
@@ -1686,7 +3134,13 @@ async def get_live_sync_audio(sync_id: str):
         media_type = "audio/wav"
     else:
         media_type = "audio/mpeg"
-    return FileResponse(str(audio_path), media_type=media_type, filename=audio_path.name)
+    
+    headers = {
+        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        "Pragma": "no-cache",
+        "Expires": "0",
+    }
+    return FileResponse(str(audio_path), media_type=media_type, filename=audio_path.name, headers=headers)
 
 
 @app.post("/api/live-sync/{sync_id}/prioritize")
@@ -1780,16 +3234,20 @@ async def preview_init(
         raise HTTPException(status_code=400, detail="URL is required")
     raw_url = url.strip()
 
-    # Determine source
-    if is_youtube_url(raw_url):
-        source = "youtube"
-    elif is_udemy_url(raw_url):
-        source = "udemy"
-    else:
+    import os
+    from app.sources import resolve_profile
+    profile = resolve_profile(raw_url)
+    if not raw_url.lower().startswith(("http://", "https://")):
         raise HTTPException(
             status_code=400,
-            detail="URL phải thuộc udemy.com/fpt.udemy.com hoặc youtube.com.",
+            detail="URL phai hop le (bat dau bang http:// hoac https://).",
         )
+    if profile.name == "generic" and os.getenv("GENERIC_SOURCE", "1") == "0":
+        raise HTTPException(
+            status_code=400,
+            detail="URL phải thuộc udemy.com/fpt.udemy.com, youtube.com hoặc facebook.com.",
+        )
+    source = profile.name
 
     session_id = str(uuid.uuid4())[:8]
     preview_dir = os.path.join(BASE_DIR, "temp_runs", f"preview_{session_id}")
@@ -1911,16 +3369,20 @@ async def voices_extract(
         raise HTTPException(status_code=400, detail="URL is required")
     raw_url = url.strip()
 
-    # Determine source
-    if is_youtube_url(raw_url):
-        source = "youtube"
-    elif is_udemy_url(raw_url):
-        source = "udemy"
-    else:
+    import os
+    from app.sources import resolve_profile
+    profile = resolve_profile(raw_url)
+    if not raw_url.lower().startswith(("http://", "https://")):
         raise HTTPException(
             status_code=400,
-            detail="URL phải thuộc udemy.com/fpt.udemy.com hoặc youtube.com.",
+            detail="URL phai hop le (bat dau bang http:// hoac https://).",
         )
+    if profile.name == "generic" and os.getenv("GENERIC_SOURCE", "1") == "0":
+        raise HTTPException(
+            status_code=400,
+            detail="URL phải thuộc udemy.com/fpt.udemy.com, youtube.com hoặc facebook.com.",
+        )
+    source = profile.name
 
     session_id = str(uuid.uuid4())[:8]
     train_dir = os.path.join(BASE_DIR, "temp_runs", f"preview_train_{session_id}")
@@ -2097,6 +3559,93 @@ async def voices_delete(request: Request):
     except Exception as e:
         tb = traceback.format_exc()
         print(f"[DELETE VOICE ERROR] {tb}", flush=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/acronym-glossary")
+async def get_acronym_glossary():
+    """Danh sách từ viết tắt -> cách đọc tiếng Việt tùy chỉnh cho TTS."""
+    from app.dub_helpers import DEFAULT_ACRONYM_GLOSSARY, load_acronym_glossary
+
+    custom_path = os.path.join(BASE_DIR, "custom_acronym_glossary.json")
+    custom_keys = set()
+    if os.path.exists(custom_path):
+        try:
+            with open(custom_path, encoding="utf-8") as f:
+                custom_keys = set(json.load(f).keys())
+        except Exception:
+            pass
+
+    glossary = load_acronym_glossary(base_dir=BASE_DIR)
+    return {
+        "glossary": [
+            {"acronym": k, "phonetic": v, "is_custom": k in custom_keys}
+            for k, v in sorted(glossary.items())
+        ]
+    }
+
+
+@app.post("/api/acronym-glossary/save")
+async def acronym_glossary_save(request: Request):
+    body = await request.json()
+    acronym = body.get("acronym", "").strip()
+    phonetic = body.get("phonetic", "").strip()
+
+    if not acronym or not phonetic:
+        raise HTTPException(status_code=400, detail="Acronym và phonetic không được để trống")
+
+    custom_path = os.path.join(BASE_DIR, "custom_acronym_glossary.json")
+    try:
+        custom_glossary = {}
+        if os.path.exists(custom_path):
+            with open(custom_path, encoding="utf-8") as f:
+                custom_glossary = json.load(f)
+
+        custom_glossary[acronym] = phonetic
+
+        with open(custom_path, "w", encoding="utf-8") as f:
+            json.dump(custom_glossary, f, ensure_ascii=False, indent=2)
+
+        return {"status": "ok", "message": f"Đã lưu phiên âm cho '{acronym}'."}
+
+    except Exception as e:
+        tb = traceback.format_exc()
+        print(f"[SAVE ACRONYM GLOSSARY ERROR] {tb}", flush=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/acronym-glossary/delete")
+async def acronym_glossary_delete(request: Request):
+    body = await request.json()
+    acronym = body.get("acronym", "").strip()
+
+    if not acronym:
+        raise HTTPException(status_code=400, detail="Acronym is required")
+
+    custom_path = os.path.join(BASE_DIR, "custom_acronym_glossary.json")
+    if not os.path.exists(custom_path):
+        raise HTTPException(status_code=404, detail="Không tìm thấy danh sách tùy chỉnh.")
+
+    try:
+        with open(custom_path, encoding="utf-8") as f:
+            custom_glossary = json.load(f)
+
+        if acronym in custom_glossary:
+            del custom_glossary[acronym]
+            with open(custom_path, "w", encoding="utf-8") as f:
+                json.dump(custom_glossary, f, ensure_ascii=False, indent=2)
+            return {"status": "ok", "message": f"Đã xóa '{acronym}'."}
+        else:
+            raise HTTPException(
+                status_code=404,
+                detail=f"'{acronym}' không có trong danh sách tùy chỉnh (có thể là mục mặc định chưa từng ghi đè).",
+            )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        tb = traceback.format_exc()
+        print(f"[DELETE ACRONYM GLOSSARY ERROR] {tb}", flush=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 

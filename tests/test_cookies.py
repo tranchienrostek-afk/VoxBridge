@@ -5,6 +5,9 @@ from app.cookies import (
     export_browser_profile_cookies,
     find_udemy_target,
     write_netscape_cookies,
+    find_instagram_target,
+    export_instagram_cookies,
+    netscape_file_has_instagram_session,
 )
 
 
@@ -244,3 +247,48 @@ def test_export_udemy_cookies_falls_back_when_cdp_refused(tmp_path):
     assert result.cookie_ref == "fallback123"
     assert result.cookie_count == 1
     assert (tmp_path / "cookies_fallback123.txt").exists()
+
+
+def test_find_instagram_target():
+    targets = [
+        {"type": "page", "url": "https://example.com"},
+        {"type": "page", "url": "https://www.instagram.com/reels/xyz/", "webSocketDebuggerUrl": "ws://ig"},
+    ]
+    assert find_instagram_target(targets)["webSocketDebuggerUrl"] == "ws://ig"
+    assert find_instagram_target([{"type": "page", "url": "https://example.com"}]) is None
+
+
+def test_netscape_file_has_instagram_session(tmp_path):
+    path = tmp_path / "cookies.txt"
+    path.write_text("instagram.com\tTRUE\t/\tTRUE\t2000000000\tsessionid\tmy-session-secret\n", encoding="utf-8")
+    assert netscape_file_has_instagram_session(path) is True
+
+    path_missing = tmp_path / "cookies_missing.txt"
+    path_missing.write_text("instagram.com\tTRUE\t/\tTRUE\t2000000000\tother\tval\n", encoding="utf-8")
+    assert netscape_file_has_instagram_session(path_missing) is False
+
+
+def test_export_instagram_cookies_falls_back_when_cdp_refused(tmp_path):
+    class Cookie:
+        domain = "instagram.com"
+        path = "/"
+        secure = True
+        expires = 2000000000
+        name = "sessionid"
+        value = "secret"
+
+    def refused_opener(*_args, **_kwargs):
+        raise ConnectionRefusedError("refused")
+
+    result = export_instagram_cookies(
+        tmp_path,
+        opener=refused_opener,
+        browser_extractor=lambda _browser_name: [Cookie()],
+        browser_names=("edge",),
+        ref_factory=lambda: "igfallback123",
+    )
+
+    assert result.cookie_ref == "igfallback123"
+    assert result.cookie_count == 1
+    assert result.has_access_token is True # contains sessionid
+    assert (tmp_path / "cookies_igfallback123.txt").exists()

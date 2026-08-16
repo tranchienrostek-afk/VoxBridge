@@ -136,14 +136,17 @@ def set_lecture_status(
     *,
     sync_id: Optional[str] = None,
     error: Optional[str] = None,
+    course_status: Optional[str] = None,
 ) -> dict:
     """Load, mutate one lecture's status, recompute course status, save, return new state.
 
-    Terminal statuses ("done"/"error") clear the live progress fields — the
-    lecture is no longer "current" once it's finished.
+    Any non-running status clears the live progress fields so cancelled,
+    failed, or completed lectures stop appearing as current work.
     """
     if status not in _STATUSES:
         raise ValueError(f"Invalid lecture status: {status}")
+    if course_status is not None and course_status not in _STATUSES:
+        raise ValueError(f"Invalid course status: {course_status}")
     state = load_course_batch(output_dir, course_id)
     if state is None:
         raise ValueError(f"No course batch found for course_id={course_id}")
@@ -154,14 +157,14 @@ def set_lecture_status(
             lecture["sync_id"] = sync_id
             lecture["error"] = error
             lecture["updated_at"] = datetime.now().isoformat()
-            if status in ("done", "error"):
+            if status != "running":
                 lecture["current_stage"] = None
                 lecture["current_message"] = None
             break
     else:
         raise ValueError(f"Lecture {lecture_id} not found in course {course_id}")
 
-    state["status"] = _recompute_course_status(state)
+    state["status"] = course_status or _recompute_course_status(state)
     save_course_batch(output_dir, state)
     return state
 

@@ -166,9 +166,11 @@ def process_dubbing(video_path, output_path, auto_translate=False, resume=False,
     if segments:
         log_success(f"Đã tải {len(segments)} phân đoạn từ file phụ đề (bỏ qua nhận diện giọng nói).")
     else:
-        log_info("Đang nhận diện giọng nói tiếng Anh (faster-whisper/small)...")
+        from app.dub_helpers import resolve_whisper_language
+        log_info("Đang nhận diện giọng nói (faster-whisper/small)...")
         _tw = time.time()
-        result = transcribe_audio(temp_audio, "small")
+        lang_param = resolve_whisper_language(None)
+        result = transcribe_audio(temp_audio, "small", language=lang_param)
         log_info(f"Nhận diện xong trong {time.time() - _tw:.1f}s")
 
         segments = build_segments_from_words(result)

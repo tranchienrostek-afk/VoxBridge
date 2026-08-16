@@ -110,7 +110,154 @@ Shared download + dub flow, mirrored between root scripts and `app/`:
   CUDA isn't wired up for the installed torch build, and entry-level 2GB VRAM GPUs don't
   meaningfully beat well-tuned CPU int8 inference for this workload anyway.
 
-### Web service specifics (`app/main.py`)
+### Latency Overhaul (2026-07-04)
+
+Target: bring total render time from 1.5-2x video duration down toward ≤1.0x, without
+sacrificing quality. Phases below map to a plan that started from a 10-finding audit;
+see git history around this date for the full commit sequence.
+
+- **Persisted timing (`app/timings.py`)**: `StageTimer` accumulates wall-clock stage
+  durations (`mark()`), per-cue TTS synth time (`add_synth_ms()`), and persists
+  `work_dir/timings.json` (`persist()`) before `cleanup_run_dir` wipes the run dir.
+  `dub_video()` now takes an optional `timer:` param so `main.py`'s `run_job` can pass
+  in ONE shared timer that also records `download_done`/`translate_guard_done`/
+  `whisper_done` marks made outside `dub_video` — otherwise those outer-scope marks
+  would be silently lost when `dub_video`'s own `_timer.persist()` overwrites the file.
+  `validation/report_timings.py --run-dir <dir>` prints a stage-percentage table +
+  the headline `ratio_vs_video` number.
+- **TTS/download overlap**: the AI-auto+segments branch (`main.py`, `if segments:`
+  inside the `ai_auto` block) now starts TTS as a background task the moment
+  translations are ready, instead of `gather()`-ing download+translate+warm together
+  and only starting TTS after ALL three finish. `auto_translate` mode
+  (`dubbing.py::synthesize_tts_parallel`) was fixed from a fake-streaming bug — it
+  used to translate the ENTIRE segment list serially (~60s) before firing any TTS;
+  each segment now has its own translate-then-synth task so segment 0's TTS starts as
+  soon as segment 0 is translated. Both pre-synthesized-before-download paths
+  (this one and the pre-existing pipelined branch) accept the same trade-off: no
+  `prosody_ctx` for pre-synthesized cues, since prosody needs the original audio which
+  isn't extracted yet at that point (video hasn't finished downloading).
+- **Segment packing** (`app/dub_helpers.py::pack_segments` / `maybe_pack_segments`):
+  merges adjacent same-flow captions (gap ≤900ms, combined ≤12s, ≤240 chars) into
+  fewer, longer TTS cues — fewer cues means less TTS work AND fewer prosody seams
+  (quality-positive, not just a latency win). Default ON via `SEGMENT_PACKING` env
+  (`0` disables). Wired into every BATCH `dub_video` segment-prep path. **Deliberately
+  NOT wired into the live-sync path** (`run_live_sync_job` in `main.py`) — live-sync
+  shows a per-segment subtitle line in near-real-time and packed cues would show as
+  one longer merged caption; `packed_from` mapping exists for a consumer to re-split
+  for display, but the live-sync overlay doesn't do that yet.
+- **Micro-IO**: `check_and_stretch` (`dub_helpers.py`) now skips its pydub `.export()`
+  disk write when trim moved the boundary by ≤10ms AND no stretch/pitch pass is
+  needed — that's smaller than the trim's own padding (25-80ms) so it's inaudible, and
+  saves a redundant WAV re-encode on the common "nothing to fix" case.
+- **`VIENEU_POOL` comment fixed**: the code default has always been `"thread"`
+  (`os.environ.get("VIENEU_POOL", "thread")`), but a nearby comment claimed a 12-core
+  benchmark found process pool should be the default — that claim was never actually
+  applied to the code. Comment now says so explicitly instead of the two blocks
+  contradicting each other. Still unresolved which is *actually* faster on any given
+  machine — that's what `validation/benchmark_tts.py` is for.
+- **Hardware calibration — REAL sweep run (2026-07-04, this dev machine, 15.7GB RAM /
+  below the 24GB 3-worker threshold)**: `python validation/benchmark_tts.py` ran the
+  full `{thread,process} x {1,2 workers} x {1,2,4 onnx_threads}` matrix (12 combos,
+  no RAM-guard trips). Results, decisively:
+  - **Thread pool beats process pool at EVERY combo** — best thread combo 0.72-0.72
+    lines/s vs best process combo 0.33 lines/s (~2.2x slower). This **resolves** the
+    long-standing contradiction: the code's actual default (`"thread"`) was already
+    correct; the old comment claiming process pool should win was simply never true
+    on real hardware, at least not on a machine this size.
+  - **workers=2 beats workers=1 by ~40-60%** (0.72-0.72 vs 0.45-0.53 lines/s) — worth
+    enabling via `VIENEU_AUTOSCALE=1` where RAM allows.
+  - **onnx_threads=1 and 2 are statistically tied** (0.723 vs 0.724 — noise, not
+    signal); **onnx_threads=4 is clearly worse** once workers=2 (0.553, vs 0.72 for
+    threads 1-2) — too many ONNX threads fighting the worker-level parallelism.
+  - Winner written to `validation/perf_profile.json` (**gitignored** — machine-specific,
+    do not commit): `pool=thread, workers=2, onnx_threads=2`.
+  - `_vieneu_engine_threads()` reads `VIENEU_ONNX_THREADS` env, falling back to the
+    profile's `onnx_threads`, defaulting to 1.
+  - `_vieneu_worker_count()`'s `VIENEU_AUTOSCALE=1` path now also consults the
+    profile's `workers` value (preferred over the generic `cpu // 2` guess when
+    present), but — same as the RAM-heuristic path — the result is **always**
+    re-clamped by `_ram_capped_workers()` against CURRENT RAM headroom. A profile
+    is a real measurement, not a promise: it does NOT bypass the RAM ceiling, and it
+    does NOT activate without explicit `VIENEU_AUTOSCALE=1` (a bare profile file on
+    disk must never silently change behavior for callers who never opted into
+    autoscaling — cinematic mode in particular has its own reasons to require an
+    explicit opt-in; see the single-voice-invariant notes below).
+  - **Test-isolation trap hit while wiring this**: several existing
+    `_vieneu_worker_count()` tests assumed a pure RAM-heuristic (no perf_profile
+    involved) and broke the moment a REAL `perf_profile.json` existed on disk from
+    actually running the benchmark — same shape of bug as the `cookies_*_shared.txt`
+    test-isolation issue found earlier this project. Fixed by having every such test
+    explicitly mock `_load_perf_profile` to return `None` (or an explicit fake dict for
+    the two new tests that exercise the profile-aware path on purpose).
+- **Found and fixed while benchmarking**: `download_lecture` (`app/downloader.py`) used
+  to pass `--write-subs --write-auto-subs --sub-langs all,-live_chat` to yt-dlp, even
+  though subtitles are already fetched separately by `download_subtitles_only()` and
+  nothing reads the ones this call would write. On videos with many available subtitle
+  languages this reliably hit YouTube's rate limit (`HTTP 429`) partway through the
+  language list, and yt-dlp treated that as fatal for the WHOLE command — killing the
+  video download too, even though the video track had nothing to do with it. Flags
+  removed; this was silently failing full-video downloads (the pipelined/audio-first
+  branches) on any video with a long subtitle-language list.
+- **Real E2E result (2026-07-04)**: ran the full pipeline against a real 275.9s YouTube
+  video (`https://www.youtube.com/watch?v=BqSxjmvXzzY`, auto-translate, `vieneu`, only
+  **1** VieNeu worker — no `VIENEU_AUTOSCALE`/`VIENEU_WORKERS` set). Result:
+  **258.3s total, ratio 0.94x** — under the ≤1.0x target, achieved even at the minimum
+  worker count. `timings.json` breakdown: `translate_guard_done` 106.1s,
+  `download_tts_done` 144.8s (download had already finished inside that window, so this
+  is effectively the TTS wall-clock), `overlay_done`+`merged` 7.2s combined. 31 cues,
+  sum of per-cue `synth_ms` was 269.1s against 144.8s wall-clock for that stage — real
+  concurrency benefit even with a single ONNX engine, because the `workers*2` scheduler
+  oversubscription (`synthesize_tts_parallel`) lets one cue's ffmpeg stretch/trim run
+  while another cue waits on the single engine. More workers (RAM permitting) should
+  push this further toward the 0.7x stretch goal — that's what Phase 4's real hardware
+  sweep (still unrun) would calibrate. Output verified with the bundled `ffmpeg.exe`:
+  correct duration, valid H264 video + AAC mono dubbed-audio stream.
+
+### Punctuation-realign target-band scoring (2026-07-09)
+
+`_realign_island` (`app/dub_helpers.py`, used by `realign_segments_by_punctuation`
+for both batch and live-sync) used to pick the split point by scanning **backward
+from the 12s/240-char ceiling** and taking the **farthest** punctuation mark inside
+that budget — every cue was pushed to the max allowed length. That's the direct
+cause of a naturalness complaint: long cues drift out of sync with the video mid-cue
+(the VI voice keeps talking after the on-screen speaker has moved on), while cutting
+cues short instead used to mean falling back to a mid-sentence whitespace cut (the
+"xước/giật" — choppy, cut-off-mid-thought — artifact), because the old `min_chars=80`
+floor blocked short candidate sentences even when the translation had a comma or
+period nearby. Both symptoms were a property of the old *greedy-longest* algorithm,
+not an inherent trade-off — `overlay_segments`' snap-to-start logic already resets
+drift at every cue boundary, so shorter cues that still end at real punctuation give
+BOTH better sync (more frequent resets) AND no mid-thought cuts.
+
+Fix: candidates are now every punctuation mark in the window, scored (not just
+scanned) around a **target duration** (`target_ms`, default 6000ms, env
+`PUNCT_REALIGN_TARGET_MS`):
+- Strong terminal punctuation (`.!?…`) outscores weak (`,;:`) by a fixed bonus —
+  a farther period will still beat a nearer comma.
+- Distance-from-target penalty, normalized by the target itself.
+- Tempo-pressure penalty: estimates VI speech time as `chars / VI_TTS_CHARS_PER_SEC`
+  (default 16 chars/s, env-overridable) against the candidate's slot duration: since
+  timing is derived from linear interpolation within each ORIGINAL segment, this
+  penalty is flat for any single-segment-density stretch and only actually
+  discriminates between candidates when the cue would span segments of differing
+  density (e.g. a short/dense original segment followed by a longer/sparser one) —
+  it stops the cue from swallowing a dense segment that would force `check_and_stretch`
+  past its 1.5x atempo cap.
+- Orphan-tail penalty: skip a split if what's left afterward is short (< 12 chars)
+  AND has no further punctuation of its own — that tail would otherwise get a raw
+  whitespace cut on the next pass.
+- The old hard `min_chars` floor is now a soft penalty, not a wall — dense comma
+  placement close together is allowed to produce short-but-punctuation-terminated
+  cues instead of being forced past them toward the ceiling.
+- `[REALIGN] cues: N → M, dur median/p90: X/Ys` is printed after every
+  `realign_segments_by_punctuation()` call (both batch call sites in `main.py` and
+  the live-sync one) for before/after comparison on real runs.
+
+Not yet done (documented as a possible Tier 2 in the design conversation, only
+pursue if Tier 1 measured band-width isn't enough): synthesizing one TTS call across
+several anchor cues and then cutting the resulting WAV at detected silence gaps to
+align with the internal punctuation boundaries — keeps prosody continuity across a
+long spoken sentence while still anchoring each clause to the timeline separately.
 - Jobs live in an **in-memory `jobs` dict** (lost on restart); `run_job` is launched with `asyncio.create_task`.
 - A `Job` carries `status` through `queued → downloading → transcribing → awaiting_translation → translating → dubbing → merging → done|error` plus a `progress` 0–100 and a `logs` list.
 - **`awaiting_translation`**: when not using auto-translate, the job pauses here. The web UI shows a translation panel with the English transcript for copy, a prompt hint, and a textarea to paste the Vietnamese translation. `POST /api/jobs/{id}/translation` resumes the job.
@@ -284,3 +431,8 @@ Suggested implementation order:
 ## ffmpeg resolution
 
 Both sides look for a bundled binary first, then fall back to PATH. The root `ffmpeg.exe` (~64 MB) is committed for Windows; the Docker image installs ffmpeg via apt instead. `app/main.py` probes `ffmpeg.exe` → `ffmpeg` → PATH.
+
+## Security Configuration (CORS Relaxation)
+
+- **`LIVE_SYNC_ANY_ORIGIN=1`**: When enabled, this flag relaxes the server's CORS config to wildcard (`*`), allowing any origin (including arbitrary malicious websites) to invoke API jobs or trigger downloads on the local server. Since the server does not enforce other auth tokens, **keep this flag disabled (`0`) in production / untrusted network environments** to avoid CSRF-via-CORS attacks. Only enable it locally for custom extension testing on generic websites.
+

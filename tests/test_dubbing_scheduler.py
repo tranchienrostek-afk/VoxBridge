@@ -79,7 +79,7 @@ async def test_synthesize_tts_parallel_registers_and_unregisters_scheduler(monke
 
     async def fake_synthesize_and_fit(i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem,
                                        engine, prosody_ctx, max_tempo, voice_directive=None,
-                                       voice_name=None):
+                                       voice_name=None, video_id=None, active_subprocesses=None):
         await asyncio.sleep(0)
         return (i * 1000, 500, f"fake_{i}.wav", 0, {})
 
@@ -120,7 +120,7 @@ async def test_synthesize_tts_parallel_bump_reprioritizes_mid_run(monkeypatch):
 
     async def fake_synthesize_and_fit(i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem,
                                        engine, prosody_ctx, max_tempo, voice_directive=None,
-                                       voice_name=None):
+                                       voice_name=None, video_id=None, active_subprocesses=None):
         if i == 0:
             # Hold segment 0 "in flight" long enough to bump priority for
             # a later segment before segment 1+ would naturally start.
@@ -149,3 +149,93 @@ async def test_synthesize_tts_parallel_bump_reprioritizes_mid_run(monkeypatch):
 
     assert len(results) == 4
     assert all(r is not None for r in results)
+
+
+@pytest.mark.asyncio
+async def test_lpt_sorts_batch_mode_longest_translation_first(monkeypatch):
+    """Batch mode (no scheduler_key): LPT should process the longest
+    translated line first, regardless of its original chronological index."""
+    from app import dubbing
+
+    monkeypatch.setenv("TTS_LPT", "1")
+    seen_order = []
+
+    async def fake_synthesize_and_fit(i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem,
+                                       engine, prosody_ctx, max_tempo, voice_directive=None,
+                                       voice_name=None, video_id=None, active_subprocesses=None):
+        seen_order.append(i)
+        return (i * 1000, 500, f"fake_{i}.wav", 0, {})
+
+    monkeypatch.setattr(dubbing, "synthesize_and_fit", fake_synthesize_and_fit)
+
+    segments = [{"start": i, "end": i + 1, "text": f"seg {i}"} for i in range(4)]
+    # Index 0 has the shortest text, index 2 the longest — LPT should start
+    # index 2 (and finish the whole batch) without waiting behind index 0.
+    translations = ["short", "medium len", "the very longest translation here", "mid"]
+
+    # Force a single worker so processing order is exactly the pop order.
+    monkeypatch.setattr(dubbing, "vieneu_effective_workers", lambda: 1)
+
+    results = await synthesize_tts_parallel(
+        segments, translations, "ffmpeg", "/tmp/work",
+    )
+
+    assert len(results) == 4
+    assert seen_order[0] == 2  # longest translation processed first
+
+
+@pytest.mark.asyncio
+async def test_lpt_disabled_keeps_chronological_batch_order(monkeypatch):
+    from app import dubbing
+
+    monkeypatch.setenv("TTS_LPT", "0")
+    seen_order = []
+
+    async def fake_synthesize_and_fit(i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem,
+                                       engine, prosody_ctx, max_tempo, voice_directive=None,
+                                       voice_name=None, video_id=None, active_subprocesses=None):
+        seen_order.append(i)
+        return (i * 1000, 500, f"fake_{i}.wav", 0, {})
+
+    monkeypatch.setattr(dubbing, "synthesize_and_fit", fake_synthesize_and_fit)
+    monkeypatch.setattr(dubbing, "vieneu_effective_workers", lambda: 1)
+
+    segments = [{"start": i, "end": i + 1, "text": f"seg {i}"} for i in range(4)]
+    translations = ["short", "medium len", "the very longest translation here", "mid"]
+
+    results = await synthesize_tts_parallel(
+        segments, translations, "ffmpeg", "/tmp/work",
+    )
+
+    assert len(results) == 4
+    assert seen_order == [0, 1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_lpt_does_not_apply_when_scheduler_key_given(monkeypatch):
+    """Live-sync always passes a scheduler_key and must stay chronological —
+    LPT must never reorder that path even if TTS_LPT=1."""
+    from app import dubbing
+
+    monkeypatch.setenv("TTS_LPT", "1")
+    seen_order = []
+
+    async def fake_synthesize_and_fit(i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem,
+                                       engine, prosody_ctx, max_tempo, voice_directive=None,
+                                       voice_name=None, video_id=None, active_subprocesses=None):
+        seen_order.append(i)
+        return (i * 1000, 500, f"fake_{i}.wav", 0, {})
+
+    monkeypatch.setattr(dubbing, "synthesize_and_fit", fake_synthesize_and_fit)
+    monkeypatch.setattr(dubbing, "vieneu_effective_workers", lambda: 1)
+
+    segments = [{"start": i, "end": i + 1, "text": f"seg {i}"} for i in range(4)]
+    translations = ["short", "medium len", "the very longest translation here", "mid"]
+
+    results = await synthesize_tts_parallel(
+        segments, translations, "ffmpeg", "/tmp/work",
+        scheduler_key="live-sync-order-check",
+    )
+
+    assert len(results) == 4
+    assert seen_order == [0, 1, 2, 3]

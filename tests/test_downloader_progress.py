@@ -1,3 +1,4 @@
+import os
 import subprocess
 from types import SimpleNamespace
 
@@ -62,6 +63,64 @@ async def test_download_youtube_uses_youtube_format_and_no_cookies(monkeypatch, 
     assert "--cookies" not in cmd
     assert "--merge-output-format" in cmd
     assert downloader.YOUTUBE_FORMAT in cmd
+
+
+@pytest.mark.asyncio
+async def test_download_lecture_local_file_copies_without_yt_dlp(monkeypatch, tmp_path):
+    local_video = tmp_path / "source" / "My Recording.mp4"
+    local_video.parent.mkdir()
+    local_video.write_bytes(b"fake video bytes")
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("yt-dlp should not run for a local source")
+
+    monkeypatch.setattr(subprocess, "Popen", fail_if_called)
+
+    dest_dir = tmp_path / "job_dir"
+    result = await downloader.download_lecture(
+        url=str(local_video),
+        output_dir=str(dest_dir),
+        source="local",
+    )
+
+    assert result is not None
+    assert os.path.exists(result)
+    assert result != str(local_video)  # copied, not the original path
+
+
+@pytest.mark.asyncio
+async def test_download_subtitles_only_local_finds_sidecar_srt(tmp_path):
+    local_video = tmp_path / "source" / "My Recording.mp4"
+    local_video.parent.mkdir()
+    local_video.write_bytes(b"fake video bytes")
+    sidecar = local_video.with_suffix(".srt")
+    sidecar.write_text("1\n00:00:00,000 --> 00:00:01,000\nHello\n", encoding="utf-8")
+
+    dest_dir = tmp_path / "job_dir"
+    result = await downloader.download_subtitles_only(
+        url=str(local_video),
+        output_dir=str(dest_dir),
+        source="local",
+    )
+
+    assert result is not None
+    assert result.endswith(".srt")
+    assert os.path.exists(result)
+
+
+@pytest.mark.asyncio
+async def test_download_subtitles_only_local_no_sidecar_returns_none(tmp_path):
+    local_video = tmp_path / "source" / "My Recording.mp4"
+    local_video.parent.mkdir()
+    local_video.write_bytes(b"fake video bytes")
+
+    result = await downloader.download_subtitles_only(
+        url=str(local_video),
+        output_dir=str(tmp_path / "job_dir"),
+        source="local",
+    )
+
+    assert result is None
 
 
 @pytest.mark.asyncio
@@ -151,6 +210,52 @@ def test_extract_udemy_caption_prefers_manual_english_track():
     assert caption["url"] == "https://example.com/manual.vtt"
 
 
+def test_extract_udemy_caption_prefers_english_via_locale_id():
+    """Regression test: Udemy's real API returns locale as a `locale_id` string
+    (e.g. "en_US", "pt_PT") on the caption object itself, not a `locale` dict.
+    `_caption_language` used to miss this field entirely, so English detection
+    silently failed and the first list entry (often a non-English auto-caption)
+    was picked instead."""
+    lecture = {
+        "asset": {
+            "captions": [
+                {
+                    "url": "https://example.com/pt.vtt",
+                    "source": "auto",
+                    "locale_id": "pt_PT",
+                    "video_label": "Portuguese [Auto]",
+                },
+                {
+                    "url": "https://example.com/en.vtt",
+                    "source": "auto",
+                    "locale_id": "en_US",
+                    "video_label": "English [Auto]",
+                },
+            ]
+        }
+    }
+
+    caption = downloader._extract_udemy_caption(lecture)
+
+    assert caption["url"] == "https://example.com/en.vtt"
+
+
+@pytest.mark.parametrize(
+    "caption,expected_lang",
+    [
+        ({"locale_id": "en_US"}, "en-US"),
+        ({"locale_id": "pt_PT"}, "pt-PT"),
+        ({"locale_id": "vi_VN"}, "vi-VN"),
+        ({}, "unknown"),
+    ],
+)
+def test_resolve_caption_output_lang_preserves_actual_language(caption, expected_lang):
+    """Any available caption language is acceptable (manual translation handles
+    it) - the saved filename must reflect the real language, not be forced to
+    "en" when the picked track happens to be non-English."""
+    assert downloader._resolve_caption_output_lang(caption) == expected_lang
+
+
 @pytest.mark.asyncio
 async def test_download_subtitles_only_falls_back_to_udemy_caption_api(monkeypatch, tmp_path):
     def fake_run(*_args, **_kwargs):
@@ -172,3 +277,30 @@ async def test_download_subtitles_only_falls_back_to_udemy_caption_api(monkeypat
     )
 
     assert result.endswith("[55907505].en.vtt")
+
+
+@pytest.mark.asyncio
+async def test_download_subtitles_only_youtube_falls_back_to_chinese_subtitles(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        lang = cmd[cmd.index("--sub-langs") + 1]
+        if lang == "zh.*":
+            (tmp_path / "Chinese Video [fSq8TIY5T2A].zh-CN.vtt").write_text(
+                "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nChinese caption\n\n",
+                encoding="utf-8",
+            )
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.delenv("SUBTITLE_LANGS", raising=False)
+    monkeypatch.setattr("app.dub_helpers.run_subprocess_tracked", fake_run)
+
+    result = await downloader.download_subtitles_only(
+        url="https://www.youtube.com/watch?v=fSq8TIY5T2A",
+        output_dir=str(tmp_path),
+        source="youtube",
+    )
+
+    assert result.endswith(".zh-CN.vtt")
+    assert [cmd[cmd.index("--sub-langs") + 1] for cmd in calls] == ["en.*", "zh.*"]

@@ -61,6 +61,7 @@ def _summary_from_snapshot(snapshot: dict) -> dict:
     return {
         "id": snapshot.get("id"),
         "url": snapshot.get("url"),
+        "source_url": snapshot.get("source_url"),
         "output_mode": snapshot.get("output_mode"),
         "status": snapshot.get("status"),
         "progress": snapshot.get("progress"),
@@ -76,6 +77,18 @@ def update_jobs_index(output_dir: str, snapshot: dict) -> None:
     idx = load_jobs_index(output_dir)
     idx[str(snapshot["id"])] = _summary_from_snapshot(snapshot)
     save_jobs_index(output_dir, idx)
+
+
+def delete_job_snapshot(output_dir: str, job_id: str) -> None:
+    """Remove a job's persisted snapshot file and its index entry."""
+    path = job_snapshot_path(output_dir, job_id)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    idx = load_jobs_index(output_dir)
+    if idx.pop(str(job_id), None) is not None:
+        save_jobs_index(output_dir, idx)
 
 
 def load_job_snapshot(output_dir: str, job_id: str) -> Optional[dict]:
@@ -101,6 +114,7 @@ def build_snapshot(job: Any) -> dict:
     return {
         "id": job_dict["id"],
         "url": job_dict["url"],
+        "source_url": getattr(job, "download_url", None) or job_dict["url"],
         "output_mode": job_dict["output_mode"],
         "status": job_dict["status"],
         "progress": job_dict["progress"],
@@ -109,6 +123,10 @@ def build_snapshot(job: Any) -> dict:
         "updated_at": datetime.now().isoformat(),
         "error": job_dict.get("error"),
         "output_file": job_dict.get("output_file"),
+        "subtitle_file": job_dict.get("subtitle_file"),
+        "subtitle_ass_file": job_dict.get("subtitle_ass_file"),
+        "subtitle_styled_video_file": job_dict.get("subtitle_styled_video_file"),
+        "run_dir": getattr(job, "run_dir", None),
         "live_sync": job_dict.get("live_sync"),
         "settings": {
             "source": job.source,

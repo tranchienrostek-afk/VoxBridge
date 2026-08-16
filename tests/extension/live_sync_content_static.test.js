@@ -92,6 +92,24 @@ test('extension manifest matches YouTube pages as well as Udemy', () => {
   assert.ok(manifest.content_scripts[0].matches.includes('https://*.youtube.com/*'));
 });
 
+test('content script resolves live sync data on Facebook pages', () => {
+  assert.match(contentJs, /location\.hostname\.endsWith\('facebook\.com'\)/);
+  assert.ok(contentJs.includes('location.pathname.match(/\\/(reel|videos)\\/(\\d+)/)'));
+});
+
+test('content script builds a per-video storage key for Facebook', () => {
+  assert.match(contentJs, /fb:/);
+});
+
+test('extension manifest matches Facebook pages', () => {
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '../../extension/udemy-live-sync/manifest.json'), 'utf8'),
+  );
+  assert.ok(manifest.host_permissions.includes('https://*.facebook.com/*'));
+  assert.ok(manifest.content_scripts[0].matches.includes('https://*.facebook.com/*'));
+  assert.equal(manifest.version, '0.5.5');
+});
+
 test('content script gates playback readiness and requests prioritize on unready seek', () => {
   assert.match(contentJs, /function isTimeReady/);
   assert.match(contentJs, /segment\.ready/);
@@ -114,6 +132,88 @@ test('content script never gates readiness on manifests that predate progressive
   assert.match(body, /isFullyStreamed\(manifest\)/);
   const returnTrueBeforeLoop = /if \(isFullyStreamed\(manifest\)\) return true;[\s\S]*for \(const segment/;
   assert.match(body, returnTrueBeforeLoop, 'isFullyStreamed check must run before the per-segment ready check');
+});
+
+test('isTimeReady waits for voiced cues whose audio is not in the served file yet', () => {
+  // Regression for the streaming-frontier gap: manifests flip `ready` the
+  // moment TTS finishes, but the audio file is only re-exported every
+  // EXPORT_EVERY_N cues / 25s — gating on `ready` alone let playback run
+  // into cues whose sound wasn't in the downloaded blob (subs without
+  // voice). The gate must also block on voiced && in_audio === false,
+  // while manifests without the new fields keep the old behavior.
+  const fnMatch = contentJs.match(/function isTimeReady\(timeSeconds\) \{[\s\S]*?\n  \}/);
+  assert.ok(fnMatch, 'isTimeReady function body not found');
+  const body = fnMatch[0];
+  assert.match(body, /segment\.voiced && segment\.in_audio === false/);
+});
+
+test('streaming poll reloads on in_audio growth and only stops once every voiced cue is exported', () => {
+  const fnMatch = contentJs.match(/function startStreamingPoll\(\) \{[\s\S]*?\n  \}/);
+  assert.ok(fnMatch, 'startStreamingPoll function body not found');
+  const body = fnMatch[0];
+  assert.match(body, /countInAudio/);
+  assert.match(body, /nextInAudio > priorInAudio/);
+  assert.match(body, /isFullyStreamed\(fresh\) && !hasPendingAudioExport\(fresh\)/);
+});
+
+test('streaming poll re-resolves the lecture when a manifest stops being written (zombie job)', () => {
+  // A cancelled/crashed job never writes its manifest again — created_at
+  // freezes. The poll must detect that and re-resolve so the server ranking
+  // can hand back a live job or a complete build instead of pause-gating
+  // the video forever on a manifest stuck below segments_total.
+  const fnMatch = contentJs.match(/function startStreamingPoll\(\) \{[\s\S]*?\n  \}/);
+  assert.ok(fnMatch, 'startStreamingPoll function body not found');
+  const body = fnMatch[0];
+  assert.match(body, /fresh\.created_at === priorCreatedAt/);
+  assert.match(body, /resolveCurrentLecture\('stale-manifest'\)/);
+});
+
+test('delivery reads (resolve/manifest/audio) route through the sidecar with main-port fallback', () => {
+  // The main server's event loop stalls for seconds-to-a-minute per request
+  // while TTS saturates its process — delivery reads must prefer the
+  // read-only sidecar process and gracefully fall back to the main port
+  // when the sidecar is absent (older server / disabled / port taken).
+  assert.match(contentJs, /function sidecarBaseUrl/);
+  assert.match(contentJs, /function deliveryFetch/);
+  assert.match(contentJs, /\/healthz/);
+  const deliveryCalls = contentJs.match(/deliveryFetch\(/g) || [];
+  assert.ok(deliveryCalls.length >= 4, `expected resolve+connect+poll+audio to use deliveryFetch, found ${deliveryCalls.length}`);
+  // Fallback path must still exist inside deliveryFetch.
+  const fnMatch = contentJs.match(/async function deliveryFetch\(path, init\) \{[\s\S]*?\n  \}/);
+  assert.ok(fnMatch, 'deliveryFetch body not found');
+  assert.match(fnMatch[0], /localBaseUrl\(\)/);
+});
+
+test('extension manifest version bumped for sidecar routing', () => {
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '../../extension/udemy-live-sync/manifest.json'), 'utf8'),
+  );
+  assert.equal(manifest.version, '0.5.5');
+});
+
+test('resolver 404 backoff is short enough to pick up a just-started job', () => {
+  assert.match(contentJs, /lectureResolve404Until = Date\.now\(\) \+ 5000/);
+  assert.doesNotMatch(contentJs, /lectureResolve404Until = Date\.now\(\) \+ 15000/);
+  assert.doesNotMatch(contentJs, /lectureResolve404Until = Date\.now\(\) \+ 60000/);
+});
+
+test('delivery reads carry a first-byte timeout so a stalled main server cannot wedge the resolver', () => {
+  // Regression: deliveryFetch had NO timeout — a resolve routed at the
+  // TTS-stalled main server hung for up to a minute while holding
+  // state.resolvingLecture, so every other resolve trigger skip-busy'd and
+  // the extension looked dead exactly while a job was rendering.
+  assert.match(contentJs, /async function fetchFirstByte/);
+  assert.match(contentJs, /DELIVERY_SIDECAR_TIMEOUT_MS = 3000/);
+  assert.match(contentJs, /DELIVERY_MAIN_TIMEOUT_MS = 12000/);
+  const fnMatch = contentJs.match(/async function deliveryFetch\(path, init\) \{[\s\S]*?\n  \}/);
+  assert.ok(fnMatch, 'deliveryFetch body not found');
+  assert.match(fnMatch[0], /fetchFirstByte/);
+  assert.doesNotMatch(fnMatch[0], /await fetch\(/);
+});
+
+test('a dead sidecar probe result expires quickly so the sidecar is re-adopted after server restarts', () => {
+  assert.match(contentJs, /SIDECAR_PROBE_ALIVE_TTL_MS = 30000/);
+  assert.match(contentJs, /SIDECAR_PROBE_DEAD_TTL_MS = 5000/);
 });
 
 test('reloadAudioSource never decides play/pause itself (that belongs to the controller)', () => {
@@ -185,4 +285,91 @@ test('content script panel can be dragged, minimized, and persisted', () => {
   assert.match(contentJs, /pointermove/);
   assert.match(contentJs, /function setPanelCollapsed/);
   assert.match(contentJs, /function savePanelUiState/);
+});
+
+test('extension manifest matches Tier-1 and generic domains', () => {
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '../../extension/udemy-live-sync/manifest.json'), 'utf8'),
+  );
+  const expected = [
+    'https://*.x.com/*',
+    'https://*.twitter.com/*',
+    'https://*.instagram.com/*',
+    'https://*.linkedin.com/*',
+  ];
+  expected.forEach((domain) => {
+    assert.ok(manifest.host_permissions.includes(domain), `Manifest host_permissions missing: ${domain}`);
+    assert.ok(manifest.content_scripts[0].matches.includes(domain), `Manifest content matches missing: ${domain}`);
+  });
+});
+
+test('content script MATCHER_TABLE supports all 7 profiles', () => {
+  assert.match(contentJs, /name:\s*'youtube'/);
+  assert.match(contentJs, /name:\s*'udemy'/);
+  assert.match(contentJs, /name:\s*'facebook'/);
+  assert.match(contentJs, /name:\s*'twitter'/);
+  assert.match(contentJs, /name:\s*'instagram'/);
+  assert.match(contentJs, /name:\s*'linkedin'/);
+  assert.match(contentJs, /name:\s*'generic'/);
+});
+
+
+test('youtube matcher recognizes Shorts pages (/shorts/<id>), not just /watch', () => {
+  // Regression: extractId/normalizeUrl only checked ?v= and /watch, so
+  // currentLectureUrl() returned '' on every Shorts page — the resolver
+  // never even attempted to contact the server (looked like "can't find
+  // subs" but the extension never asked), 2026-08-12.
+  const start = contentJs.indexOf("name: 'youtube'");
+  const end = contentJs.indexOf("name: 'udemy'");
+  assert.ok(start > -1 && end > start, 'youtube matcher block not found');
+  const youtubeBlock = contentJs.slice(start, end);
+  assert.match(youtubeBlock, /\/shorts\//);
+  // normalizeUrl must fold a Shorts id back into the canonical /watch?v=
+  // form the server already keys everything on.
+  assert.match(youtubeBlock, /\/watch\/\?v=\$\{encodeURIComponent\(shortsMatch\[1\]\)\}/);
+});
+
+test('linkedin matcher supports LinkedIn Learning lesson pages', () => {
+  const start = contentJs.indexOf("name: 'linkedin'");
+  const end = contentJs.indexOf("name: 'generic'");
+  assert.ok(start > -1 && end > start, 'linkedin matcher block not found');
+  const linkedinBlock = contentJs.slice(start, end);
+  // extractId + normalizeUrl phai nhan dien duong dan /learning/<course>/<lesson>
+  assert.ok(
+    linkedinBlock.includes('/learning/'),
+    'linkedin matcher must handle LinkedIn Learning /learning/ paths',
+  );
+  // normalizeUrl phai bo query (autoSkip/resume/u...) de khop normalize_lecture_url phia server
+  assert.match(linkedinBlock, /loc\.origin.*loc\.pathname/);
+});
+
+test('findVideo pierces shadow DOM via collectVideos (LinkedIn Learning player)', () => {
+  // Player LinkedIn Learning boc <video> trong web component; querySelectorAll
+  // thuong khong xuyen shadow root nen phai dung api.collectVideos(document).
+  assert.match(contentJs, /api\.collectVideos\(document\)/);
+});
+
+test('connect retries when video not ready yet regardless of source (lazy LinkedIn player)', () => {
+  const noVideoIdx = contentJs.indexOf("debugLog('connect:no-video'");
+  assert.ok(noVideoIdx > -1, 'no-video branch not found');
+  // Ngay sau nhanh no-video phai luon len lich reconnect, khong con gate
+  // "if (source === 'auto-reconnect')" — player LinkedIn mount video tre.
+  const afterNoVideo = contentJs.slice(noVideoIdx, noVideoIdx + 500);
+  assert.match(afterNoVideo, /scheduleAutoReconnect\(`connect:no-video/);
+  assert.doesNotMatch(afterNoVideo, /if \(source === 'auto-reconnect'\)/);
+});
+
+test('linkedin matcher strips numeric lecture id suffix (URL-variant unification)', () => {
+  const start = contentJs.indexOf("name: 'linkedin'");
+  const end = contentJs.indexOf("name: 'generic'");
+  const linkedinBlock = contentJs.slice(start, end);
+  // Phai co regex bo duoi -<>=6 chu so de dang /lesson va /lesson-33802895
+  // tro ve cung id/URL, khop voi app/sources.py phia server.
+  assert.ok(
+    linkedinBlock.includes(String.raw`-\d{6,}`),
+    'linkedin matcher must strip a trailing -<6+ digit> lecture id',
+  );
+  // Ap dung o CA extractId lan normalizeUrl (id va URL gui di deu thong nhat)
+  const occurrences = linkedinBlock.split(String.raw`-\d{6,}`).length - 1;
+  assert.ok(occurrences >= 2, 'strip must apply in both extractId and normalizeUrl');
 });

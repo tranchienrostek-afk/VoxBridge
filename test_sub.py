@@ -1,4 +1,3 @@
-
 import asyncio, uuid, os
 from app.downloader import download_subtitles_only
 from app.dub_helpers import find_subtitle_file, parse_subtitle_file
@@ -11,4 +10,5 @@ async def main():
     if sub:
         print(parse_subtitle_file(sub)[:3])
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -5,7 +5,21 @@ const {
   findActiveSubtitle,
   findActiveSubtitleCue,
   findPrimaryVideo,
+  collectVideos,
 } = require('../../extension/udemy-live-sync/sync-controller.js');
+
+// Minimal DOM node whose querySelectorAll(sel) returns pre-seeded matches.
+// `videos` are returned for the 'video' selector; `hosts` (elements that own a
+// shadowRoot) are returned for the '*' selector so shadow traversal can recurse.
+function fakeRoot({ videos = [], hosts = [] } = {}) {
+  return {
+    querySelectorAll(sel) {
+      if (sel === 'video') return videos;
+      if (sel === '*') return [...videos, ...hosts];
+      return [];
+    },
+  };
+}
 
 function fakeMedia() {
   const listeners = {};
@@ -58,6 +72,84 @@ test('findPrimaryVideo can use bounding rect when client size is zero', () => {
   video.getBoundingClientRect = () => ({ width: 800, height: 450 });
 
   assert.equal(findPrimaryVideo([video]), video);
+});
+
+test('findPrimaryVideo chooses playing video when multiple are present', () => {
+  const v1 = fakeMedia(); // paused: true (default)
+  v1.clientWidth = 800;   // large
+
+  const v2 = fakeMedia();
+  v2.paused = false;
+  v2.readyState = 3;
+  v2.clientWidth = 600;   // smaller but playing
+
+  assert.equal(findPrimaryVideo([v1, v2]), v2);
+});
+
+test('findPrimaryVideo falls back to largest when all are paused', () => {
+  const v1 = fakeMedia();
+  v1.clientWidth = 800;
+
+  const v2 = fakeMedia();
+  v2.clientWidth = 600;
+
+  assert.equal(findPrimaryVideo([v1, v2]), v1);
+});
+
+test('findPrimaryVideo ignores video with 0 area even if playing', () => {
+  const v1 = fakeMedia();
+  v1.clientWidth = 0;
+  v1.clientHeight = 0;
+  v1.paused = false;
+  v1.readyState = 4;
+
+  assert.equal(findPrimaryVideo([v1]), null);
+});
+
+test('findPrimaryVideo selects single paused video (Udemy regression prevention)', () => {
+  const v = fakeMedia();
+  v.paused = true;
+  v.clientWidth = 640;
+  v.clientHeight = 360;
+
+  assert.equal(findPrimaryVideo([v]), v);
+});
+
+test('collectVideos finds a top-level video', () => {
+  const v = fakeMedia();
+  const root = fakeRoot({ videos: [v] });
+  assert.deepEqual(collectVideos(root), [v]);
+});
+
+test('collectVideos pierces an open shadow root (LinkedIn Learning player)', () => {
+  const shadowVideo = fakeMedia();
+  const host = { shadowRoot: fakeRoot({ videos: [shadowVideo] }) };
+  const root = fakeRoot({ videos: [], hosts: [host] });
+  assert.deepEqual(collectVideos(root), [shadowVideo]);
+});
+
+test('collectVideos pierces nested shadow roots', () => {
+  const deepVideo = fakeMedia();
+  const innerHost = { shadowRoot: fakeRoot({ videos: [deepVideo] }) };
+  const outerHost = { shadowRoot: fakeRoot({ videos: [], hosts: [innerHost] }) };
+  const root = fakeRoot({ videos: [], hosts: [outerHost] });
+  assert.deepEqual(collectVideos(root), [deepVideo]);
+});
+
+test('collectVideos dedups a video reachable twice and survives hosts without shadowRoot', () => {
+  const v = fakeMedia();
+  const plainHost = {}; // no shadowRoot — must not throw
+  const root = fakeRoot({ videos: [v], hosts: [plainHost] });
+  assert.deepEqual(collectVideos(root), [v]);
+});
+
+test('collectVideos result feeds findPrimaryVideo for a shadow-DOM player', () => {
+  const shadowVideo = fakeMedia();
+  shadowVideo.paused = false;
+  shadowVideo.readyState = 2;
+  const host = { shadowRoot: fakeRoot({ videos: [shadowVideo] }) };
+  const root = fakeRoot({ videos: [], hosts: [host] });
+  assert.equal(findPrimaryVideo(collectVideos(root)), shadowVideo);
 });
 
 test('controller syncs play pause seek rate and drift', async () => {

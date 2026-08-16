@@ -12,22 +12,36 @@ import threading
 import time
 from typing import Optional, Callable, Tuple, Any
 
+from app.timings import StageTimer
+
 from pydub import AudioSegment
 from app.dub_helpers import (
     _vieneu_stretch_worker_count,
     _vieneu_worker_count,
+    is_lpt_scheduling_enabled,
+    is_shared_sessions_enabled,
+    vieneu_effective_workers,
     build_segments_from_words,
     fit_needs_quality_retake,
     is_cinematic_quality_enabled,
+    maybe_pack_segments,
     merge_short_segments,
     overlay_segments,
     record_tts_quality_event,
     score_lite_naturalness,
+    single_voice_lock_enabled,
     split_long_segments,
     summarize_tts_quality_events,
     synthesize_and_fit,
     transcribe_audio,
     translate_text_google,
+    tts_dynamics_enabled,
+    is_batch_punct_realign_enabled,
+    is_streaming_punct_realign_enabled,
+    realign_segments_by_punctuation,
+    borrow_punctuation_boundary_from_next,
+    _ends_sentence,
+    run_subprocess_tracked,
     warm_vieneu_pool,
     force_thread_pool,
     prepare_clone_reference,
@@ -39,6 +53,15 @@ from app.dub_helpers import (
 )
 from app.run_context import create_run_dir, cleanup_run_dir
 from app import prosody
+
+# Bounded wait for `synthesize_tts_parallel`'s auto_translate streaming path
+# when segment i's own translated text lacks a sentence-ending punctuation
+# mark and it needs to borrow one from segment i+1's translation (see
+# borrow_punctuation_boundary_from_next). The next segment's translate call
+# is already firing concurrently, so this normally resolves almost
+# immediately — only a genuinely slow/failed next-segment translation hits
+# the timeout, at which point segment i's own text is used unmodified.
+STREAM_BORROW_TIMEOUT_S = 5.0
 
 
 class TTSScheduler:
@@ -122,6 +145,33 @@ def _job_scoped_voice_name(
     return voice or None
 
 
+def _maybe_build_single_voice_plan(
+    performance_plan: Optional["TurnPerformancePlan"],
+    content_mode: str,
+    prosody_ctx,
+    segments: list[dict],
+    single_voice_name: Optional[str],
+) -> Optional["TurnPerformancePlan"]:
+    """Single-voice performance-lite (Phase 2): derive per-cue intensity/
+    emotion from the ORIGINAL audio's loudness+pitch and feed it into the
+    SAME voice. Never runs for drama (which already has its own multi-voice
+    performance_plan from casting) or when a plan already exists. Fail-open:
+    any analysis error just skips dynamics, never breaks the render.
+    """
+    if performance_plan is not None or content_mode == "drama" or prosody_ctx is None:
+        return performance_plan
+    if not tts_dynamics_enabled():
+        return performance_plan
+    try:
+        from app.performance_lite import analyze_cue_dynamics, build_single_voice_plan
+        dynamics = analyze_cue_dynamics(prosody_ctx, segments)
+        if dynamics:
+            return build_single_voice_plan(dynamics, single_voice_name)
+    except Exception as _dyn_err:
+        print(f"[WARN] performance_lite: bỏ qua dynamics ({_dyn_err})", flush=True)
+    return performance_plan
+
+
 def _build_quality_event_meta(work_dir: str) -> dict:
     return summarize_tts_quality_events(work_dir)
 
@@ -151,7 +201,7 @@ def _should_retake_weak_cues() -> bool:
     configured = _env_switch("TTS_RETAKE")
     if configured is not None:
         return configured
-    return False
+    return is_cinematic_quality_enabled() and single_voice_lock_enabled()
 
 
 def _quality_event_meta_for_emit(work_dir: str, content_mode: str) -> dict:
@@ -159,6 +209,13 @@ def _quality_event_meta_for_emit(work_dir: str, content_mode: str) -> dict:
     if meta.get("tts_quality_event_count") or _should_run_quality_metrics(content_mode):
         return meta
     return {}
+
+
+def _extract_video_id(video_path: str, job: Optional[Any] = None) -> str:
+    if job and getattr(job, "download_url", None):
+        from app.cache import _video_id
+        return _video_id(job.download_url)
+    return os.path.basename(video_path).rsplit(".", 1)[0]
 
 
 async def synthesize_tts_parallel(
@@ -178,6 +235,8 @@ async def synthesize_tts_parallel(
     scheduler_key: Optional[str] = None,
     on_segment_start: Optional[Callable] = None,
     on_segment_done: Optional[Callable] = None,
+    video_id: Optional[str] = None,
+    active_subprocesses: Optional[list] = None,
 ) -> list:
     """Synthesize TTS for all segments, returning a list aligned by index of
     ``(start_ms, dur, path, onset_ms, fit)`` or ``None``.
@@ -205,7 +264,7 @@ async def synthesize_tts_parallel(
     if n == 0:
         return []
 
-    workers = _vieneu_worker_count()
+    workers = vieneu_effective_workers()
     # Outer semaphore: caps how many coroutines are inside TTS+stretch at
     # once. Sized at 2× workers so the ONNX engines stay fed (one batch
     # running, one batch queued) without GIL-contention spikes from 50+
@@ -219,34 +278,92 @@ async def synthesize_tts_parallel(
         if progress_callback:
             await progress_callback(stage, pct, msg)
 
+    # Log parallel TTS initialization with details on workers and mode
+    is_shared = (engine == "vieneu" and is_shared_sessions_enabled() and 
+                 os.environ.get("VIENEU_POOL", "thread").strip().lower() != "process")
+    mode_str = "shared-session" if is_shared else "independent-engine"
+    await emit("translating", 56, f"🤖 Bắt đầu TTS: {n} câu song song ({workers} workers, mode={mode_str})")
+
     if auto_translate:
-        # Translate all sequentially first (proven ~60s, no rate-limiting),
-        # then fire all TTS in parallel with the already-warm pool (~17s).
+        # Genuinely pipelined: each segment's own task translates THEN
+        # synthesizes, so segment 0's TTS starts as soon as segment 0 is
+        # translated — it does not wait for the whole list. Google Translate
+        # calls are capped at 15 concurrent (matches translate_segments_
+        # concurrently's rate-limit-safe cap); TTS concurrency is still
+        # bounded by tts_sem. (Previously this translated ALL segments in a
+        # serial for-loop — ~60s of pure translation latency — before firing
+        # any TTS; that serial phase is gone.)
         from deep_translator import GoogleTranslator
         loop = asyncio.get_running_loop()
         translator = GoogleTranslator(source="auto", target="vi")
-        translations_auto: list[str] = []
-        for i, seg in enumerate(segments):
-            try:
-                vi_text = await loop.run_in_executor(
-                    None, translate_text_google, translator, seg["text"]
-                )
-            except Exception:
-                vi_text = ""
-            translations_auto.append(vi_text or "")
-        translations = translations_auto
-        if translations_out is not None:
-            translations_out[:] = translations_auto
+        translations_auto: list[str] = [""] * n
+        translate_sem = asyncio.Semaphore(15)
 
-        async def synth_one_auto(i, seg):
+        # Two-phase pipeline so a segment whose own translation lacks a
+        # sentence-ending punctuation mark can borrow one from the FOLLOWING
+        # segment's translation before its TTS is submitted — without
+        # reverting to translate-everything-then-synth. Phase A (translate)
+        # is unchanged from before and stays fully concurrent (capped by
+        # translate_sem); Phase B (finalize+synth) is only chained on the
+        # cheap in-memory boundary decision, not on translation or TTS
+        # latency, so it doesn't serialize the expensive work.
+        pending_segs: list[dict] = list(segments)
+        pending_texts: list[str] = [""] * n
+        translated_events = [asyncio.Event() for _ in range(n)]
+        finalized_events = [asyncio.Event() for _ in range(n)]
+
+        async def translate_only(i, seg):
+            async with translate_sem:
+                try:
+                    vi_text = await loop.run_in_executor(
+                        None, translate_text_google, translator, seg["text"]
+                    )
+                except Exception:
+                    vi_text = ""
+            pending_texts[i] = vi_text or ""
+            translated_events[i].set()
+
+        async def finalize_and_synth(i, seg):
             nonlocal completed_count
-            vi_text = translations[i] if i < len(translations) else ""
+            await translated_events[i].wait()
+            if i > 0:
+                # Don't read/mutate pending[i] until the left neighbor is
+                # done deciding whether IT borrowed from segment i.
+                await finalized_events[i - 1].wait()
+
+            if (
+                is_streaming_punct_realign_enabled()
+                and i + 1 < n
+                and not _ends_sentence(pending_texts[i])
+            ):
+                # Only wait on the next segment's translation when THIS
+                # segment's own text actually needs to borrow a boundary —
+                # otherwise every segment would pay this wait even when
+                # already sentence-complete, defeating the streaming design.
+                try:
+                    await asyncio.wait_for(
+                        translated_events[i + 1].wait(), timeout=STREAM_BORROW_TIMEOUT_S
+                    )
+                    (
+                        pending_segs[i], pending_texts[i],
+                        pending_segs[i + 1], pending_texts[i + 1],
+                    ) = borrow_punctuation_boundary_from_next(
+                        pending_segs[i], pending_texts[i],
+                        pending_segs[i + 1], pending_texts[i + 1],
+                    )
+                except asyncio.TimeoutError:
+                    pass  # segment i+1's translation is too slow — proceed with segment i's own text
+
+            finalized_events[i].set()
+            translations_auto[i] = pending_texts[i]
+
             directive = performance_plan.directive_for(i) if performance_plan else None
             async with tts_sem:
                 res = await synthesize_and_fit(
-                    i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem,
+                    i, pending_segs[i], pending_texts[i], ffmpeg_exe, work_dir, stretch_sem,
                     engine, prosody_ctx, max_tempo,
-                    voice_directive=directive, voice_name=voice_name
+                    voice_directive=directive, voice_name=voice_name,
+                    video_id=video_id, active_subprocesses=active_subprocesses,
                 )
             completed_count += 1
             pct = int(56 + (completed_count / n) * 29)
@@ -254,8 +371,13 @@ async def synthesize_tts_parallel(
                 await emit("translating", pct, f"Đã xử lý {completed_count}/{n} phân đoạn")
             return res
 
-        tasks = [asyncio.create_task(synth_one_auto(i, seg)) for i, seg in enumerate(segments)]
-        return list(await asyncio.gather(*tasks))
+        translate_tasks = [asyncio.create_task(translate_only(i, seg)) for i, seg in enumerate(segments)]
+        finalize_tasks = [asyncio.create_task(finalize_and_synth(i, seg)) for i, seg in enumerate(segments)]
+        results = list(await asyncio.gather(*finalize_tasks))
+        await asyncio.gather(*translate_tasks)  # surface any dangling exception
+        if translations_out is not None:
+            translations_out[:] = translations_auto
+        return results
 
     else:
         # Translations are already known — process through an ordered,
@@ -277,6 +399,20 @@ async def synthesize_tts_parallel(
                     except Exception:
                         pass
         denom = max(1, len(targets))
+
+        # LPT (Longest-Processing-Time-first): only for batch mode (no
+        # scheduler_key). Live-sync always passes a scheduler_key and must
+        # keep chronological order since it streams cues in play order to a
+        # viewer. Sorting by translated-text length (a proxy for synth time)
+        # shortens the tail — otherwise a handful of long cues starting last
+        # gate when overlay/merge can begin. only_indices re-synth passes are
+        # small and order doesn't matter there, but sorting is harmless.
+        if scheduler_key is None and is_lpt_scheduling_enabled():
+            targets = sorted(
+                targets,
+                key=lambda i: len(translations[i]) if i < len(translations) and translations[i] else 0,
+                reverse=True,
+            )
 
         scheduler = TTSScheduler(targets)
         if scheduler_key:
@@ -300,7 +436,8 @@ async def synthesize_tts_parallel(
                     res = await synthesize_and_fit(
                         i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem,
                         engine, prosody_ctx, max_tempo,
-                        voice_directive=directive, voice_name=voice_name
+                        voice_directive=directive, voice_name=voice_name,
+                        video_id=video_id, active_subprocesses=active_subprocesses,
                     )
                 except Exception:
                     scheduler._processing.discard(i)
@@ -341,6 +478,8 @@ async def _retake_weak_cues(
     performance_plan: Optional["TurnPerformancePlan"] = None,
     voice_name: Optional[str] = None,
     score_threshold: float = 0.55,
+    video_id: Optional[str] = None,
+    active_subprocesses: Optional[list] = None,
 ) -> list:
     """Phase 3 MultiTake: sinh take-1 cho câu có lite-naturalness thấp, giữ take tốt hơn.
 
@@ -374,7 +513,7 @@ async def _retake_weak_cues(
                     i, seg, vi_text, ffmpeg_exe, work_dir, stretch_sem_mt,
                     engine, prosody_ctx, max_tempo,
                     voice_directive=directive, voice_name=voice_name,
-                    take_id=1,
+                    take_id=1, video_id=video_id, active_subprocesses=active_subprocesses,
                 )
                 return i, res1
             except Exception as exc:
@@ -405,8 +544,22 @@ async def _retake_weak_cues(
             except Exception:
                 pass
             continue
-        score0 = score_lite_naturalness(results[i][4]) if results[i] and len(results[i]) > 4 else 0.0
-        score1 = score_lite_naturalness(res1[4]) if len(res1) > 4 else 0.0
+        score0_lite = score_lite_naturalness(results[i][4]) if results[i] and len(results[i]) > 4 else 0.0
+        score1_lite = score_lite_naturalness(res1[4]) if len(res1) > 4 else 0.0
+
+        if is_cinematic_quality_enabled() and prosody_ctx is not None and prosody_ctx.en is not None:
+            from app.prosody import slice_segment
+            from app.dub_helpers import score_take_audio
+            seg = segments[i]
+            en_slice0 = slice_segment(prosody_ctx.en, prosody_ctx.sr, seg["start"], seg["end"])
+            score0_aud = score_take_audio(results[i][4], results[i][2], en_slice0, prosody_ctx) if results[i] and len(results[i]) > 2 else 0.0
+            score1_aud = score_take_audio(res1[4], res1[2], en_slice0, prosody_ctx) if len(res1) > 2 else 0.0
+            score0 = 0.6 * score0_lite + 0.4 * score0_aud
+            score1 = 0.6 * score1_lite + 0.4 * score1_aud
+        else:
+            score0 = score0_lite
+            score1 = score1_lite
+
         if score1 > score0:
             print(f"[MULTITAKE] câu {i}: take-1 tốt hơn ({score1:.2f} > {score0:.2f})", flush=True)
             record_tts_quality_event(
@@ -447,6 +600,8 @@ async def _refine_fit_loop(
     max_rounds: int = 2,
     performance_plan: Optional["TurnPerformancePlan"] = None,
     voice_name: Optional[str] = None,
+    video_id: Optional[str] = None,
+    active_subprocesses: Optional[list] = None,
 ) -> list:
     """Vòng lặp fit: dịch lại NGẮN HƠN + re-TTS các câu bị nén quá trần tempo.
 
@@ -506,7 +661,8 @@ async def _refine_fit_loop(
             progress_callback=progress_callback, engine=engine,
             prosody_ctx=prosody_ctx, max_tempo=max_tempo,
             only_indices=set(changed), performance_plan=performance_plan,
-            voice_name=voice_name,
+            voice_name=voice_name, video_id=video_id,
+            active_subprocesses=active_subprocesses,
         )
         for i in changed:
             if i < len(re_results) and re_results[i] is not None:
@@ -542,6 +698,7 @@ async def dub_video(
     performance_plan: Optional["TurnPerformancePlan"] = None,
     job: Optional[Any] = None,
     segments: Optional[list[dict]] = None,
+    timer: Optional[StageTimer] = None,
 ) -> bool:
     """
     Full dubbing pipeline: extract audio → transcribe → translate → TTS → merge.
@@ -585,17 +742,16 @@ async def dub_video(
                     pass
             await progress_callback(stage, pct, msg)
 
-    # Per-stage wall-clock timing (diagnostics only — no effect on job state).
-    # Printed to the server console; `start.bat` keeps that console open, so
-    # this is visible without wiring a new transport.
-    _timing_state = {"t": time.perf_counter(), "label": "start"}
-
-    def _mark(label: str) -> None:
-        now = time.perf_counter()
-        elapsed = now - _timing_state["t"]
-        print(f"[TIMING] {_timing_state['label']} -> {label}: {elapsed:.1f}s", flush=True)
-        _timing_state["t"] = now
-        _timing_state["label"] = label
+    # Per-stage wall-clock timing.  StageTimer accumulates durations AND
+    # prints the familiar [TIMING] console lines, so existing log-grepping
+    # workflows keep working.  At the end of the run it persists
+    # ``work_dir/timings.json`` for offline analysis.  Callers that already
+    # timed earlier phases (download, translation guard, Whisper on the
+    # audio-first path) pass their own *timer* in so every stage of the same
+    # job lands in one timings.json instead of the caller's marks being
+    # silently overwritten by this function's persist() call.
+    _timer = timer if timer is not None else StageTimer()
+    _mark = _timer.mark
 
     try:
         # ─── Stage 1: Extract audio ───
@@ -606,8 +762,12 @@ async def dub_video(
             "-y", temp_audio,
         ]
         loop = asyncio.get_running_loop()
+        _active_subs = getattr(job, "active_subprocesses", None)
         await loop.run_in_executor(
-            None, lambda: subprocess.run(cmd_extract, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            None, lambda: run_subprocess_tracked(
+                cmd_extract, active_subprocesses=_active_subs,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
         )
 
         if not os.path.exists(temp_audio):
@@ -622,6 +782,11 @@ async def dub_video(
         _warm_thread.start()
 
         # ─── Stage 2: Transcription (or subtitle bypass) ───
+        # segments_prepack stays None when the caller passed segments= directly
+        # (branches that already ran realign_segments_by_punctuation themselves
+        # before calling dub_video) — this is what makes the realign call below
+        # a no-op for those callers, without needing a separate flag check.
+        segments_prepack: Optional[list[dict]] = None
         if segments is not None:
             # Copy to avoid mutating original caller segments
             import copy
@@ -660,7 +825,13 @@ async def dub_video(
                 )
 
             segments = split_long_segments(segments, max_ms=12_000)
-            segments = merge_short_segments(segments)
+            min_w = 8 if is_cinematic_quality_enabled() else 6
+            segments = merge_short_segments(segments, min_words=min_w)
+            # True per-line list, captured BEFORE packing — feeds the
+            # post-translation punctuation realign call below so it can
+            # recompute packed_from against the real original boundaries.
+            segments_prepack = list(segments)
+            segments = maybe_pack_segments(segments)
             await emit("transcribing", 55, "Cap nhat so phan doan.", {"segment_total": len(segments)})
 
             # Audit transcript (fail-open)
@@ -756,13 +927,39 @@ async def dub_video(
 
         _mark("translated")
 
+        # Punctuation-completeness realign — only for segments dub_video built
+        # itself (segments_prepack is None when the caller already passed
+        # segments= and ran this itself before calling dub_video). Skipped in
+        # auto_translate mode: that path streams translation+TTS per-segment
+        # (see synthesize_tts_parallel) and has its own bounded lookahead-
+        # borrow mechanism instead, since there's no full translations list
+        # yet at this point to hand to realign_segments_by_punctuation.
+        if (
+            segments_prepack is not None
+            and not auto_translate
+            and translations
+            and is_batch_punct_realign_enabled()
+        ):
+            segments, translations = realign_segments_by_punctuation(
+                segments, translations, segments_prepack=segments_prepack
+            )
+            if job is not None:
+                job.transcript_en = segments
+                job.transcript_vi = translations
+                job.segments_raw = segments
+
         # ─── Stage 3: TTS (parallel) ───
         sound = AudioSegment.from_wav(temp_audio)
+        _timer.video_duration_s = len(sound) / 1000.0
         dubbed_audio = AudioSegment.silent(duration=len(sound), frame_rate=DUBBED_SAMPLE_RATE)
 
         # Job-scoped single voice; stays None in clone mode and on the
         # pre-synthesized path so the retake call below is always well-defined.
         single_voice_name: Optional[str] = None
+        # Computed unconditionally (not just in the else branch below) so the
+        # _retake_weak_cues call after this if/else always has it defined,
+        # including on the pre-synthesized-results path.
+        video_id = _extract_video_id(video_path, job)
         if pre_synthesized_results is not None:
             await emit("translating", 85, "Sử dụng giọng nói đã tổng hợp sẵn...")
             results = pre_synthesized_results
@@ -800,6 +997,20 @@ async def dub_video(
             single_voice_name = _job_scoped_voice_name(
                 voice, tts_engine, performance_plan, clone_voice
             )
+            performance_plan = _maybe_build_single_voice_plan(
+                performance_plan, content_mode, prosody_ctx, segments, single_voice_name
+            )
+
+            # Ensure all segments have their idx key set
+            for i, seg in enumerate(segments):
+                seg.setdefault("idx", i)
+
+            # Precompute/smooth loudness gains to ensure continuity
+            if prosody_ctx:
+                from app.prosody import precompute_segment_gains
+                precompute_segment_gains(prosody_ctx, segments, performance_plan)
+
+            _active_subs = getattr(job, "active_subprocesses", None)
             results = await synthesize_tts_parallel(
                 segments, translations, ffmpeg_exe, work_dir,
                 progress_callback=progress_callback,
@@ -810,14 +1021,18 @@ async def dub_video(
                 performance_plan=performance_plan,
                 translations_out=_auto_translations if auto_translate else None,
                 voice_name=single_voice_name,
+                video_id=video_id,
+                active_subprocesses=_active_subs,
             )
             if auto_translate and _auto_translations:
                 translations = _auto_translations
-
+ 
             # ─── Fit loop: dịch lại + re-TTS các câu nén quá trần (≤2 vòng) ───
             # Cần biết bản dịch cuối (không chạy ở chế độ auto_translate vì TTS
             # tự dịch streaming, không có list cố định để sửa).
             if refine_cb is not None and not auto_translate and translations:
+                default_rounds = 3 if is_cinematic_quality_enabled() else 2
+                max_rounds = int(os.environ.get("TTS_FIT_ROUNDS", str(default_rounds)))
                 results = await _refine_fit_loop(
                     results, segments, translations,
                     refine_cb=refine_cb,
@@ -827,6 +1042,9 @@ async def dub_video(
                     max_tempo=_effective_max_tempo,
                     performance_plan=performance_plan,
                     voice_name=single_voice_name,
+                    max_rounds=max_rounds,
+                    video_id=video_id,
+                    active_subprocesses=_active_subs,
                 )
 
         # ─── Phase 3: MultiTake — retake các cue điểm naturalness thấp ───
@@ -836,17 +1054,36 @@ async def dub_video(
             engine=tts_engine,
             prosody_ctx=prosody_ctx,
             max_tempo=_effective_max_tempo,
+            performance_plan=performance_plan,
             voice_name=single_voice_name,
+            video_id=video_id,
+            active_subprocesses=getattr(job, "active_subprocesses", None),
         )
+        # Feed per-cue TTS synth timing into the StageTimer (latency audit —
+        # gives p50/p95 per-line synth cost alongside the coarse stage marks).
+        # `results` is positionally indexed by segment (out[i] = res in
+        # synthesize_tts_parallel), so enumerate() gives the true cue index.
+        for _idx, _r in enumerate(results):
+            if _r and len(_r) > 4 and isinstance(_r[4], dict) and "synth_ms" in _r[4]:
+                _timer.add_synth_ms(_idx, _r[4]["synth_ms"])
         _mark("tts_done")
         if work_dir:
             quality_meta = _quality_event_meta_for_emit(work_dir, content_mode)
             if quality_meta:
-                quality_msg = (
-                    "TTS quality events recorded."
-                    if quality_meta.get("tts_quality_event_count")
-                    else "TTS quality summary ready."
-                )
+                fallback_n = quality_meta.get("tts_fallback_count") or 0
+                failed_n = quality_meta.get("tts_cue_failed_count") or 0
+                if fallback_n or failed_n:
+                    # Loud warning: the single-voice invariant was compromised
+                    # (edge_tts voice swap) or a cue was dropped entirely.
+                    quality_msg = (
+                        f"⚠️ CẢNH BÁO GIỌNG NÓI: {fallback_n} câu đổi sang giọng edge_tts "
+                        f"(khác giọng narrator), {failed_n} câu bỏ qua hoàn toàn — "
+                        f"xem tts_quality_events.jsonl."
+                    )
+                elif quality_meta.get("tts_quality_event_count"):
+                    quality_msg = "TTS quality events recorded."
+                else:
+                    quality_msg = "TTS quality summary ready."
                 await emit("dubbing", 86, quality_msg, quality_meta)
 
         # ─── QC + artifact điện ảnh (chỉ chế độ drama; fail-open) ───
@@ -983,15 +1220,19 @@ async def dub_video(
                 "-map", "0:v", "-map", "[a]",
                 "-c:v", "copy", "-y", _temp_merged,
             ]
-            await loop.run_in_executor(None, lambda: subprocess.run(cmd_main, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            await loop.run_in_executor(None, lambda: run_subprocess_tracked(
+                cmd_main, active_subprocesses=_active_subs,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ))
 
             # Step 2a: export overflow audio slice from dubbed track
             overflow_audio_seg = AudioSegment.from_file(temp_dubbed)[_video_dur_ms:]
             overflow_audio_seg.export(_temp_overflow_audio, format="wav")
 
             # Step 2b: extract last video frame, then create freeze-frame tail clip
-            await loop.run_in_executor(None, lambda: subprocess.run(
+            await loop.run_in_executor(None, lambda: run_subprocess_tracked(
                 [ffmpeg_exe, "-sseof", "-1", "-i", video_path, "-vframes", "1", "-y", _temp_last_frame],
+                active_subprocesses=_active_subs,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             ))
             cmd_tail = [
@@ -1004,7 +1245,10 @@ async def dub_video(
                 "-map", "0:v", "-map", "1:a",
                 "-y", _temp_tail,
             ]
-            await loop.run_in_executor(None, lambda: subprocess.run(cmd_tail, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            await loop.run_in_executor(None, lambda: run_subprocess_tracked(
+                cmd_tail, active_subprocesses=_active_subs,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ))
 
             # Step 3: concat main + tail
             with open(_temp_concat_list, "w") as _f:
@@ -1015,7 +1259,10 @@ async def dub_video(
                 "-i", _temp_concat_list,
                 "-c", "copy", "-y", output_path,
             ]
-            await loop.run_in_executor(None, lambda: subprocess.run(cmd_concat, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            await loop.run_in_executor(None, lambda: run_subprocess_tracked(
+                cmd_concat, active_subprocesses=_active_subs,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ))
 
             # Cleanup temp files
             for _tf in [_temp_merged, _temp_overflow_audio, _temp_last_frame, _temp_tail, _temp_concat_list]:
@@ -1033,7 +1280,10 @@ async def dub_video(
                 "-y", output_path,
             ]
             await loop.run_in_executor(
-                None, lambda: subprocess.run(cmd_merge, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                None, lambda: run_subprocess_tracked(
+                    cmd_merge, active_subprocesses=_active_subs,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
             )
         _mark("merged")
 
@@ -1128,6 +1378,11 @@ async def dub_video(
                     **_sub_meta,
                 },
             )
+            # Persist stage timings before cleanup wipes work_dir.
+            try:
+                _timer.persist(work_dir)
+            except Exception as _tm_err:
+                print(f"[TIMING] persist skipped: {_tm_err}", flush=True)
             if _owns_work_dir:
                 cleanup_run_dir(work_dir)
             return True

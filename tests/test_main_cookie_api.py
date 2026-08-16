@@ -68,7 +68,12 @@ def test_cookie_launch_browser_endpoint_returns_safe_status(monkeypatch):
     assert "secret" not in response.text
 
 
-def test_create_job_requires_cookie_ref_or_upload():
+def test_create_job_requires_cookie_ref_or_upload(monkeypatch, tmp_path):
+    # Isolate from any real cookies_udemy_shared.txt left on disk by actual
+    # extension-sync usage — without this the test's outcome depends on
+    # whatever happens to be in the real cookies/ dir on the dev machine.
+    monkeypatch.setattr(main, "COOKIES_DIR", str(tmp_path))
+    main.cookie_refs.clear()
     response = client.post(
         "/api/jobs",
         data={"url": "https://fpt.udemy.com/course/a/learn/lecture/1"},
@@ -78,7 +83,8 @@ def test_create_job_requires_cookie_ref_or_upload():
     assert "cookies" in response.json()["detail"].lower()
 
 
-def test_create_job_rejects_non_udemy_url():
+def test_create_job_rejects_non_udemy_url(monkeypatch):
+    monkeypatch.setenv("GENERIC_SOURCE", "0")
     response = client.post(
         "/api/jobs",
         data={"url": "https://example.com/course/a/learn/lecture/1"},
@@ -201,3 +207,213 @@ def test_download_file_rejects_windows_path_traversal(monkeypatch, tmp_path):
 
     assert response.status_code == 400
     assert "raw-cookie-secret" not in response.text
+
+
+def test_instagram_cookie_status_endpoint(monkeypatch):
+    class Status:
+        def to_public_dict(self):
+            return {
+                "cdp_available": True,
+                "udemy_tab_found": True, # Keep same field for dashboard compatibility
+                "message": "instagram-status-ok",
+            }
+
+    monkeypatch.setattr(main, "check_instagram_cdp_status", lambda: Status())
+
+    response = client.get("/api/cookies/instagram/status")
+    assert response.status_code == 200
+    assert response.json()["message"] == "instagram-status-ok"
+
+
+def test_instagram_cookie_export_endpoint(monkeypatch, tmp_path):
+    main.cookie_refs.clear()
+    monkeypatch.setattr(main, "COOKIES_DIR", str(tmp_path))
+
+    class Result:
+        cookie_ref = "ig-ref1"
+        filepath = str(tmp_path / "cookies_ig-ref1.txt")
+        user_agent = "IG-UA"
+
+        def to_public_dict(self):
+            return {
+                "cookie_ref": "ig-ref1",
+                "cookie_count": 5,
+                "domains": ["instagram.com"],
+            }
+
+    monkeypatch.setattr(main, "export_instagram_cookies", lambda output_dir: Result())
+
+    response = client.post("/api/cookies/instagram/export")
+    assert response.status_code == 200
+    assert response.json()["cookie_ref"] == "ig-ref1"
+    assert main.cookie_refs["ig-ref1"]["user_agent"] == "IG-UA"
+
+
+def test_instagram_cookie_launch_browser(monkeypatch):
+    class Result:
+        def to_public_dict(self):
+            return {
+                "cdp_available": True,
+                "udemy_tab_found": True,
+                "message": "instagram-browser-opened",
+            }
+
+    monkeypatch.setattr(main, "launch_instagram_debug_browser", lambda: Result())
+
+    response = client.post("/api/cookies/instagram/launch-browser")
+    assert response.status_code == 200
+    assert response.json()["message"] == "instagram-browser-opened"
+
+
+def test_instagram_create_job_requires_cookie(monkeypatch, tmp_path):
+    # Isolate from any real cookies_instagram_shared.txt left on disk by
+    # actual extension-sync usage (same reasoning as the Udemy test above).
+    monkeypatch.setattr(main, "COOKIES_DIR", str(tmp_path))
+    main.cookie_refs.clear()
+    response = client.post(
+        "/api/jobs",
+        data={"url": "https://www.instagram.com/reels/xyz/"},
+    )
+    assert response.status_code == 400
+    assert "cookies" in response.json()["detail"].lower()
+
+
+# ── /api/cookies/sync tests ──────────────────────────────────────────
+
+
+def test_sync_cookies_udemy(monkeypatch, tmp_path):
+    """Sync endpoint writes shared Netscape cookies for Udemy URLs."""
+    main.cookie_refs.clear()
+    monkeypatch.setattr(main, "COOKIES_DIR", str(tmp_path))
+
+    payload = {
+        "url": "https://fptsoft.udemy.com/course/some-course/",
+        "cookies": [
+            {
+                "domain": ".udemy.com",
+                "name": "access_token",
+                "value": "tok123",
+                "path": "/",
+                "secure": True,
+                "expirationDate": 1800000000,
+            },
+            {
+                "domain": ".udemy.com",
+                "name": "_pxhd",
+                "value": "px",
+                "path": "/",
+                "secure": False,
+                "expirationDate": 0,
+            },
+        ],
+    }
+    response = client.post("/api/cookies/sync", json=payload)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["platform"] == "udemy"
+    assert body["cookie_ref"] == "udemy_shared"
+    assert body["cookie_count"] == 2
+
+    # Verify file on disk
+    import os
+    cookie_file = os.path.join(str(tmp_path), "cookies_udemy_shared.txt")
+    assert os.path.exists(cookie_file)
+    content = open(cookie_file, encoding="utf-8").read()
+    assert "access_token" in content
+    assert "tok123" in content
+    assert "1800000000" in content
+
+    # Verify cookie_refs dict was updated
+    assert "udemy_shared" in main.cookie_refs
+
+
+def test_sync_cookies_instagram(monkeypatch, tmp_path):
+    """Sync endpoint correctly identifies Instagram URLs."""
+    main.cookie_refs.clear()
+    monkeypatch.setattr(main, "COOKIES_DIR", str(tmp_path))
+
+    payload = {
+        "url": "https://www.instagram.com/p/abc123/",
+        "cookies": [
+            {
+                "domain": ".instagram.com",
+                "name": "sessionid",
+                "value": "sid",
+                "path": "/",
+                "secure": True,
+                "expirationDate": 1800000000,
+            },
+        ],
+    }
+    response = client.post("/api/cookies/sync", json=payload)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["platform"] == "instagram"
+    assert body["cookie_ref"] == "instagram_shared"
+    assert body["cookie_count"] == 1
+
+
+def test_sync_cookies_empty_rejects():
+    """Sync endpoint rejects empty cookie list."""
+    payload = {"url": "https://fptsoft.udemy.com/", "cookies": []}
+    response = client.post("/api/cookies/sync", json=payload)
+    assert response.status_code == 400
+    assert "no cookies" in response.json()["detail"].lower()
+
+
+def test_sync_cookies_fallback_in_create_job(monkeypatch, tmp_path):
+    """create_job uses extension-synced shared cookies when no explicit cookie is provided."""
+    main.cookie_refs.clear()
+    monkeypatch.setattr(main, "COOKIES_DIR", str(tmp_path))
+
+    # First, sync cookies for Udemy
+    sync_payload = {
+        "url": "https://fptsoft.udemy.com/course/test/",
+        "cookies": [
+            {
+                "domain": ".udemy.com",
+                "name": "access_token",
+                "value": "tok_fallback",
+                "path": "/",
+                "secure": True,
+                "expirationDate": 1800000000,
+            },
+        ],
+    }
+    sync_resp = client.post("/api/cookies/sync", json=sync_payload)
+    assert sync_resp.status_code == 200
+
+    # Now create a job WITHOUT providing cookie_ref or cookie upload
+    response = client.post(
+        "/api/jobs",
+        data={"url": "https://fptsoft.udemy.com/course/python-bootcamp/learn/lecture/12345"},
+    )
+    # Should not fail with 400 anymore — the shared cookies will be used
+    assert response.status_code == 200
+    body = response.json()
+    assert "id" in body
+
+
+def test_sync_cookies_generic_url(monkeypatch, tmp_path):
+    """Sync endpoint handles unknown platform URLs as generic."""
+    main.cookie_refs.clear()
+    monkeypatch.setattr(main, "COOKIES_DIR", str(tmp_path))
+
+    payload = {
+        "url": "https://example.com/page",
+        "cookies": [
+            {
+                "domain": ".example.com",
+                "name": "session",
+                "value": "s123",
+                "path": "/",
+                "secure": False,
+                "expirationDate": 0,
+            },
+        ],
+    }
+    response = client.post("/api/cookies/sync", json=payload)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["platform"] == "generic"
+    assert body["cookie_ref"] == "generic_shared"

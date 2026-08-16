@@ -5,6 +5,7 @@
 cookies/
 *.cookies.txt
 cookies.txt
+sub_manual/
 
 # ─── Python ───
 __pycache__/
@@ -43,3 +44,9 @@ Thumbs.db
 .vibe/
 .notebook/
 _run_*.py
+
+# ─── Machine-specific hardware calibration (validation/benchmark_tts.py) ───
+validation/perf_profile.json
+
+# ─── Machine-specific TTS worker-count UI setting (POST /api/tts-settings) ───
+config/tts_settings.json

@@ -29,7 +29,7 @@ _ROOT_DIR = os.path.dirname(_APP_DIR)
 _ENV_PATH = os.path.join(_ROOT_DIR, ".env")
 
 _DEFAULT_API_VERSION = "2024-06-01"
-_DEFAULT_DEPLOYMENT = "gpt-5-mini"
+_DEFAULT_DEPLOYMENT = "gpt-4o-mini"
 _FALLBACK_DEPLOYMENT = "gpt-4o-mini"
 
 _MAX_RETRIES = 3
@@ -59,6 +59,8 @@ def _load_env() -> dict:
         "AZURE_OPENAI_API_KEY",
         "AZURE_OPENAI_API_VERSION",
         "AI_DEPLOYMENT",
+        "AZURE_DEPLOYMENT_NAME",
+        "AZURE_OPENAI_DEPLOYMENT_NAME",
     ):
         if os.environ.get(key):
             merged[key] = os.environ[key]
@@ -88,7 +90,12 @@ def _ensure_loaded() -> None:
                 api_key=api_key,
                 api_version=(env.get("AZURE_OPENAI_API_VERSION") or _DEFAULT_API_VERSION).strip(),
             )
-            _state["deployment"] = (env.get("AI_DEPLOYMENT") or _DEFAULT_DEPLOYMENT).strip()
+            _state["deployment"] = (
+                env.get("AI_DEPLOYMENT")
+                or env.get("AZURE_DEPLOYMENT_NAME")
+                or env.get("AZURE_OPENAI_DEPLOYMENT_NAME")
+                or _DEFAULT_DEPLOYMENT
+            ).strip()
             print(f"[AI] Sẵn sàng. Deployment chính: {_state['deployment']}", flush=True)
         except Exception as e:
             print(f"[AI] Không khởi tạo được client ({type(e).__name__}) — tắt chế độ AI.", flush=True)

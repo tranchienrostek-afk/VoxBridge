@@ -1,0 +1,366 @@
+from __future__ import annotations
+from dataclasses import dataclass, field
+import hashlib
+import os
+import re
+from typing import Callable, Optional
+from urllib.parse import urlparse, parse_qs, unquote
+
+@dataclass(frozen=True)
+class SourceProfile:
+    name: str
+    prefix: str
+    video_format: str
+    audio_format: str
+    cookies_required: bool
+    merge_mp4: bool
+    extra_args: tuple[str, ...] = ()
+    domain_matcher: Optional[Callable[[str], bool]] = None
+    id_extractor: Optional[Callable[[str], Optional[str]]] = None
+    url_rewriter: Optional[Callable[[str], str]] = None
+
+    def is_match(self, url: str) -> bool:
+        if self.domain_matcher:
+            return self.domain_matcher(url)
+        return False
+
+    def extract_id(self, url: str) -> Optional[str]:
+        if self.id_extractor:
+            return self.id_extractor(url)
+        return None
+
+    def rewrite_url(self, url: str) -> str:
+        if self.url_rewriter:
+            return self.url_rewriter(url)
+        return url
+
+
+# --- Format constants ---
+YOUTUBE_FORMAT = (
+    "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/"
+    "best[height<=720][ext=mp4]/best[ext=mp4]/best"
+)
+YOUTUBE_AUDIO_FORMAT = "bestaudio[abr<=70]/worstaudio[abr>=48]/bestaudio/18/best"
+
+UDEMY_FORMAT = "hls-2564/720p/best"
+UDEMY_AUDIO_FORMAT = "worstaudio/hls-audio*/worst"
+
+FACEBOOK_FORMAT = (
+    "bestvideo[height<=720][vcodec^=avc]+bestaudio/"
+    "bestvideo[height<=720]+bestaudio/best[height<=720]/best"
+)
+FACEBOOK_AUDIO_FORMAT = "bestaudio/worstaudio/worst"
+
+DEFAULT_WEB_FORMAT = FACEBOOK_FORMAT
+DEFAULT_AUDIO_FORMAT = FACEBOOK_AUDIO_FORMAT
+
+
+# --- Helper matchers & extractors ---
+def is_youtube_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in {"youtube.com", "youtu.be", "music.youtube.com"} or host.endswith(
+        (".youtube.com",)
+    )
+
+def extract_youtube_id(url: str) -> Optional[str]:
+    match = (
+        re.search(r"[?&]v=([A-Za-z0-9_-]{6,})", url)
+        or re.search(r"youtu\.be/([A-Za-z0-9_-]{6,})", url)
+        # Shorts use /shorts/<id> instead of ?v=<id> — same video, different
+        # player chrome. Missing this pattern doesn't break download (yt-dlp
+        # resolves the real id on its own), but it silently broke every
+        # caller that keys off OUR extract_id: live_sync's lecture_id /
+        # settings_hash / manifest matching, so a Shorts URL could never
+        # resolve to (or reuse) an existing dub.
+        or re.search(r"/shorts/([A-Za-z0-9_-]{6,})", url)
+    )
+    return match.group(1) if match else None
+
+
+def is_udemy_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        host = ""
+    return host.endswith(".udemy.com") or host == "udemy.com"
+
+def extract_udemy_id(url: str) -> Optional[str]:
+    match = re.search(r"/lecture/(\d+)", url)
+    return match.group(1) if match else None
+
+def rewrite_udemy_url(url: str) -> str:
+    pattern = r"(https?://[^/]+)/course/([^/]+)/learn/lecture/(\d+)"
+    match = re.search(pattern, url)
+    if match:
+        base_url, course_name, lecture_id = match.groups()
+        return f"{base_url}/{course_name}/learn/v4/t/lecture/{lecture_id}"
+    return url
+
+
+def is_facebook_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return (
+        host in {"facebook.com", "fb.watch", "fb.com"}
+        or host.endswith((".facebook.com", ".fb.com"))
+    )
+
+def extract_facebook_video_id(url: str) -> Optional[str]:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    v_list = parse_qs(parsed.query).get("v")
+    if v_list and v_list[0].isdigit():
+        return v_list[0]
+    m = re.search(r"/(?:reel|videos)/(\d+)", parsed.path or "")
+    if m:
+        return m.group(1)
+    return None
+
+
+def is_twitter_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in {"x.com", "twitter.com"} or host.endswith((".x.com", ".twitter.com"))
+
+def extract_twitter_id(url: str) -> Optional[str]:
+    try:
+        path = urlparse(url).path
+    except ValueError:
+        return None
+    match = re.search(r"/status/(\d+)", path)
+    return match.group(1) if match else None
+
+
+def is_instagram_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in {"instagram.com"} or host.endswith(".instagram.com")
+
+def extract_instagram_id(url: str) -> Optional[str]:
+    try:
+        path = urlparse(url).path
+    except ValueError:
+        return None
+    match = re.search(r"/(?:reels?|p|tv)/([A-Za-z0-9_-]+)", path)
+    return match.group(1) if match else None
+
+
+def is_linkedin_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in {"linkedin.com"} or host.endswith(".linkedin.com")
+
+def extract_linkedin_id(url: str) -> Optional[str]:
+    try:
+        path = urlparse(url).path
+    except ValueError:
+        return None
+    match = re.search(r"(?:ugcPost|activity)[-:](\d+)", path)
+    if match:
+        return match.group(1)
+    try:
+        query = urlparse(url).query
+        v_list = parse_qs(query)
+        for val in v_list.values():
+            if val and any(x in val[0] for x in ("ugcPost-", "activity-", "ugcPost:", "activity:")):
+                m = re.search(r"(?:ugcPost|activity)[-:](\d+)", val[0])
+                if m:
+                    return m.group(1)
+    except Exception:
+        pass
+    return None
+
+
+def _unwrap_linkedin_learning_share(url: str) -> str:
+    """Link share doanh nghiep `/learning-login/share?...&redirect=<encoded>`
+    -> URL khoa hoc thuc su nam trong tham so redirect (parse_qs da URL-decode)."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return url
+    if "/learning-login/" not in (parsed.path or ""):
+        return url
+    redirect_list = parse_qs(parsed.query).get("redirect")
+    if redirect_list and redirect_list[0].lower().startswith(("http://", "https://")):
+        # Chi chap nhan redirect ve chinh linkedin.com — chan URL share gia mao
+        # tro yt-dlp sang domain khac (open-redirect).
+        try:
+            target_host = (urlparse(redirect_list[0]).hostname or "").lower()
+        except ValueError:
+            return url
+        if target_host == "linkedin.com" or target_host.endswith(".linkedin.com"):
+            return redirect_list[0]
+    return url
+
+# LinkedIn Learning phuc vu cung mot bai duoi 2 dang URL: slug tran va slug
+# kem ma-so bai giang (>=6 chu so, vd "...-and-shell-33802895"). Bo duoi so nay
+# de 2 dang tro ve cung id/URL — nguong 6 chu so tranh nham slug that nhu
+# "part-2" hay "step-3".
+_LINKEDIN_LECTURE_NUM_SUFFIX = re.compile(r"-\d{6,}$")
+
+def _strip_linkedin_lecture_suffix(slug: str) -> str:
+    return _LINKEDIN_LECTURE_NUM_SUFFIX.sub("", slug or "")
+
+def is_linkedin_learning_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host != "linkedin.com" and not host.endswith(".linkedin.com"):
+        return False
+    path = parsed.path or ""
+    return path.startswith("/learning/") or path.startswith("/learning-login/")
+
+def extract_linkedin_learning_id(url: str) -> Optional[str]:
+    target = _unwrap_linkedin_learning_share(url)
+    try:
+        path = urlparse(target).path or ""
+    except ValueError:
+        return None
+    match = re.search(r"/learning/([^/?#]+)(?:/([^/?#]+))?", path)
+    if not match:
+        return None
+    course, lesson = match.group(1), match.group(2)
+    if lesson:
+        return f"{course}_{_strip_linkedin_lecture_suffix(lesson)}"
+    return course
+
+def rewrite_linkedin_learning_url(url: str) -> str:
+    return _unwrap_linkedin_learning_share(url)
+
+
+def is_generic_url(url: str) -> bool:
+    return url.lower().startswith(("http://", "https://"))
+
+
+def is_local_path_url(url: str) -> bool:
+    """True when `url` is actually a path to a video file already on disk."""
+    return not url.lower().startswith(("http://", "https://")) and os.path.isfile(url)
+
+
+# --- Registry profiles list ---
+REGISTRY: tuple[SourceProfile, ...] = (
+    SourceProfile(
+        name="youtube",
+        prefix="yt",
+        video_format=YOUTUBE_FORMAT,
+        audio_format=YOUTUBE_AUDIO_FORMAT,
+        cookies_required=False,
+        merge_mp4=True,
+        extra_args=("--extractor-args", "youtube:player-client=android"),
+        domain_matcher=is_youtube_url,
+        id_extractor=extract_youtube_id,
+    ),
+    SourceProfile(
+        name="udemy",
+        prefix="ud",
+        video_format=UDEMY_FORMAT,
+        audio_format=UDEMY_AUDIO_FORMAT,
+        cookies_required=True,
+        merge_mp4=False,
+        domain_matcher=is_udemy_url,
+        id_extractor=extract_udemy_id,
+        url_rewriter=rewrite_udemy_url,
+    ),
+    SourceProfile(
+        name="facebook",
+        prefix="fb",
+        video_format=FACEBOOK_FORMAT,
+        audio_format=FACEBOOK_AUDIO_FORMAT,
+        cookies_required=False,
+        merge_mp4=True,
+        domain_matcher=is_facebook_url,
+        id_extractor=extract_facebook_video_id,
+    ),
+    SourceProfile(
+        name="twitter",
+        prefix="tw",
+        video_format=DEFAULT_WEB_FORMAT,
+        audio_format=DEFAULT_AUDIO_FORMAT,
+        cookies_required=False,
+        merge_mp4=True,
+        domain_matcher=is_twitter_url,
+        id_extractor=extract_twitter_id,
+    ),
+    SourceProfile(
+        name="instagram",
+        prefix="ig",
+        video_format=DEFAULT_WEB_FORMAT,
+        audio_format=DEFAULT_AUDIO_FORMAT,
+        cookies_required=True,
+        merge_mp4=True,
+        domain_matcher=is_instagram_url,
+        id_extractor=extract_instagram_id,
+    ),
+    # Phai dung TRUOC "linkedin": ca hai cung match host linkedin.com,
+    # nhung /learning/ can cookies dang nhap (giong Udemy Business).
+    SourceProfile(
+        name="linkedin_learning",
+        prefix="lil",
+        video_format=DEFAULT_WEB_FORMAT,
+        audio_format=DEFAULT_AUDIO_FORMAT,
+        cookies_required=True,
+        merge_mp4=True,
+        # URL khoa hoc (khong co slug bai hoc) la playlist voi yt-dlp;
+        # gioi han 1 muc de khong keo ca khoa hoc ve nhu su co Udemy cu.
+        extra_args=("--playlist-items", "1"),
+        domain_matcher=is_linkedin_learning_url,
+        id_extractor=extract_linkedin_learning_id,
+        url_rewriter=rewrite_linkedin_learning_url,
+    ),
+    SourceProfile(
+        name="linkedin",
+        prefix="li",
+        video_format=DEFAULT_WEB_FORMAT,
+        audio_format=DEFAULT_AUDIO_FORMAT,
+        cookies_required=False,
+        merge_mp4=True,
+        domain_matcher=is_linkedin_url,
+        id_extractor=extract_linkedin_id,
+    ),
+    SourceProfile(
+        name="local",
+        prefix="lf",
+        video_format="",
+        audio_format="",
+        cookies_required=False,
+        merge_mp4=False,
+        domain_matcher=is_local_path_url,
+    ),
+    # Generic fallback must be the last item
+    SourceProfile(
+        name="generic",
+        prefix="h",
+        video_format=DEFAULT_WEB_FORMAT,
+        audio_format=DEFAULT_AUDIO_FORMAT,
+        cookies_required=False,
+        merge_mp4=True,
+        domain_matcher=is_generic_url,
+    ),
+)
+
+def resolve_profile(url: str, source: Optional[str] = None) -> SourceProfile:
+    if source:
+        source_clean = source.strip().lower()
+        for p in REGISTRY:
+            if p.name == source_clean:
+                return p
+    for p in REGISTRY:
+        if p.is_match(url):
+            return p
+    # Fallback to generic if it's a URL, or the last item
+    return REGISTRY[-1]

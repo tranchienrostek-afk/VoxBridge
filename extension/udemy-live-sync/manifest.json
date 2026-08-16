@@ -1,19 +1,37 @@
 {
   "manifest_version": 3,
-  "name": "Udemy Live Sync Companion",
-  "description": "Play local Vietnamese narration in sync with the Udemy lecture or YouTube video player.",
-  "version": "0.1.9",
-  "permissions": ["storage"],
+  "name": "Udemy, YouTube & Facebook Live Sync Companion",
+  "description": "Play local Vietnamese narration in sync with the Udemy, YouTube, Facebook, or LinkedIn Learning video player.",
+  "version": "0.5.5",
+  "permissions": ["storage", "activeTab", "scripting", "cookies"],
+  "action": {},
+  "background": {
+    "service_worker": "background.js"
+  },
   "host_permissions": [
     "https://*.udemy.com/*",
     "https://*.youtube.com/*",
     "https://youtu.be/*",
+    "https://*.facebook.com/*",
+    "https://*.x.com/*",
+    "https://*.twitter.com/*",
+    "https://*.instagram.com/*",
+    "https://*.linkedin.com/*",
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
   "content_scripts": [
     {
-      "matches": ["https://*.udemy.com/*", "https://*.youtube.com/*", "https://youtu.be/*"],
+      "matches": [
+        "https://*.udemy.com/*",
+        "https://*.youtube.com/*",
+        "https://youtu.be/*",
+        "https://*.facebook.com/*",
+        "https://*.x.com/*",
+        "https://*.twitter.com/*",
+        "https://*.instagram.com/*",
+        "https://*.linkedin.com/*"
+      ],
       "js": ["sync-controller.js", "content.js"],
       "css": ["panel.css"],
       "run_at": "document_idle"

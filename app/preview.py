@@ -5,7 +5,7 @@ import subprocess
 from typing import Optional, List, Dict, Any
 from pydub import AudioSegment
 
-from app.downloader import download_subtitles_only, is_youtube_url, rewrite_url
+from app.downloader import download_subtitles_only, is_youtube_url, is_facebook_url, rewrite_url
 from app.dub_helpers import parse_subtitle_file, translate_text_google, transcribe_audio, list_preset_voices, prepare_clone_reference, set_clone_voice
 from app.dubbing import synthesize_tts_parallel, _job_scoped_voice_name
 
@@ -162,7 +162,8 @@ async def init_preview_session(
     find_optimal: bool = False,
 ) -> Dict[str, Any]:
     os.makedirs(work_dir, exist_ok=True)
-    source = "youtube" if is_youtube_url(url) else "udemy"
+    from app.sources import resolve_profile
+    source = resolve_profile(url).name
 
     # Step 1: Try downloading subtitles
     sub_file = None
@@ -300,8 +301,9 @@ async def download_preview_audio(
     user_agent: Optional[str] = None,
     source: str = "youtube"
 ) -> Optional[str]:
-    is_youtube = source == "youtube" or is_youtube_url(url)
-    clean_url = url if is_youtube else rewrite_url(url)
+    from app.sources import resolve_profile
+    profile = resolve_profile(url, source)
+    clean_url = profile.rewrite_url(url)
     section_str = f"*{int(start_time)}-{int(end_time + 2)}"
 
     cmd = [
@@ -312,8 +314,8 @@ async def download_preview_audio(
         "--ffmpeg-location", os.path.dirname(FFMPEG_EXE),
         "-o", os.path.join(work_dir, "temp_full.%(ext)s")
     ]
-    if is_youtube:
-        cmd.extend(["--extractor-args", "youtube:player-client=android"])
+    if profile.extra_args:
+        cmd.extend(profile.extra_args)
     if user_agent:
         cmd.extend(["--user-agent", user_agent])
     if browser_name:

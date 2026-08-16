@@ -12,6 +12,13 @@ from app import learning_quiz, learning_store, live_sync
 router = APIRouter()
 
 
+def _safe_float(val) -> float:
+    try:
+        return float(val) if val is not None else 0.0
+    except (ValueError, TypeError):
+        return 0.0
+
+
 def _question_by_id(plan: dict[str, Any], question_id: str) -> dict[str, Any] | None:
     for question in plan.get("questions") or []:
         if str(question.get("id") or "") == question_id:
@@ -161,7 +168,7 @@ async def import_quiz_for_sync(sync_id: str, request: Request):
         )
 
     # Validate or override duration_seconds using the actual manifest duration
-    manifest_duration = float(manifest.get("duration_seconds") or 0.0)
+    manifest_duration = _safe_float(manifest.get("duration_seconds"))
     if manifest_duration > 0:
         body["duration_seconds"] = manifest_duration
 
@@ -201,7 +208,7 @@ async def import_quiz_general(request: Request, video_url: Optional[str] = None)
         )
 
     # Validate or override duration_seconds using the actual manifest duration
-    manifest_duration = float(manifest.get("duration_seconds") or 0.0)
+    manifest_duration = _safe_float(manifest.get("duration_seconds"))
     if manifest_duration > 0:
         body["duration_seconds"] = manifest_duration
 

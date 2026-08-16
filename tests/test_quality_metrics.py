@@ -360,3 +360,139 @@ class TestSuccessGates(unittest.TestCase):
         self.assertEqual(gates["decision"], "INSUFFICIENT_DATA")
         self.assertEqual(gates["translation_english_unchanged"]["status"], "N/A")
         self.assertEqual(gates["translation_missing"]["status"], "N/A")
+
+    def test_voice_drift_gate_na_without_tts_quality_events(self):
+        gates = self.check_gates(self._ok_metrics())
+        self.assertEqual(gates["voice_drift"]["status"], "N/A")
+        # voice_drift is warning-only — must never block an otherwise clean PASS.
+        self.assertEqual(gates["decision"], "PASS")
+
+    def test_voice_drift_gate_pass_when_zero_events(self):
+        metrics = self._ok_metrics()
+        metrics["tts_quality_events"] = {
+            "tts_quality_event_count": 0, "tts_fallback_count": 0,
+            "tts_retake_count": 0, "tts_cue_failed_count": 0,
+        }
+        gates = self.check_gates(metrics)
+        self.assertEqual(gates["voice_drift"]["status"], "PASS")
+        self.assertEqual(gates["decision"], "PASS")
+
+    def test_voice_drift_gate_warns_but_does_not_block_release(self):
+        metrics = self._ok_metrics()
+        metrics["tts_quality_events"] = {
+            "tts_quality_event_count": 2, "tts_fallback_count": 1,
+            "tts_retake_count": 0, "tts_cue_failed_count": 1,
+        }
+        gates = self.check_gates(metrics)
+        self.assertEqual(gates["voice_drift"]["status"], "WARN")
+        self.assertIn("note", gates["voice_drift"])
+        # Warning-only: must not flip an otherwise clean run to FAIL.
+        self.assertEqual(gates["decision"], "PASS")
+
+
+# ---------------------------------------------------------------------------
+# _measure_naturalness: voice_consistency + f0_continuity (Phase 3)
+# ---------------------------------------------------------------------------
+
+import numpy as np
+import soundfile as sf
+
+from app.quality_metrics import _measure_naturalness
+
+_NAT_SR = 24000
+
+
+def _tone(freq: float, duration_s: float, sr: int = _NAT_SR, amplitude: float = 0.4) -> np.ndarray:
+    t = np.arange(int(sr * duration_s)) / sr
+    return (amplitude * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+
+def _write_stem(path: str, cues_hz: list, cue_ms: int = 500, gap_ms: int = 100, sr: int = _NAT_SR) -> list:
+    """Write a WAV made of N back-to-back tones and return the cue_timeline
+    entries (idx/actual_audio_start_ms/end_ms/segment_start_ms/applied_tempo)
+    needed to slice each tone back out inside _measure_naturalness."""
+    chunks = []
+    cue_timeline = []
+    cursor_ms = 0
+    for i, freq in enumerate(cues_hz):
+        chunks.append(_tone(freq, cue_ms / 1000.0, sr=sr))
+        chunks.append(np.zeros(int(sr * gap_ms / 1000.0), dtype=np.float32))
+        cue_timeline.append({
+            "idx": i,
+            "is_non_speech": False,
+            "segment_start_ms": cursor_ms,
+            "actual_audio_start_ms": cursor_ms,
+            "actual_audio_end_ms": cursor_ms + cue_ms,
+            "wav_dur_ms": cue_ms,
+            "applied_tempo": 1.0,
+        })
+        cursor_ms += cue_ms + gap_ms
+    audio = np.concatenate(chunks)
+    sf.write(path, audio, sr)
+    return cue_timeline
+
+
+def test_measure_naturalness_voice_consistency_high_for_same_timbre(tmp_path):
+    orig_wav = str(tmp_path / "orig.wav")
+    vi_wav = str(tmp_path / "vi.wav")
+    cue_timeline = _write_stem(vi_wav, [150.0, 150.0, 150.0, 150.0])
+    _write_stem(orig_wav, [150.0, 150.0, 150.0, 150.0])
+
+    result = _measure_naturalness(cue_timeline, orig_wav, vi_wav)
+
+    assert result["status"] == "ok"
+    assert result["metrics"]["voice_consistency"] is not None
+    assert result["metrics"]["voice_consistency"] > 0.9
+    assert result["voice_consistency_outliers"] == []
+
+
+def test_measure_naturalness_voice_consistency_flags_outlier_cue(tmp_path):
+    orig_wav = str(tmp_path / "orig.wav")
+    vi_wav = str(tmp_path / "vi.wav")
+    # Cue 3 uses a very different tone — simulates an edge_tts voice swap
+    # slipping into an otherwise single-VieNeu-voiced video.
+    cue_timeline = _write_stem(vi_wav, [150.0, 150.0, 150.0, 900.0])
+    _write_stem(orig_wav, [150.0, 150.0, 150.0, 900.0])
+
+    result = _measure_naturalness(cue_timeline, orig_wav, vi_wav)
+
+    assert result["status"] == "ok"
+    assert 3 in result["voice_consistency_outliers"]
+
+
+def test_measure_naturalness_f0_continuity_high_for_stable_pitch(tmp_path):
+    orig_wav = str(tmp_path / "orig.wav")
+    vi_wav = str(tmp_path / "vi.wav")
+    cue_timeline = _write_stem(vi_wav, [150.0, 150.0, 150.0, 150.0])
+    _write_stem(orig_wav, [150.0, 150.0, 150.0, 150.0])
+
+    result = _measure_naturalness(cue_timeline, orig_wav, vi_wav)
+
+    assert result["metrics"]["f0_continuity"] is not None
+    assert result["metrics"]["f0_continuity"] > 0.9
+
+
+def test_measure_naturalness_f0_continuity_penalizes_pitch_jump(tmp_path):
+    orig_stable = str(tmp_path / "orig_stable.wav")
+    vi_stable = str(tmp_path / "vi_stable.wav")
+    stable_cues = _write_stem(vi_stable, [150.0, 150.0, 150.0, 150.0])
+    _write_stem(orig_stable, [150.0, 150.0, 150.0, 150.0])
+
+    orig_jumpy = str(tmp_path / "orig_jumpy.wav")
+    vi_jumpy = str(tmp_path / "vi_jumpy.wav")
+    # A full-octave jump (150Hz -> 300Hz) between adjacent cues.
+    jumpy_cues = _write_stem(vi_jumpy, [150.0, 150.0, 300.0, 300.0])
+    _write_stem(orig_jumpy, [150.0, 150.0, 300.0, 300.0])
+
+    stable = _measure_naturalness(stable_cues, orig_stable, vi_stable)
+    jumpy = _measure_naturalness(jumpy_cues, orig_jumpy, vi_jumpy)
+
+    assert jumpy["metrics"]["f0_continuity"] is not None
+    assert stable["metrics"]["f0_continuity"] is not None
+    assert jumpy["metrics"]["f0_continuity"] < stable["metrics"]["f0_continuity"]
+
+
+def test_measure_naturalness_status_unavailable_without_cue_timeline():
+    result = _measure_naturalness([], "orig.wav", "vi.wav")
+
+    assert result["status"] == "unavailable"

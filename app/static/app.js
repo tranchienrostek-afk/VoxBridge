@@ -22,6 +22,10 @@ const emphasisRange = $('emphasisRange');
 const emphasisLabel = $('emphasisLabel');
 const cloneVoiceCheck = $('cloneVoiceCheck');
 const voiceSelect = $('voiceSelect');
+const ttsWorkersSelect = $('ttsWorkersSelect');
+const ttsWorkersHint = $('ttsWorkersHint');
+const onnxThreadsSelect = $('onnxThreadsSelect');
+const onnxThreadsHint = $('onnxThreadsHint');
 const contentModeSelect = $('contentModeSelect');
 const aiAutoCheck = $('aiAutoCheck');
 const manualControls = $('manualControls');
@@ -29,10 +33,30 @@ const srtDownloadLink = $('srtDownloadLink');
 const liveSyncRebuildGroup = $('liveSyncRebuildGroup');
 const forceRebuildLiveSyncCheck = $('forceRebuildLiveSyncCheck');
 
+const urlSourceGroup = $('urlSourceGroup');
+const localVideoGroup = $('localVideoGroup');
+const localVideoInput = $('localVideoInput');
+const localVideoUploadArea = $('localVideoUploadArea');
+const localVideoFileText = $('localVideoFileText');
+const sourceModeUrlRadio = $('sourceModeUrlRadio');
+const sourceModeLocalRadio = $('sourceModeLocalRadio');
+const liveSyncOutputOption = document.querySelector('input[name="output_mode"][value="live_sync"]');
+
+const cookiePanel = $('cookiePanel');
 const cookieCheckBtn = $('cookieCheckBtn');
 const cookieLaunchBtn = $('cookieLaunchBtn');
 const cookieExportBtn = $('cookieExportBtn');
 const cookieStatus = $('cookieStatus');
+
+const udemyCookieHeader = $('udemyCookieHeader');
+const instagramCookieHeader = $('instagramCookieHeader');
+const instagramCookieCheckBtn = $('instagramCookieCheckBtn');
+const instagramCookieLaunchBtn = $('instagramCookieLaunchBtn');
+const instagramCookieExportBtn = $('instagramCookieExportBtn');
+const linkedinCookieHeader = $('linkedinCookieHeader');
+const linkedinCookieCheckBtn = $('linkedinCookieCheckBtn');
+const linkedinCookieLaunchBtn = $('linkedinCookieLaunchBtn');
+const linkedinCookieExportBtn = $('linkedinCookieExportBtn');
 
 const progressFill = $('progressFill');
 const progressPercent = $('progressPercent');
@@ -50,6 +74,14 @@ const submitTranslationBtn = $('submitTranslationBtn');
 const importQuizTranslationBtn = $('importQuizTranslationBtn');
 const importQuizTranslationInput = $('importQuizTranslationInput');
 const importQuizTranslationStatus = $('importQuizTranslationStatus');
+
+// Subtitle choice panel elements (shown when auto subtitle download fails)
+const subtitleChoicePanel = $('subtitleChoicePanel');
+const subtitleChoiceDownloadBtn = $('subtitleChoiceDownloadBtn');
+const subtitleChoicePickBtn = $('subtitleChoicePickBtn');
+const subtitleChoiceFileInput = $('subtitleChoiceFileInput');
+const subtitleChoiceFileStatus = $('subtitleChoiceFileStatus');
+const subtitleChoiceImportBtn = $('subtitleChoiceImportBtn');
 
 const videoPlayer = $('videoPlayer');
 const videoSource = $('videoSource');
@@ -160,6 +192,219 @@ async function loadVoices() {
     }
 }
 loadVoices();
+
+// Populate acronym pronunciation glossary panel from /api/acronym-glossary
+async function loadAcronymGlossary() {
+    try {
+        const res = await fetch('/api/acronym-glossary');
+        if (!res.ok) return;
+        const data = await res.json();
+        renderAcronymGlossary(data.glossary || []);
+    } catch (e) {
+        // fail-open: glossary panel stays empty
+    }
+}
+loadAcronymGlossary();
+
+function renderAcronymGlossary(glossary) {
+    const list = $('acronymGlossaryList');
+    if (!list) return;
+    list.innerHTML = '';
+
+    glossary.forEach(entry => {
+        const item = document.createElement('div');
+        item.className = 'audition-item';
+        const deleteBtnHtml = entry.is_custom ?
+            `<button type="button" class="btn-delete-acronym" data-acronym="${escapeHtml(entry.acronym)}">🗑️ Xóa</button>` : '';
+
+        item.innerHTML = `
+            <div class="audition-info">
+                <div class="audition-name">${escapeHtml(entry.acronym)} → ${escapeHtml(entry.phonetic)}</div>
+                <div class="audition-desc">${entry.is_custom ? 'Tùy chỉnh' : 'Mặc định'}</div>
+            </div>
+            <div class="audition-actions">
+                ${deleteBtnHtml}
+            </div>
+        `;
+
+        if (entry.is_custom) {
+            const btnDelete = item.querySelector('.btn-delete-acronym');
+            btnDelete.addEventListener('click', () => deleteAcronymGlossaryEntry(entry.acronym));
+        }
+
+        list.appendChild(item);
+    });
+}
+
+async function saveAcronymGlossaryEntry() {
+    const acronymInput = $('acronymGlossaryAcronym');
+    const phoneticInput = $('acronymGlossaryPhonetic');
+    if (!acronymInput || !phoneticInput) return;
+
+    const acronym = acronymInput.value.trim();
+    const phonetic = phoneticInput.value.trim();
+    if (!acronym || !phonetic) {
+        toast('Vui lòng nhập cả từ viết tắt và cách đọc.', 'warning');
+        return;
+    }
+
+    try {
+        const res = await fetch('/api/acronym-glossary/save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ acronym, phonetic })
+        });
+        if (!res.ok) {
+            const err = await res.json();
+            throw new Error(err.detail || 'Không thể lưu.');
+        }
+        acronymInput.value = '';
+        phoneticInput.value = '';
+        await loadAcronymGlossary();
+    } catch (err) {
+        toast(err.message || 'Lỗi khi lưu từ điển phiên âm.', 'error');
+    }
+}
+
+async function deleteAcronymGlossaryEntry(acronym) {
+    if (!confirm(`Bạn có chắc muốn xóa phiên âm tùy chỉnh cho '${acronym}'?`)) return;
+
+    try {
+        const res = await fetch('/api/acronym-glossary/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ acronym })
+        });
+        if (!res.ok) {
+            const err = await res.json();
+            throw new Error(err.detail || 'Không thể xóa.');
+        }
+        await loadAcronymGlossary();
+    } catch (err) {
+        toast(err.message || 'Lỗi khi xóa.', 'error');
+    }
+}
+
+const btnSaveAcronymGlossary = $('btnSaveAcronymGlossary');
+if (btnSaveAcronymGlossary) {
+    btnSaveAcronymGlossary.addEventListener('click', saveAcronymGlossaryEntry);
+}
+
+// Pick the first candidate that exists in `options`, falling back to the last (highest) option.
+// Needed because a persisted setting (e.g. saved_workers) can fall outside the currently
+// RAM-safe options list, and setting <select>.value to a non-existent option is a silent no-op
+// that leaves the dropdown showing nothing selected.
+function pickSelectValue(options, ...candidates) {
+    for (const c of candidates) {
+        if (options.includes(c)) return c;
+    }
+    return options[options.length - 1];
+}
+
+// Populate the server-wide VieNeu worker-count and ONNX thread settings from /api/tts-settings.
+async function loadTtsSettings() {
+    if (!ttsWorkersSelect) return;
+    try {
+        const res = await fetch('/api/tts-settings');
+        if (!res.ok) return;
+        const data = await res.json();
+
+        // 1. Populate workers dropdown
+        ttsWorkersSelect.innerHTML = '';
+        (data.options || [1]).forEach(n => {
+            const opt = document.createElement('option');
+            opt.value = String(n);
+            opt.textContent = n === 1 ? '1 worker (an toàn nhất)' : `${n} workers (nhanh hơn, tốn thêm RAM)`;
+            ttsWorkersSelect.appendChild(opt);
+        });
+        const workerOptions = data.options || [1];
+        ttsWorkersSelect.value = String(pickSelectValue(workerOptions, data.saved_workers, data.effective_workers, 1));
+
+        if (data.env_override_active) {
+            ttsWorkersSelect.disabled = true;
+            if (ttsWorkersHint) {
+                ttsWorkersHint.textContent = `Đang bị ghi đè bởi biến môi trường VIENEU_WORKERS (hiệu lực: ${data.effective_workers}). Cài đặt UI bị bỏ qua.`;
+            }
+        } else if (ttsWorkersHint) {
+            ttsWorkersHint.textContent = `Tối đa ${data.max_safe_workers} worker theo RAM hiện tại của máy chủ. Áp dụng cho toàn bộ server (không riêng video này).`;
+        }
+
+        // 2. Populate ONNX threads dropdown
+        if (onnxThreadsSelect) {
+            onnxThreadsSelect.innerHTML = '';
+            (data.onnx_threads_options || [1, 2, 4]).forEach(n => {
+                const opt = document.createElement('option');
+                opt.value = String(n);
+                opt.textContent = `${n} thread(s) per worker`;
+                onnxThreadsSelect.appendChild(opt);
+            });
+            const onnxThreadsOptions = data.onnx_threads_options || [1, 2, 4];
+            onnxThreadsSelect.value = String(pickSelectValue(onnxThreadsOptions, data.saved_onnx_threads, data.effective_onnx_threads, 1));
+
+            if (data.env_onnx_threads_override_active) {
+                onnxThreadsSelect.disabled = true;
+                if (onnxThreadsHint) {
+                    onnxThreadsHint.textContent = `Đang bị ghi đè bởi biến môi trường VIENEU_ONNX_THREADS (hiệu lực: ${data.effective_onnx_threads}). Cài đặt UI bị bỏ qua.`;
+                }
+            } else if (onnxThreadsHint) {
+                onnxThreadsHint.textContent = `Số luồng xử lý CPU của mỗi session ONNX. Áp dụng cho toàn bộ server.`;
+            }
+        }
+    } catch (e) {
+        // fail-open: leave the dropdowns showing "Đang tải..."
+    }
+}
+loadTtsSettings();
+
+if (ttsWorkersSelect) {
+    ttsWorkersSelect.addEventListener('change', async () => {
+        const workers = ttsWorkersSelect.value;
+        try {
+            const res = await fetch('/api/tts-settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: `workers=${encodeURIComponent(workers)}`,
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                if (ttsWorkersHint) ttsWorkersHint.textContent = data.detail || 'Lỗi khi lưu cài đặt.';
+                return;
+            }
+            if (ttsWorkersHint) {
+                ttsWorkersHint.textContent = data.applies_immediately
+                    ? `Đã lưu ${workers} worker(s) — áp dụng cho video tiếp theo.`
+                    : `Đã lưu ${workers} worker(s) — cần khởi động lại server để áp dụng (pool VieNeu đã được tải).`;
+            }
+        } catch (e) {
+            if (ttsWorkersHint) ttsWorkersHint.textContent = 'Lỗi khi lưu cài đặt.';
+        }
+    });
+}
+
+if (onnxThreadsSelect) {
+    onnxThreadsSelect.addEventListener('change', async () => {
+        const threads = onnxThreadsSelect.value;
+        try {
+            const res = await fetch('/api/tts-settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: `onnx_threads=${encodeURIComponent(threads)}`,
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                if (onnxThreadsHint) onnxThreadsHint.textContent = data.detail || 'Lỗi khi lưu cài đặt.';
+                return;
+            }
+            if (onnxThreadsHint) {
+                onnxThreadsHint.textContent = data.applies_immediately
+                    ? `Đã lưu ${threads} thread(s) — áp dụng cho video tiếp theo.`
+                    : `Đã lưu ${threads} thread(s) — cần khởi động lại server để áp dụng (pool VieNeu đã được tải).`;
+            }
+        } catch (e) {
+            if (onnxThreadsHint) onnxThreadsHint.textContent = 'Lỗi khi lưu cài đặt.';
+        }
+    });
+}
 
 // ── Subtitle Section ───────────────────────────────────────────────────────
 const subtitleModeSelect = $('subtitleModeSelect');
@@ -294,6 +539,12 @@ if (multiVoiceCastCheckbox && dramaCastingSubOptions) {
 let currentCookieRef = null;
 let currentJobId = null;
 let currentSyncId = null;
+// Module-level so resetToForm() (called by cancel/new-job/retry) can always
+// close whatever SSE connection is currently open — startSSE() used to keep
+// this as a function-local const, so canceling never closed it, and a
+// leftover 'complete' event for the just-canceled job could still fire and
+// snap the UI back to the error screen right after the user returned to the form.
+let activeEvtSource = null;
 
 function setCookieStatus(message, type = 'idle') {
     cookieStatus.textContent = message;
@@ -399,6 +650,196 @@ async function exportCookies() {
     }
 }
 
+async function checkInstagramCookieStatus() {
+    if (!instagramCookieCheckBtn) return;
+    instagramCookieCheckBtn.disabled = true;
+    setCookieStatus('Đang kiểm tra trình duyệt local cho Instagram...', 'loading');
+
+    try {
+        const response = await fetch('/api/cookies/instagram/status');
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Không kiểm tra được trình duyệt.');
+        }
+
+        if (data.udemy_tab_found) {
+            setCookieStatus(data.message || 'Đã thấy tab Instagram.', 'success');
+        } else if (data.cdp_available) {
+            setCookieStatus(data.message || 'Chưa thấy tab Instagram trong browser debug.', 'warning');
+        } else {
+            setCookieStatus(data.message || 'Chưa thấy browser debug tại 127.0.0.1:9222.', 'warning');
+        }
+    } catch (err) {
+        setCookieStatus(err.message, 'error');
+    } finally {
+        instagramCookieCheckBtn.disabled = false;
+    }
+}
+
+async function launchInstagramCookieBrowser(showLoading = true) {
+    if (!instagramCookieLaunchBtn) return;
+    instagramCookieLaunchBtn.disabled = true;
+    if (showLoading) {
+        setCookieStatus('Đang mở Edge helper tại instagram.com...', 'loading');
+    }
+
+    try {
+        const response = await fetch('/api/cookies/instagram/launch-browser', { method: 'POST' });
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Không mở được Edge helper.');
+        }
+
+        const type = data.udemy_tab_found ? 'success' : 'warning';
+        setCookieStatus(data.message || 'Đã mở Edge helper. Đăng nhập Instagram rồi bấm Tạo cookies.txt.', type);
+        return data;
+    } finally {
+        instagramCookieLaunchBtn.disabled = false;
+    }
+}
+
+async function exportInstagramCookies() {
+    if (!instagramCookieExportBtn) return;
+    instagramCookieExportBtn.disabled = true;
+    setCookieStatus('Đang tạo cookies.txt từ phiên đăng nhập Instagram...', 'loading');
+
+    try {
+        const response = await fetch('/api/cookies/instagram/export', { method: 'POST' });
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Không tạo được cookies.txt.');
+        }
+
+        cookiesInput.value = '';
+        fileUploadArea.classList.remove('has-file');
+
+        if (data.has_access_token === false) {
+            currentCookieRef = null;
+            fileText.textContent = 'Cookies chưa đăng nhập (thiếu sessionid)';
+            setCookieStatus(
+                data.message || 'Cookies thiếu sessionid — bạn chưa đăng nhập trong cửa sổ Edge helper. Hãy đăng nhập instagram.com trong CHÍNH cửa sổ đó rồi bấm "Tạo cookies.txt" lại.',
+                'warning',
+            );
+            return;
+        }
+
+        currentCookieRef = data.cookie_ref;
+        fileText.textContent = `Đã tạo cookies.txt (${data.cookie_count} cookies)`;
+        const domains = Array.isArray(data.domains) ? data.domains.join(', ') : 'Instagram';
+        setCookieStatus(`✅ Sẵn sàng — đã đăng nhập. Dùng phiên ${domains}. Nội dung cookie không hiển thị trên dashboard.`, 'success');
+    } catch (err) {
+        currentCookieRef = null;
+        if (shouldOpenBrowserHelper(err.message)) {
+            try {
+                const helper = await launchInstagramCookieBrowser(false);
+                setCookieStatus(`${helper.message} Khi tab Instagram đã đăng nhập xong, bấm Tạo cookies.txt lại.`, 'warning');
+            } catch (helperErr) {
+                setCookieStatus(`${err.message} ${helperErr.message}`, 'error');
+            }
+        } else {
+            setCookieStatus(err.message, 'error');
+        }
+    } finally {
+        instagramCookieExportBtn.disabled = false;
+    }
+}
+
+
+async function checkLinkedinCookieStatus() {
+    if (!linkedinCookieCheckBtn) return;
+    linkedinCookieCheckBtn.disabled = true;
+    setCookieStatus('Đang kiểm tra trình duyệt local cho LinkedIn...', 'loading');
+
+    try {
+        const response = await fetch('/api/cookies/linkedin/status');
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Không kiểm tra được trình duyệt.');
+        }
+
+        if (data.udemy_tab_found) {
+            setCookieStatus(data.message || 'Đã thấy tab LinkedIn.', 'success');
+        } else if (data.cdp_available) {
+            setCookieStatus(data.message || 'Chưa thấy tab LinkedIn trong browser debug.', 'warning');
+        } else {
+            setCookieStatus(data.message || 'Chưa thấy browser debug tại 127.0.0.1:9222.', 'warning');
+        }
+    } catch (err) {
+        setCookieStatus(err.message, 'error');
+    } finally {
+        linkedinCookieCheckBtn.disabled = false;
+    }
+}
+
+async function launchLinkedinCookieBrowser(showLoading = true) {
+    if (!linkedinCookieLaunchBtn) return;
+    linkedinCookieLaunchBtn.disabled = true;
+    if (showLoading) {
+        setCookieStatus('Đang mở Edge helper tại linkedin.com/learning...', 'loading');
+    }
+
+    try {
+        const response = await fetch('/api/cookies/linkedin/launch-browser', { method: 'POST' });
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Không mở được Edge helper.');
+        }
+
+        const type = data.udemy_tab_found ? 'success' : 'warning';
+        setCookieStatus(data.message || 'Đã mở Edge helper. Đăng nhập LinkedIn rồi bấm Tạo cookies.txt.', type);
+        return data;
+    } finally {
+        linkedinCookieLaunchBtn.disabled = false;
+    }
+}
+
+async function exportLinkedinCookies() {
+    if (!linkedinCookieExportBtn) return;
+    linkedinCookieExportBtn.disabled = true;
+    setCookieStatus('Đang tạo cookies.txt từ phiên đăng nhập LinkedIn...', 'loading');
+
+    try {
+        const response = await fetch('/api/cookies/linkedin/export', { method: 'POST' });
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Không tạo được cookies.txt.');
+        }
+
+        cookiesInput.value = '';
+        fileUploadArea.classList.remove('has-file');
+
+        if (data.has_access_token === false) {
+            currentCookieRef = null;
+            fileText.textContent = 'Cookies chưa đăng nhập (thiếu li_at)';
+            setCookieStatus(
+                data.message || 'Cookies thiếu li_at — bạn chưa đăng nhập trong cửa sổ Edge helper. Hãy đăng nhập linkedin.com trong CHÍNH cửa sổ đó rồi bấm "Tạo cookies.txt" lại.',
+                'warning',
+            );
+            return;
+        }
+
+        currentCookieRef = data.cookie_ref;
+        fileText.textContent = `Đã tạo cookies.txt (${data.cookie_count} cookies)`;
+        const domains = Array.isArray(data.domains) ? data.domains.join(', ') : 'LinkedIn';
+        setCookieStatus(`✅ Sẵn sàng — đã đăng nhập. Dùng phiên ${domains}. Nội dung cookie không hiển thị trên dashboard.`, 'success');
+    } catch (err) {
+        currentCookieRef = null;
+        if (shouldOpenBrowserHelper(err.message)) {
+            try {
+                const helper = await launchLinkedinCookieBrowser(false);
+                setCookieStatus(`${helper.message} Khi tab LinkedIn đã đăng nhập xong, bấm Tạo cookies.txt lại.`, 'warning');
+            } catch (helperErr) {
+                setCookieStatus(`${err.message} ${helperErr.message}`, 'error');
+            }
+        } else {
+            setCookieStatus(err.message, 'error');
+        }
+    } finally {
+        linkedinCookieExportBtn.disabled = false;
+    }
+}
+
+
 fileUploadArea.addEventListener('click', () => cookiesInput.click());
 
 fileUploadArea.addEventListener('dragover', (e) => {
@@ -430,6 +871,26 @@ cookieCheckBtn.addEventListener('click', checkCookieStatus);
 cookieLaunchBtn.addEventListener('click', () => launchCookieBrowser());
 cookieExportBtn.addEventListener('click', exportCookies);
 
+if (instagramCookieCheckBtn) {
+    instagramCookieCheckBtn.addEventListener('click', checkInstagramCookieStatus);
+}
+if (instagramCookieLaunchBtn) {
+    instagramCookieLaunchBtn.addEventListener('click', () => launchInstagramCookieBrowser());
+}
+if (instagramCookieExportBtn) {
+    instagramCookieExportBtn.addEventListener('click', exportInstagramCookies);
+}
+
+if (linkedinCookieCheckBtn) {
+    linkedinCookieCheckBtn.addEventListener('click', checkLinkedinCookieStatus);
+}
+if (linkedinCookieLaunchBtn) {
+    linkedinCookieLaunchBtn.addEventListener('click', () => launchLinkedinCookieBrowser());
+}
+if (linkedinCookieExportBtn) {
+    linkedinCookieExportBtn.addEventListener('click', exportLinkedinCookies);
+}
+
 function setOutputMode(mode) {
     const option = document.querySelector(`input[name="output_mode"][value="${mode}"]`);
     if (!option) return;
@@ -445,12 +906,133 @@ function autoSelectOutputModeForUrl(value) {
     }
 }
 
-// YouTube links don't need cookies — hint the user.
+const liveSyncOutputRadio = $('liveSyncOutputRadio');
+const liveSyncOutputOptionLabel = $('liveSyncOutputOptionLabel');
+
+function isLocalSourceMode() {
+    return !!(sourceModeLocalRadio && sourceModeLocalRadio.checked);
+}
+
+function applySourceMode() {
+    const isLocal = isLocalSourceMode();
+
+    if (urlSourceGroup) urlSourceGroup.classList.toggle('hidden', isLocal);
+    if (localVideoGroup) localVideoGroup.classList.toggle('hidden', !isLocal);
+    if (cookiePanel) cookiePanel.classList.toggle('hidden', isLocal);
+
+    // Live sync needs a real browser tab + extension watching playback -
+    // doesn't apply to a file already on disk. Force plain video output.
+    if (liveSyncOutputOptionLabel) liveSyncOutputOptionLabel.classList.toggle('hidden', isLocal);
+    if (liveSyncOutputRadio) liveSyncOutputRadio.disabled = isLocal;
+    if (isLocal) {
+        setOutputMode('video');
+        setCookieStatus('File trên máy — không cần cookies.', 'success');
+    } else if (urlInput.value.trim()) {
+        urlInput.dispatchEvent(new Event('input'));
+    } else {
+        setCookieStatus('Chưa kiểm tra phiên đăng nhập.', 'idle');
+    }
+}
+
+if (sourceModeUrlRadio) sourceModeUrlRadio.addEventListener('change', applySourceMode);
+if (sourceModeLocalRadio) sourceModeLocalRadio.addEventListener('change', applySourceMode);
+
+function onLocalVideoSelected(file) {
+    if (localVideoFileText) {
+        localVideoFileText.textContent = `Đã chọn ${file.name} (${(file.size / 1024 / 1024).toFixed(1)} MB)`;
+    }
+    if (localVideoUploadArea) localVideoUploadArea.classList.add('has-file');
+}
+
+if (localVideoUploadArea && localVideoInput) {
+    localVideoUploadArea.addEventListener('click', () => localVideoInput.click());
+
+    localVideoUploadArea.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        localVideoUploadArea.classList.add('dragover');
+    });
+
+    localVideoUploadArea.addEventListener('dragleave', () => {
+        localVideoUploadArea.classList.remove('dragover');
+    });
+
+    localVideoUploadArea.addEventListener('drop', (e) => {
+        e.preventDefault();
+        localVideoUploadArea.classList.remove('dragover');
+        const files = e.dataTransfer.files;
+        if (files.length > 0) {
+            localVideoInput.files = files;
+            onLocalVideoSelected(files[0]);
+        }
+    });
+
+    localVideoInput.addEventListener('change', () => {
+        if (localVideoInput.files.length > 0) {
+            onLocalVideoSelected(localVideoInput.files[0]);
+        }
+    });
+}
+
+// YouTube/Facebook links don't need cookies — hint the user.
 const isYoutubeLink = (v) => /(^|\.)youtube\.com\//i.test(v) || /(^|\.)youtu\.be\//i.test(v);
+const isFacebookLink = (v) => /(^|\.)facebook\.com\//i.test(v) || /(^|\.)fb\.watch\//i.test(v) || /(^|\.)fb\.com\//i.test(v);
+const isInstagramLink = (v) => /(^|\.)instagram\.com\//i.test(v);
+const isLinkedInLearningLink = (v) => /(^|\.)linkedin\.com\/learning(-login)?\//i.test(v);
+
+// Hỏi server xem cookies gần nhất của platform còn dùng được không.
+// Nếu còn — backend sẽ tự tái dùng khi tạo job, nên báo user khỏi tạo lại.
+let latestCookieCheckToken = 0;
+async function applyLatestCookieStatus(platform, label) {
+    const token = ++latestCookieCheckToken;
+    try {
+        const response = await fetch(`/api/cookies/latest/${platform}`);
+        if (!response.ok) return;
+        const data = await response.json();
+        if (token !== latestCookieCheckToken) return; // user đã đổi URL, bỏ kết quả cũ
+        if (data.usable) {
+            const until = data.expires_at
+                ? ` (còn hạn đến ${new Date(data.expires_at * 1000).toLocaleDateString('vi-VN')})`
+                : '';
+            setCookieStatus(`✅ Sẽ tự dùng lại cookies ${label} gần nhất${until} — không cần tạo lại.`, 'success');
+        } else if (data.reason === 'expired') {
+            setCookieStatus(`Cookies ${label} gần nhất đã hết hạn — cần tạo cookies.txt hoặc đăng nhập lại.`, 'warning');
+        }
+    } catch (_err) {
+        // giữ nguyên status hiện tại nếu không kiểm tra được
+    }
+}
+
 urlInput.addEventListener('input', () => {
     autoSelectOutputModeForUrl(urlInput.value);
-    if (isYoutubeLink(urlInput.value.trim())) {
-        setCookieStatus('Link YouTube — không cần cookies. Bấm "Bắt đầu Dịch Video" là chạy.', 'success');
+    const url = urlInput.value.trim();
+
+    if (isInstagramLink(url)) {
+        if (udemyCookieHeader) udemyCookieHeader.classList.add('hidden');
+        if (linkedinCookieHeader) linkedinCookieHeader.classList.add('hidden');
+        if (instagramCookieHeader) instagramCookieHeader.classList.remove('hidden');
+        setCookieStatus('Cần tạo cookies.txt cho Instagram hoặc upload file cookies.txt.', 'warning');
+        applyLatestCookieStatus('instagram', 'Instagram');
+    } else if (isLinkedInLearningLink(url)) {
+        if (udemyCookieHeader) udemyCookieHeader.classList.add('hidden');
+        if (instagramCookieHeader) instagramCookieHeader.classList.add('hidden');
+        if (linkedinCookieHeader) linkedinCookieHeader.classList.remove('hidden');
+        setCookieStatus('Cần tạo cookies.txt cho LinkedIn Learning hoặc upload file cookies.txt.', 'warning');
+        applyLatestCookieStatus('linkedin', 'LinkedIn');
+    } else {
+        if (instagramCookieHeader) instagramCookieHeader.classList.add('hidden');
+        if (linkedinCookieHeader) linkedinCookieHeader.classList.add('hidden');
+        if (udemyCookieHeader) udemyCookieHeader.classList.remove('hidden');
+
+        if (isYoutubeLink(url)) {
+            setCookieStatus('Link YouTube — không cần cookies. Bấm "Bắt đầu Dịch Video" là chạy.', 'success');
+        } else if (isFacebookLink(url)) {
+            setCookieStatus('Link Facebook — video công khai không cần cookies. Video riêng tư cần upload cookies.txt của Facebook.', 'success');
+        } else if (isUdemyLink(url)) {
+            setCookieStatus('Chưa kiểm tra phiên đăng nhập.', 'idle');
+            applyLatestCookieStatus('udemy', 'Udemy');
+        } else {
+            setCookieStatus('Chưa kiểm tra phiên đăng nhập.', 'idle');
+        }
     }
 });
 
@@ -464,15 +1046,28 @@ function onFileSelected(file) {
 dubForm.addEventListener('submit', async (e) => {
     e.preventDefault();
 
-    const url = urlInput.value.trim();
-    if (!url) return;
+    const isLocal = isLocalSourceMode();
+    const url = isLocal ? '' : urlInput.value.trim();
+
+    if (isLocal) {
+        if (!localVideoInput || localVideoInput.files.length === 0) {
+            showError('Hãy chọn file video trên máy.');
+            return;
+        }
+    } else if (!url) {
+        return;
+    }
 
     const formData = new FormData();
-    formData.append('url', url);
-    if (cookiesInput.files.length > 0) {
-        formData.append('cookies', cookiesInput.files[0]);
-    } else if (currentCookieRef) {
-        formData.append('cookie_ref', currentCookieRef);
+    if (isLocal) {
+        formData.append('local_video', localVideoInput.files[0]);
+    } else {
+        formData.append('url', url);
+        if (cookiesInput.files.length > 0) {
+            formData.append('cookies', cookiesInput.files[0]);
+        } else if (currentCookieRef) {
+            formData.append('cookie_ref', currentCookieRef);
+        }
     }
 
     // AI Auto checkbox
@@ -594,6 +1189,7 @@ dubForm.addEventListener('submit', async (e) => {
                 await loadCourseDetail(selectedCourseId);
             }
             if (coursesCard) {
+                if (window.uiShell) window.uiShell.goTo('courses');
                 coursesCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
             }
             return;
@@ -612,7 +1208,14 @@ dubForm.addEventListener('submit', async (e) => {
 });
 
 function startSSE(jobId) {
+    // Defensive: a prior stream should already be closed by resetToForm(),
+    // but never leave two connections open if this is somehow called again
+    // for a new job before that happens.
+    if (activeEvtSource) {
+        activeEvtSource.close();
+    }
     const evtSource = new EventSource(`/api/jobs/${jobId}/stream`);
+    activeEvtSource = evtSource;
 
     evtSource.addEventListener('progress', (e) => {
         const data = JSON.parse(e.data);
@@ -622,6 +1225,7 @@ function startSSE(jobId) {
     evtSource.addEventListener('complete', (e) => {
         const data = JSON.parse(e.data);
         evtSource.close();
+        if (activeEvtSource === evtSource) activeEvtSource = null;
         updateProgress(data);
         clearActiveJob();
 
@@ -670,6 +1274,11 @@ function updateProgress(data) {
     // Show translation panel when awaiting_translation (chỉ cho non-AI jobs).
     if (status === 'awaiting_translation' && data.transcript_en && !data.ai_auto) {
         showTranslationPanel(data.transcript_en);
+    }
+
+    // Show subtitle choice panel when automatic subtitle download failed.
+    if (status === 'awaiting_subtitle_choice') {
+        subtitleChoicePanel.classList.remove('hidden');
     }
 
     // Show voice cast review panel when awaiting_cast_review
@@ -807,6 +1416,62 @@ submitTranslationBtn.addEventListener('click', async () => {
     }
 });
 
+let subtitleChoiceFile = null;
+
+subtitleChoicePickBtn.addEventListener('click', () => subtitleChoiceFileInput.click());
+
+subtitleChoiceFileInput.addEventListener('change', () => {
+    const file = subtitleChoiceFileInput.files[0] || null;
+    subtitleChoiceFile = file;
+    subtitleChoiceFileStatus.textContent = file ? file.name : 'Chưa có tệp nào được chọn';
+    subtitleChoiceImportBtn.disabled = !file;
+});
+
+subtitleChoiceDownloadBtn.addEventListener('click', async () => {
+    if (!currentJobId) return;
+    subtitleChoiceDownloadBtn.disabled = true;
+    try {
+        const formData = new FormData();
+        formData.append('choice', 'download_video');
+        const response = await fetch(`/api/jobs/${currentJobId}/subtitle-choice`, {
+            method: 'POST',
+            body: formData,
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || 'Lỗi gửi lựa chọn');
+        subtitleChoicePanel.classList.add('hidden');
+        addTerminalLine(new Date().toLocaleTimeString('vi-VN'), '✅ Đang tải video để nhận diện giọng nói...', 'success');
+    } catch (err) {
+        addTerminalLine(new Date().toLocaleTimeString('vi-VN'), `❌ ${err.message}`, 'error');
+    } finally {
+        subtitleChoiceDownloadBtn.disabled = false;
+    }
+});
+
+subtitleChoiceImportBtn.addEventListener('click', async () => {
+    if (!currentJobId || !subtitleChoiceFile) return;
+    subtitleChoiceImportBtn.disabled = true;
+    subtitleChoiceImportBtn.querySelector('.btn-text').textContent = 'Đang import...';
+    try {
+        const formData = new FormData();
+        formData.append('choice', 'manual_import');
+        formData.append('file', subtitleChoiceFile);
+        const response = await fetch(`/api/jobs/${currentJobId}/subtitle-choice`, {
+            method: 'POST',
+            body: formData,
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || 'Lỗi import phụ đề');
+        subtitleChoicePanel.classList.add('hidden');
+        addTerminalLine(new Date().toLocaleTimeString('vi-VN'), '✅ Đã import phụ đề thủ công, tiếp tục pipeline...', 'success');
+    } catch (err) {
+        addTerminalLine(new Date().toLocaleTimeString('vi-VN'), `❌ ${err.message}`, 'error');
+    } finally {
+        subtitleChoiceImportBtn.disabled = false;
+        subtitleChoiceImportBtn.querySelector('.btn-text').textContent = 'Import & tiếp tục';
+    }
+});
+
 // ─── Screen management ───
 
 function showProgress() {
@@ -820,6 +1485,10 @@ function showProgress() {
 
     translationPanel.classList.add('hidden');
     translationTextarea.value = '';
+    subtitleChoicePanel.classList.add('hidden');
+    subtitleChoiceFile = null;
+    subtitleChoiceFileStatus.textContent = 'Chưa có tệp nào được chọn';
+    subtitleChoiceImportBtn.disabled = true;
 
     const voiceCastPanel = $('voiceCastPanel');
     if (voiceCastPanel) voiceCastPanel.classList.add('hidden');
@@ -954,6 +1623,16 @@ if (copyLiveSyncIdBtn) {
 }
 
 function resetToForm() {
+    // Close any SSE stream still open for whatever job we're navigating away
+    // from — otherwise a late 'complete' event for that job (e.g. the
+    // near-immediate one the backend sends right after a cancel request)
+    // would still fire on the abandoned listener and snap the UI back to
+    // the result/error card moments after the user already returned here.
+    if (activeEvtSource) {
+        activeEvtSource.close();
+        activeEvtSource = null;
+    }
+
     const container = document.querySelector('.container');
     if (container) container.classList.remove('wide-container');
 
@@ -991,9 +1670,19 @@ if (cancelJobBtn) {
         const jobIdToCancel = currentJobId;
         resetToForm();
 
-        // Call cancel API in the background
+        // Call cancel API in the background. The user already navigated
+        // back to the form (resetToForm() above), so there's no UI left to
+        // show a result in — just log so failures are still diagnosable.
         try {
-            await fetch(`/api/jobs/${jobIdToCancel}/cancel`, { method: 'POST' });
+            const res = await fetch(`/api/jobs/${jobIdToCancel}/cancel`, { method: 'POST' });
+            if (!res.ok) {
+                console.error(`Cancel request failed: HTTP ${res.status}`);
+            } else {
+                const data = await res.json().catch(() => null);
+                if (data && data.status === 'inactive') {
+                    console.log(`Job ${jobIdToCancel} was already finished when cancel was requested.`);
+                }
+            }
         } catch (err) {
             console.error("Lỗi khi gửi yêu cầu hủy job:", err);
         }
@@ -1051,6 +1740,7 @@ function renderCourses(courses) {
             <td class="course-actions">
                 <button type="button" class="btn-ghost course-action-btn" data-course-action="detail" data-course-id="${escapeHtml(courseId)}">Chi tiet</button>
                 <button type="button" class="btn-secondary course-action-btn" data-course-action="resume" data-course-id="${escapeHtml(courseId)}" ${resumeDisabled ? 'disabled' : ''}>Resume</button>
+                <button type="button" class="btn-secondary course-action-btn" data-course-action="cancel" data-course-id="${escapeHtml(courseId)}" ${status !== 'running' ? 'disabled' : ''}>Hủy</button>
             </td>
         `;
         if (selectedCourseId && selectedCourseId === courseId) {
@@ -1095,12 +1785,19 @@ function renderRecentJobs(jobsList) {
         const interruptedNote = interrupted
             ? '<br><small class="course-error-text">Bi gian doan (server da khoi dong lai)</small>'
             : '';
-        let actionBtn = '';
+        const actionBtns = [];
         if (interrupted) {
-            actionBtn = `<button type="button" class="btn-secondary job-action-btn" data-job-action="redo" data-job-id="${escapeHtml(job.id)}">Lam lai</button>`;
+            actionBtns.push(`<button type="button" class="btn-secondary job-action-btn" data-job-action="redo" data-job-id="${escapeHtml(job.id)}">Lam lai</button>`);
         } else if (isLive) {
-            actionBtn = `<button type="button" class="btn-ghost job-action-btn" data-job-action="reconnect" data-job-id="${escapeHtml(job.id)}">Xem tien trinh</button>`;
+            actionBtns.push(`<button type="button" class="btn-ghost job-action-btn" data-job-action="reconnect" data-job-id="${escapeHtml(job.id)}">Xem tien trinh</button>`);
         }
+        if (badgeStatus === 'done' && job.output_file) {
+            actionBtns.push(`<button type="button" class="btn-secondary job-action-btn" data-job-action="view" data-job-id="${escapeHtml(job.id)}">▶️ Xem lại</button>`);
+        }
+        if (!isLive) {
+            actionBtns.push(`<button type="button" class="btn-delete-job job-action-btn" data-job-action="delete" data-job-id="${escapeHtml(job.id)}">🗑️ Xóa</button>`);
+        }
+        const actionBtn = actionBtns.join(' ');
         row.innerHTML = `
             <td><small>${escapeHtml(job.url || '')}</small>${interruptedNote}</td>
             <td>${courseStatusBadge(badgeStatus)}<br><small>${escapeHtml(job.message || '')}</small></td>
@@ -1136,7 +1833,7 @@ async function redoJob(jobId) {
 
         const settings = snapshot.settings || {};
         const formData = new FormData();
-        formData.append('url', snapshot.url);
+        formData.append('url', snapshot.source_url || snapshot.url);
         formData.append('use_cache', 'on');
         formData.append('output_mode', settings.output_mode || 'video');
         if (settings.tts_engine) formData.append('tts_engine', settings.tts_engine);
@@ -1165,6 +1862,42 @@ async function redoJob(jobId) {
     }
 }
 
+async function viewJobAgain(jobId) {
+    try {
+        const response = await fetch(`/api/jobs/history/${encodeURIComponent(jobId)}`);
+        const snapshot = await response.json();
+        if (!response.ok) {
+            throw new Error(snapshot.detail || 'Khong lay duoc thong tin job');
+        }
+        showResult(snapshot);
+        if (window.uiShell) window.uiShell.goTo('workspace');
+        if (resultCard) resultCard.scrollIntoView({ behavior: 'smooth' });
+    } catch (err) {
+        showError(err.message);
+    }
+}
+
+async function deleteJobHistory(jobId) {
+    if (!confirm('Ban co chac muon xoa job nay? Toan bo du lieu input/output lien quan se bi xoa vinh vien.')) return;
+
+    try {
+        const response = await fetch(`/api/jobs/history/${encodeURIComponent(jobId)}/delete`, { method: 'POST' });
+        const payload = await response.json();
+        if (!response.ok) {
+            throw new Error(payload.detail || 'Khong xoa duoc job');
+        }
+        if (currentJobId === jobId) {
+            currentJobId = null;
+            clearActiveJob();
+            resultCard.classList.add('hidden');
+            formCard.classList.remove('hidden');
+        }
+        await loadRecentJobs();
+    } catch (err) {
+        toast(err.message || 'Loi khi xoa job.', 'error');
+    }
+}
+
 if (recentJobsTableBody) {
     recentJobsTableBody.addEventListener('click', (event) => {
         const button = event.target.closest('[data-job-action]');
@@ -1177,6 +1910,10 @@ if (recentJobsTableBody) {
             saveActiveJob(jobId);
             showProgress();
             startSSE(jobId);
+        } else if (button.dataset.jobAction === 'view') {
+            viewJobAgain(jobId);
+        } else if (button.dataset.jobAction === 'delete') {
+            deleteJobHistory(jobId);
         }
     });
 }
@@ -1269,7 +2006,7 @@ if (importQuizBtn && importQuizInput) {
             // Filter for live_sync jobs with a sync_id
             const liveSyncJobs = (data.jobs || []).filter(j => j.output_mode === 'live_sync' && j.live_sync && j.live_sync.sync_id);
             if (liveSyncJobs.length === 0) {
-                alert("❌ Không tìm thấy video nào đã được dịch. Vui lòng dịch video trước khi nhập câu hỏi.");
+                toast("❌ Không tìm thấy video nào đã được dịch. Vui lòng dịch video trước khi nhập câu hỏi.", 'warning');
                 return;
             }
 
@@ -1290,22 +2027,22 @@ if (importQuizBtn && importQuizInput) {
             });
 
             // Show modal
-            modal.style.display = 'flex';
+            modal.classList.remove('hidden');
         } catch (err) {
-            alert(`❌ Lỗi: ${err.message}`);
+            toast(`❌ Lỗi: ${err.message}`, 'error');
         }
     });
 
     if (cancelBtn) {
         cancelBtn.addEventListener('click', () => {
-            modal.style.display = 'none';
+            modal.classList.add('hidden');
         });
     }
 
     if (confirmBtn) {
         confirmBtn.addEventListener('click', () => {
             selectedSyncIdForImport = select.value;
-            modal.style.display = 'none';
+            modal.classList.add('hidden');
             if (selectedSyncIdForImport) {
                 importQuizInput.value = '';
                 importQuizInput.click();
@@ -1338,10 +2075,10 @@ if (importQuizBtn && importQuizInput) {
                 if (!response.ok) {
                     throw new Error(result.detail || 'Lỗi kiểm tra tính hợp lệ của bộ câu hỏi');
                 }
-                alert(`✅ Import thành công bộ câu hỏi cho sync_id: ${result.plan.sync_id} (${result.plan.question_count} câu hỏi).`);
+                toast(`✅ Import thành công bộ câu hỏi cho sync_id: ${result.plan.sync_id} (${result.plan.question_count} câu hỏi).`, 'success');
                 loadLearningScores();
             } catch (err) {
-                alert(`❌ Lỗi import: ${err.message}`);
+                toast(`❌ Lỗi import: ${err.message}`, 'error');
             }
         };
         reader.readAsText(file);
@@ -1498,6 +2235,24 @@ async function resumeSelectedCourse(courseId = selectedCourseId) {
     }
 }
 
+async function cancelSelectedCourseBatch(courseId) {
+    if (!courseId) return;
+    const targetCourseId = String(courseId);
+    try {
+        const response = await fetch(`/api/courses/${encodeURIComponent(targetCourseId)}/batch/cancel`, {
+            method: 'POST',
+        });
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Khong huy duoc tien trinh khoa hoc');
+        }
+        setCourseResumeStatus(data.message || 'Da gui yeu cau huy.', 'success');
+        await loadCourses();
+    } catch (err) {
+        setCourseResumeStatus(err.message, 'error');
+    }
+}
+
 if (coursesTableBody) {
     coursesTableBody.addEventListener('click', (event) => {
         const button = event.target.closest('[data-course-action]');
@@ -1507,6 +2262,8 @@ if (coursesTableBody) {
             loadCourseDetail(courseId);
         } else if (button.dataset.courseAction === 'resume') {
             resumeSelectedCourse(courseId);
+        } else if (button.dataset.courseAction === 'cancel') {
+            cancelSelectedCourseBatch(courseId);
         }
     });
 }
@@ -1770,7 +2527,7 @@ function debouncedInitPreview(url) {
 }
 
 const isUdemyLink = (v) => /(^|\.)udemy\.com\//i.test(v);
-const isValidLink = (v) => isYoutubeLink(v) || isUdemyLink(v);
+const isValidLink = (v) => isYoutubeLink(v) || isUdemyLink(v) || isFacebookLink(v) || isInstagramLink(v);
 
 // Add event listener to urlInput
 urlInput.addEventListener('input', () => {
@@ -1988,7 +2745,7 @@ async function auditionVoice(voiceName, isClone, clickedButton) {
         await audio.play();
 
     } catch (err) {
-        alert(err.message || 'Lỗi khi tạo audio thử giọng.');
+        toast(err.message || 'Lỗi khi tạo audio thử giọng.', 'error');
         clickedButton.textContent = 'Thử lại';
         clickedButton.disabled = false;
         currentAuditionPlayingBtn = null;
@@ -2077,7 +2834,7 @@ if (btnStartExtractor) {
         const name = extractorName.value.trim();
         
         if (!url || !name) {
-            alert('Vui lòng điền đầy đủ Link YouTube và Tên giọng nói.');
+            toast('Vui lòng điền đầy đủ Link YouTube và Tên giọng nói.', 'warning');
             return;
         }
 
@@ -2163,7 +2920,7 @@ if (btnStartExtractor) {
             else if (step === 3) updateStepState('step-encode', 'error');
             else if (step === 4) updateStepState('step-preview', 'error');
 
-            alert(err.message || 'Lỗi khi trích xuất giọng nói.');
+            toast(err.message || 'Lỗi khi trích xuất giọng nói.', 'error');
         }
     });
 }
@@ -2222,12 +2979,12 @@ if (btnSaveExtractor) {
                 voiceSelect.value = name;
             }
 
-            alert(`Đã lưu giọng nói '${name}' thành công và cấu hình cho dự án!`);
+            toast(`Đã lưu giọng nói '${name}' thành công và cấu hình cho dự án!`, 'success');
 
         } catch (err) {
             btnSaveExtractor.disabled = false;
             btnSaveExtractor.textContent = 'Lưu vào thư viện';
-            alert(err.message || 'Lỗi khi lưu giọng nói.');
+            toast(err.message || 'Lỗi khi lưu giọng nói.', 'error');
         }
     });
 }
@@ -2253,8 +3010,14 @@ async function deleteCustomVoice(voiceName) {
         // Re-render Audition Grid if it's open
         renderPresetVoicesAudition();
         
-        alert(`Đã xóa giọng '${voiceName}' thành công.`);
+        toast(`Đã xóa giọng '${voiceName}' thành công.`, 'success');
     } catch (err) {
-        alert(err.message || 'Lỗi khi xóa giọng nói.');
+        toast(err.message || 'Lỗi khi xóa giọng nói.', 'error');
     }
+}
+
+// ── Toast bridge: ui.js cung cấp window.__toast; fallback alert nếu shell chưa load ──
+function toast(msg, type) {
+    if (window.__toast) window.__toast(msg, type);
+    else alert(msg);
 }

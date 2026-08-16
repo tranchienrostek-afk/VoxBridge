@@ -12,9 +12,14 @@ services:
     environment:
       - WHISPER_MODEL=small
       # VieNeu TTS parallel pool. Default backend is an in-process thread pool
-      # (best on memory-bandwidth-bound CPUs, ~1.1 GB RAM per worker engine).
-      # Tune workers to fit the container's CPU + RAM (≈1.1 GB each).
-      - VIENEU_WORKERS=4
+      # (best on memory-bandwidth-bound CPUs). Shared-session mode (default
+      # on, VIENEU_SHARED_SESSIONS=1) runs one physical ONNX engine (~1.1 GB
+      # total, not per worker) cloned into several lock-independent virtual
+      # workers, so autoscale is RAM-safe here without a hardcoded worker
+      # count that could bypass the WinError-1455 guard on smaller hosts.
+      - VIENEU_AUTOSCALE=1
+      # - VIENEU_WORKERS=4     # only set this to hard-pin a count and bypass autoscale
+      # - VIENEU_VIRTUAL_WORKERS=6  # override the shared-session virtual worker count directly
       # - VIENEU_POOL=thread   # default; set to "process" only with ample RAM/cores
       # - VIENEU_VOICE=Ngọc Linh
     # Give the pool room: ~1.1 GB/worker + Whisper. Adjust to your host.

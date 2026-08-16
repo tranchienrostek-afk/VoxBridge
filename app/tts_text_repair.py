@@ -15,9 +15,25 @@ from typing import Optional
 # Rule-based normalizer
 # ---------------------------------------------------------------------------
 
-_SPECIAL_CHARS = re.compile(r"[©®™→←↑↓★♪♫▶◀•·…°±×÷≤≥≠≈∞∑∏√∫∂]")
+_SPECIAL_CHARS = re.compile(r"[©®™→←↑↓★♪♫▶◀•·…°±×÷≤≥≠≈∞∑∏√∫∂<>]")
 _MARKDOWN = re.compile(r"[*_`#~]")
 _ACRONYM = re.compile(r"\b([A-Z]{2,8})\b")
+
+
+def apply_acronym_glossary(text: str, glossary: dict) -> str:
+    """Replace whole-word acronym matches (case-sensitive) with a
+    user-customized Vietnamese phonetic reading, e.g. "AI" -> "êi ai".
+
+    Must run BEFORE normalize_for_tts's _ACRONYM hyphenation step: once an
+    acronym is replaced by its (lowercase, spaced) phonetic reading, it no
+    longer matches `_ACRONYM`'s all-caps pattern, so anything NOT in
+    *glossary* still falls through to the old letter-by-letter hyphenation
+    unchanged.
+    """
+    if not glossary or not text:
+        return text
+    pattern = re.compile(r"\b(" + "|".join(re.escape(k) for k in glossary) + r")\b")
+    return pattern.sub(lambda m: glossary[m.group(1)], text)
 _EMOTION_TAG = re.compile(r"^\s*\[[a-zA-Z_]+\]\s*")
 _WHITESPACE = re.compile(r"\s+")
 _DIGITS = re.compile(r"\b\d+(?:[.,]\d+)*\b")

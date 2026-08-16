@@ -17,7 +17,7 @@ import os
 import re
 import math
 import subprocess
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 
 import numpy as np
 import soundfile as sf
@@ -262,7 +262,7 @@ def _measure_naturalness(
     if not cue_timeline:
         return {"status": "unavailable", "reason": "thiếu cue_timeline"}
 
-    from app.prosody import energy_envelope, speech_bounds
+    from app.prosody import energy_envelope, speech_bounds, estimate_f0_median, spectral_profile_vector
 
     stems_ok = os.path.exists(orig_wav) and os.path.exists(vi_wav)
     en_data: Optional[np.ndarray] = None
@@ -288,6 +288,8 @@ def _measure_naturalness(
         "pause_match": 0.14,
         "isochrony": 0.14,
         "sync_cost": 0.12,
+        "voice_consistency": 0.08,
+        "f0_continuity": 0.06,
         "tone_health": 0.06,
         "mix_intelligibility": 0.04,
     }
@@ -299,6 +301,11 @@ def _measure_naturalness(
     tone_health_vals: List[float] = []
     mix_intel_vals: List[float] = []
     per_cue: List[dict] = []
+    # voice_consistency / f0_continuity: computed on the VI stem only (they
+    # measure whether the DUBBED narrator stays the same speaker/pitch across
+    # cues, independent of how well it tracks the English original).
+    f0_by_idx: List[Tuple[Any, float]] = []
+    spectral_by_idx: List[Tuple[Any, np.ndarray]] = []
 
     for cue in cue_timeline:
         if cue.get("is_non_speech", False):
@@ -384,6 +391,16 @@ def _measure_naturalness(
                         mi = float(np.clip(mi, 0.0, 1.0))
                         mix_intel_vals.append(mi)
                         cue_r["mix_intelligibility"] = round(mi, 3)
+
+                # voice_consistency / f0_continuity: VI-only, no EN dependency.
+                if len(vi_sl) >= 256:
+                    f0 = estimate_f0_median(vi_sl, sr_vi)
+                    if f0 is not None:
+                        f0_by_idx.append((cue["idx"], f0))
+                        cue_r["f0_hz"] = round(f0, 1)
+                    spec_vec = spectral_profile_vector(vi_sl, sr_vi)
+                    if spec_vec is not None:
+                        spectral_by_idx.append((cue["idx"], spec_vec))
             except Exception as exc2:
                 print(f"[WARN] naturalness cue {cue.get('idx')}: {exc2}", flush=True)
 
@@ -392,11 +409,51 @@ def _measure_naturalness(
     def _avg(vals: list) -> Optional[float]:
         return float(np.mean(vals)) if vals else None
 
+    # f0_continuity: penalize big pitch jumps between ADJACENT cues (by cue
+    # order, not audio position) — a sudden multi-semitone jump reads as an
+    # unnatural persona flicker even when each cue's pitch is individually
+    # plausible.
+    f0_continuity_val: Optional[float] = None
+    if len(f0_by_idx) >= 2:
+        f0_sorted = sorted(f0_by_idx, key=lambda pair: pair[0])
+        jump_scores = []
+        for (_, f0_a), (_, f0_b) in zip(f0_sorted, f0_sorted[1:]):
+            if f0_a > 0 and f0_b > 0:
+                jump_semitones = abs(12.0 * math.log2(f0_b / f0_a))
+                jump_scores.append(float(np.clip(1.0 - jump_semitones / 12.0, 0.0, 1.0)))
+        f0_continuity_val = _avg(jump_scores)
+
+    # voice_consistency: cosine similarity of each cue's spectral-shape vector
+    # to the video-wide median vector. Low similarity flags a probable
+    # voice/timbre swap (e.g. an edge_tts fallback cue in an otherwise
+    # VieNeu-voiced video) — the direct measuring stick for the "1 video = 1
+    # giọng" invariant.
+    voice_consistency_val: Optional[float] = None
+    voice_consistency_outliers: List[Any] = []
+    if len(spectral_by_idx) >= 2:
+        matrix = np.stack([vec for _, vec in spectral_by_idx])
+        median_vec = np.median(matrix, axis=0)
+        median_norm = float(np.linalg.norm(median_vec))
+        sims: List[float] = []
+        for _cue_idx, vec in spectral_by_idx:
+            vec_norm = float(np.linalg.norm(vec))
+            if median_norm < 1e-8 or vec_norm < 1e-8:
+                sims.append(0.0)
+            else:
+                sims.append(float(np.dot(vec, median_vec) / (vec_norm * median_norm)))
+        voice_consistency_val = float(np.clip(np.mean(sims), 0.0, 1.0))
+        outlier_thresh = voice_consistency_val - 0.15
+        voice_consistency_outliers = [
+            cue_idx for (cue_idx, _vec), sim in zip(spectral_by_idx, sims) if sim < outlier_thresh
+        ]
+
     metric_vals = {
         "rhythm_sync": _avg(rhythm_vals),
         "pause_match": _avg(pause_vals),
         "isochrony": _avg(isochrony_vals),
         "sync_cost": _avg(sync_cost_vals),
+        "voice_consistency": voice_consistency_val,
+        "f0_continuity": f0_continuity_val,
         "tone_health": _avg(tone_health_vals),
         "mix_intelligibility": _avg(mix_intel_vals),
     }
@@ -418,6 +475,13 @@ def _measure_naturalness(
         warnings.append(f"rhythm_sync={metric_vals['rhythm_sync']:.2f}: nhịp VI khác xa EN gốc")
     if metric_vals["sync_cost"] is not None and metric_vals["sync_cost"] < 0.7:
         warnings.append(f"sync_cost={metric_vals['sync_cost']:.2f}: audio đặt lệch nhiều so với gốc")
+    if metric_vals["voice_consistency"] is not None and metric_vals["voice_consistency"] < 0.85:
+        warnings.append(
+            f"voice_consistency={metric_vals['voice_consistency']:.2f}: "
+            f"{len(voice_consistency_outliers)} câu có timbre lệch khỏi giọng chung — có thể lẫn giọng"
+        )
+    if metric_vals["f0_continuity"] is not None and metric_vals["f0_continuity"] < 0.7:
+        warnings.append(f"f0_continuity={metric_vals['f0_continuity']:.2f}: cao độ nhảy mạnh giữa các câu liền kề")
 
     if score >= 0.82:
         level = "ok"
@@ -434,6 +498,7 @@ def _measure_naturalness(
         "per_cue": per_cue,
         "warnings": warnings,
         "stems_used": stems_ok,
+        "voice_consistency_outliers": voice_consistency_outliers,
     }
 
 

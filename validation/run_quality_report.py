@@ -178,6 +178,27 @@ def check_success_gates(metrics: Dict[str, Any]) -> Dict[str, Any]:
     else:
         gates["naturalness"] = {"status": "N/A", "value": "N/A", "target": "≥ 0.70"}
 
+    # Voice-drift warning (Phase 1) — số câu bị đổi sang giọng edge_tts hoặc bỏ
+    # qua hoàn toàn, đọc từ tts_quality_events.jsonl. WARNING-ONLY, NGOÀI
+    # CORE_GATES (không block release) nhưng cảnh báo TO vì vi phạm nguyên tắc
+    # "1 video = 1 giọng narrator".
+    tts_events = metrics.get("tts_quality_events", {})
+    fallback_n = tts_events.get("tts_fallback_count")
+    failed_n = tts_events.get("tts_cue_failed_count")
+    if fallback_n is not None:
+        drift_n = fallback_n + (failed_n or 0)
+        gates["voice_drift"] = {
+            "status": "PASS" if drift_n == 0 else "WARN",
+            "value": f"{fallback_n} đổi giọng edge_tts / {failed_n or 0} câu bỏ qua",
+            "target": "0 câu đổi giọng, 0 câu bỏ qua",
+        }
+        if drift_n:
+            gates["voice_drift"]["note"] = (
+                "⚠️ WARNING-ONLY — không block release, nhưng vi phạm nguyên tắc 1 giọng narrator"
+            )
+    else:
+        gates["voice_drift"] = {"status": "N/A", "value": "N/A", "target": "0 câu đổi giọng, 0 câu bỏ qua"}
+
     # Overall Release Decision
     # PASS chỉ khi TẤT CẢ gate cốt lõi được đo thật VÀ đạt.
     # Gate cốt lõi N/A → INSUFFICIENT_DATA (không bao giờ PASS từ dữ liệu rỗng).
@@ -633,7 +654,12 @@ def main():
         whisper_model=args.whisper_model,
         run_wer=args.wer
     )
-    
+
+    # Voice-drift summary (Phase 1): đếm câu đổi giọng edge_tts / bỏ qua hoàn
+    # toàn từ tts_quality_events.jsonl trong run_dir.
+    from app.dub_helpers import summarize_tts_quality_events
+    metrics["tts_quality_events"] = summarize_tts_quality_events(run_dir)
+
     # Kiểm tra cổng chất lượng
     gates = check_success_gates(metrics)
     
@@ -675,6 +701,11 @@ def main():
     print(f" - Translation Missing: {gates['translation_missing']['value']} (Status: {gates['translation_missing']['status']})")
     nat_gate = gates.get("naturalness", {})
     print(f" - Naturalness Score: {nat_gate.get('value', 'N/A')} (WARNING-ONLY, không block)")
+    drift_gate = gates.get("voice_drift", {})
+    if drift_gate.get("status") == "WARN":
+        print(f" - ⚠️ VOICE DRIFT: {drift_gate.get('value', 'N/A')} — {drift_gate.get('note', '')}")
+    else:
+        print(f" - Voice Drift: {drift_gate.get('value', 'N/A')} (Status: {drift_gate.get('status')})")
     print("==================================================")
     print(f"[*] JSON report saved to: {json_path}")
     print(f"[*] HTML report saved to: {html_path}")

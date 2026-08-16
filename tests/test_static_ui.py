@@ -143,6 +143,7 @@ def test_recent_jobs_dashboard_lists_and_can_redo_interrupted_jobs():
     assert "data-job-action" in script
     assert "'Bi gian doan (server da khoi dong lai)'" in script or "Bi gian doan (server da khoi dong lai)" in script
     assert "formData.append('use_cache', 'on')" in script
+    assert "formData.append('url', snapshot.source_url || snapshot.url)" in script
 
 
 def test_learning_scores_dashboard_is_wired():
