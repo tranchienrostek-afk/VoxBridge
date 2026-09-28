@@ -602,12 +602,14 @@ def _wav_of(path, duration_ms, frame_rate=24000):
     AudioSegment.silent(duration=duration_ms, frame_rate=frame_rate).export(path, format="wav")
 
 
-def test_timeline_accumulator_places_in_index_order_despite_out_of_order_arrival(tmp_path):
-    """Workers finish unpredictably — clip for index 2 can decode before
-    index 0. Placement must still happen strictly in index order (index 0's
-    true end must be known before index 1 can be positioned)."""
+def test_timeline_accumulator_places_ahead_of_frontier_and_reflows_on_late_predecessor(tmp_path):
+    """Workers finish unpredictably, and /prioritize deliberately makes a cue
+    far ahead finish first (viewer started mid-video). That clip must be
+    placed — audible — immediately, not parked until index 0 arrives; when
+    the missing predecessor lands later and overruns, the successor is
+    re-placed so windows still never overlap."""
     p0, p1, p2 = tmp_path / "c0.wav", tmp_path / "c1.wav", tmp_path / "c2.wav"
-    _wav_of(p0, 100)
+    _wav_of(p0, 400)  # overruns its 100ms slot into cue 1's
     _wav_of(p1, 100)
     _wav_of(p2, 100)
     segments = [{"start": i * 0.15, "end": i * 0.15 + 0.1, "text": f"s{i}"} for i in range(3)]
@@ -617,19 +619,77 @@ def test_timeline_accumulator_places_in_index_order_despite_out_of_order_arrival
 
     acc = live_sync.TimelineAccumulator(segments)
     placed = acc.add_new_clips(results)
-    # Index 0 hasn't arrived yet — nothing can be placed even though 1 and 2 decoded.
-    assert placed == 0
-    assert acc.stats["next_idx"] == 0
+    assert placed == 2
+    assert acc.placed_windows[1][0] == 150  # snapped: no predecessor yet
+    assert acc.stats["next_idx"] == 0  # contiguous frontier still at 0
 
     results[0] = (0, 100, str(p0), 0, True)
     placed = acc.add_new_clips(results)
-    assert placed == 3
+    assert placed == 1
     windows = acc.placed_windows
     assert set(windows) == {0, 1, 2}
-    # Strictly increasing, non-overlapping windows.
     ordered = [windows[i] for i in range(3)]
     for (s0, e0), (s1, e1) in zip(ordered, ordered[1:]):
         assert s1 >= e0
+    assert windows[1][0] > 150  # re-placed after the late, overrunning cue 0
+    assert acc.stats["next_idx"] == 3
+    assert acc._movable == {}  # nothing can move below the frontier
+
+
+def test_timeline_accumulator_any_arrival_order_matches_index_order(tmp_path, monkeypatch):
+    """Invariant that makes out-of-order placement safe: once every cue is
+    in, buffer and windows are identical to strict index-order placement,
+    whatever order the clips arrived in (overruns force ripples)."""
+    import random
+
+    monkeypatch.setenv("LIVE_SYNC_LOUDNESS_NORM", "0")  # EMA is order-dependent by design
+    from pydub.generators import Sine
+
+    n = 12
+    rng = random.Random(7)
+    segments, results = [], []
+    for i in range(n):
+        start = i * 300
+        dur = rng.choice([150, 250, 500, 700])  # some overrun the 300ms spacing
+        path = tmp_path / f"c{i}.wav"
+        Sine(300 + 40 * i).to_audio_segment(duration=dur, volume=-12).export(path, format="wav")
+        segments.append({"start": start / 1000, "end": (start + 250) / 1000, "text": f"s{i}"})
+        results.append((start, 250, str(path), 0, True))
+
+    reference = live_sync.TimelineAccumulator(segments)
+    reference.add_new_clips(results)
+
+    for trial in range(5):
+        order = list(range(n))
+        rng.shuffle(order)
+        acc = live_sync.TimelineAccumulator(segments)
+        partial = [None] * n
+        for idx in order:
+            partial[idx] = results[idx]
+            acc.add_new_clips(partial)
+        assert acc.placed_windows == reference.placed_windows, order
+        assert acc.stats == reference.stats, order
+        assert np.array_equal(acc._buffer, reference._buffer), order
+
+
+def test_progressive_export_includes_clip_placed_ahead_of_frontier(tmp_path):
+    """Mid-video viewer: only the cue at minute 10 is voiced so far. The
+    served file must reach it (in_audio is derived from placed windows),
+    while the final export still covers the whole timeline."""
+    clip = tmp_path / "clip.wav"
+    AudioSegment.silent(duration=1000, frame_rate=24000).export(clip, format="wav")
+    segments = [
+        {"start": 0.0, "end": 1.0, "text": "A"},
+        {"start": 600.0, "end": 601.0, "text": "B"},
+    ]
+    acc = live_sync.TimelineAccumulator(segments)
+    acc.add_new_clips([None, (600_000, 1000, str(clip), 0, True)])
+
+    out = tmp_path / "partial.mp3"
+    acc.export_to(out)
+
+    assert set(acc.placed_windows) == {1}
+    assert len(AudioSegment.from_file(out)) >= 601_000
 
 
 def test_timeline_accumulator_completed_indices_skips_failed_cue():
@@ -672,15 +732,15 @@ def test_timeline_accumulator_never_seals_truthy_result_with_unreadable_file(tmp
     acc = live_sync.TimelineAccumulator(segments)
     placed = acc.add_new_clips(results, completed_indices={0, 1, 2})
 
-    assert placed == 1  # only index 0; walk stops at 1 (NOT sealed)
-    assert set(acc.placed_windows) == {0}
+    assert placed == 2  # 0 and 2 placed; frontier stops at 1 (NOT sealed)
+    assert set(acc.placed_windows) == {0, 2}
     assert acc.stats["next_idx"] == 1
 
     # File shows up (writer finished) — the next periodic call must place it
     # and everything decoded behind it.
     _wav_of(p1, 100)
     placed = acc.add_new_clips(results, completed_indices={0, 1, 2})
-    assert placed == 2
+    assert placed == 1
     assert set(acc.placed_windows) == {0, 1, 2}
     assert acc.stats["next_idx"] == 3
 
@@ -737,7 +797,8 @@ def test_export_timeline_audio_skipped_export_returns_none(tmp_path):
 
 def test_timeline_accumulator_without_completed_indices_stalls_on_none():
     """Documents back-compat behavior: without completed_indices, a None
-    result is indistinguishable from "not done yet" — the walk stalls."""
+    result is indistinguishable from "not done yet" — the clip after it is
+    still placed (audible), but the contiguous frontier stalls."""
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         p2 = os.path.join(td, "c2.wav")
@@ -747,7 +808,8 @@ def test_timeline_accumulator_without_completed_indices_stalls_on_none():
 
         acc = live_sync.TimelineAccumulator(segments)
         placed = acc.add_new_clips(results)  # no completed_indices
-        assert placed == 0
+        assert placed == 1
+        assert set(acc.placed_windows) == {2}
         assert acc.stats["next_idx"] == 0
 
 
@@ -960,3 +1022,111 @@ def test_cors_any_origin_relaxation(monkeypatch):
             os.environ.pop("LIVE_SYNC_ANY_ORIGIN", None)
 
 
+
+
+def test_cors_origin_regex_covers_every_extension_platform():
+    """Moi platform trong content_scripts cua extension phai duoc CORS cho phep.
+
+    Hoi quy that (log 11:33): extension chay dung tren tab Coursera va goi
+    dung /api/live-sync/resolve, nhung `coursera.org` khong co trong regex CORS
+    nen trinh duyet chan phan hoi -> "Failed to fetch". Trieu chung nhin giong
+    "extension khong bat duoc video", that ra la CORS.
+    """
+    import re
+
+    from app import delivery_sidecar, main
+
+    origins = [
+        "https://www.udemy.com",
+        "https://fpt.udemy.com",
+        "https://www.youtube.com",
+        "https://www.facebook.com",
+        "https://x.com",
+        "https://twitter.com",
+        "https://www.instagram.com",
+        "https://www.linkedin.com",
+        "https://www.coursera.org",
+        "chrome-extension://abcdefghijklmnop",
+    ]
+
+    for name, regex in (
+        ("main", main.cors_origin_regex),
+        ("sidecar", delivery_sidecar._cors_origin_regex),
+    ):
+        compiled = re.compile(regex)
+        for origin in origins:
+            assert compiled.fullmatch(origin), f"{name}: CORS chan {origin}"
+
+    # Hai file phai giu dong bo — extension goi cung mot tap endpoint o ca hai cong.
+    assert main.cors_origin_regex == delivery_sidecar._cors_origin_regex
+
+
+def test_progressive_export_stops_at_the_placed_frontier(tmp_path):
+    """Đo 2026-09-28: video 3,5 giờ — mỗi lần xuất (kể cả placeholder im lặng)
+    mã hoá lại CẢ 3,5 giờ (~50MB mp3, ~100s) nên tiếng đầu tiên đến rất muộn.
+    Trong lúc đang đọc chỉ xuất tới biên đã đặt; lần cuối (force) xuất đủ."""
+    clip = tmp_path / "clip.wav"
+    AudioSegment.silent(duration=1000, frame_rate=24000).export(clip, format="wav")
+    segments = [
+        {"start": 0.0, "end": 1.0, "text": "A"},
+        {"start": 600.0, "end": 601.0, "text": "B"},  # cue cuối ở phút thứ 10
+    ]
+    acc = live_sync.TimelineAccumulator(segments)
+    acc.add_new_clips([(0, 1000, str(clip), 0, True), None])
+
+    partial = tmp_path / "partial.mp3"
+    reported = acc.export_to(partial)
+    partial_len = len(AudioSegment.from_file(partial))
+
+    assert partial_len < 5_000  # chỉ tới biên (~1s + đệm), không phải 10 phút
+    assert reported == acc.duration_ms  # manifest vẫn thấy độ dài đầy đủ
+
+    full = tmp_path / "full.mp3"
+    acc.export_to(full, force=True)
+    assert len(AudioSegment.from_file(full)) >= 600_000
+
+
+def test_placeholder_export_before_any_clip_is_tiny(tmp_path):
+    segments = [{"start": 3600.0, "end": 3601.0, "text": "late"}]
+    acc = live_sync.TimelineAccumulator(segments)
+    out = tmp_path / "placeholder.mp3"
+
+    acc.export_to(out)
+
+    assert len(AudioSegment.from_file(out)) <= 2_000
+
+
+def test_exported_indices_are_what_the_file_contains_not_what_is_placed_later(tmp_path, monkeypatch):
+    """Seen live 2026-09-28: a worker placed cue 468 while an export of a
+    961s file was still encoding; reading placed_windows AFTER the encode
+    marked 468 in_audio for a file without it (subtitles, no voice). The
+    contents must be captured with the buffer copy."""
+    p0, p1 = tmp_path / "c0.wav", tmp_path / "c1.wav"
+    _wav_of(p0, 100)
+    _wav_of(p1, 100)
+    segments = [{"start": 0.0, "end": 0.1, "text": "a"}, {"start": 5.0, "end": 5.1, "text": "b"}]
+    acc = live_sync.TimelineAccumulator(segments)
+    acc.add_new_clips([(0, 100, str(p0), 0, True), None])
+
+    real_export = live_sync._atomic_export_audio
+
+    def export_while_another_worker_places(segment, out, fmt, **kwargs):
+        acc.add_new_clips([(0, 100, str(p0), 0, True), (5000, 100, str(p1), 0, True)])
+        real_export(segment, out, fmt, **kwargs)
+
+    monkeypatch.setattr(live_sync, "_atomic_export_audio", export_while_another_worker_places)
+    out = tmp_path / "audio_000001.mp3"
+    acc.export_to(out)
+
+    assert set(acc.placed_windows) == {0, 1}
+    assert acc.exported_indices_for(out) == frozenset({0})
+    assert acc.exported_indices_for(tmp_path / "never_written.mp3") == frozenset()
+
+
+def test_progressive_mp3_exports_use_fast_encoder_but_final_keeps_default(monkeypatch):
+    monkeypatch.delenv("LIVE_SYNC_PROGRESSIVE_MP3_Q", raising=False)
+    assert live_sync._progressive_encode_params("mp3", final=False) == ["-compression_level", "7"]
+    assert live_sync._progressive_encode_params("mp3", final=True) is None
+    assert live_sync._progressive_encode_params("wav", final=False) is None
+    monkeypatch.setenv("LIVE_SYNC_PROGRESSIVE_MP3_Q", "")
+    assert live_sync._progressive_encode_params("mp3", final=False) is None

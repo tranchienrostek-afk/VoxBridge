@@ -1,10 +1,47 @@
 {
   "manifest_version": 3,
   "name": "Udemy, YouTube & Facebook Live Sync Companion",
-  "description": "Play local Vietnamese narration in sync with the Udemy, YouTube, Facebook, or LinkedIn Learning video player.",
-  "version": "0.5.5",
-  "permissions": ["storage", "activeTab", "scripting", "cookies"],
-  "action": {},
+  "description": "Bấm 1 lần để lồng tiếng Việt video đang xem (YouTube, Udemy, Coursera, LinkedIn Learning, Facebook...) và phát giọng Việt đồng bộ ngay trên trang.",
+  "version": "0.7.0",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting",
+    "cookies",
+    "notifications",
+    "alarms",
+    "contextMenus"
+  ],
+  "action": {
+    "default_title": "Lồng tiếng Việt video này (1 chạm)",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    },
+    "default_popup": "popup.html"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+V"
+      },
+      "description": "Mở bảng Lồng tiếng Việt"
+    },
+    "quick-dub-start": {
+      "suggested_key": {
+        "default": "Alt+Shift+D"
+      },
+      "description": "Lồng tiếng Việt ngay video đang xem"
+    }
+  },
   "background": {
     "service_worker": "background.js"
   },
@@ -17,6 +54,7 @@
     "https://*.twitter.com/*",
     "https://*.instagram.com/*",
     "https://*.linkedin.com/*",
+    "https://*.coursera.org/*",
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
@@ -30,10 +68,18 @@
         "https://*.x.com/*",
         "https://*.twitter.com/*",
         "https://*.instagram.com/*",
-        "https://*.linkedin.com/*"
+        "https://*.linkedin.com/*",
+        "https://*.coursera.org/*"
       ],
-      "js": ["sync-controller.js", "content.js"],
-      "css": ["panel.css"],
+      "js": [
+        "sync-controller.js",
+        "local-fetch.js",
+        "viewer-prefs.js",
+        "content.js"
+      ],
+      "css": [
+        "panel.css"
+      ],
       "run_at": "document_idle"
     }
   ]

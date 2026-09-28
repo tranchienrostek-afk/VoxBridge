@@ -50,6 +50,219 @@ Udemy Business requires an authenticated session. The two front-ends obtain it d
 - **CLI (`udemy_downloader.py`)** connects to a browser's **Chrome DevTools Protocol on `127.0.0.1:9222`** (`get_session_info`), pulls live cookies + User-Agent over a WebSocket, and writes a temporary Netscape `cookies.txt` for yt-dlp (deleted in a `finally`). This requires a browser already running with remote debugging enabled and a Udemy tab open.
 - **Web app** takes a **user-uploaded `cookies.txt`** (saved to `cookies/cookies_<jobid>.txt`), falls back to any existing `*.txt` in `cookies/`. `app/downloader.py` also supports yt-dlp `--cookies-from-browser <name>` via `browser_name`, though the web UI only wires up file upload.
 
+### Coursera (2026-09-17)
+
+Coursera is the first source where **yt-dlp cannot work at all**, even with
+valid cookies — worth knowing before debugging a "no formats found" report.
+The lecture page (`/learn/<course>/lecture/<itemId>/<lesson-slug>`) is a SPA
+that embeds no media URL in its HTML, and for a visitor who has not enrolled
+it returns a plain **HTTP 404**, not a login redirect. yt-dlp has no Coursera
+extractor either, so the generic one sees an error page and nothing else.
+
+`app/coursera.py` resolves the media itself, in two API calls, then hands a
+direct URL to the existing yt-dlp path (`app/downloader.py`, the three
+`if profile.name == "coursera"` branches next to the `local` ones). This
+reuses the proven progress-parsing and cancellation machinery rather than
+duplicating a downloader:
+
+1. `/api/onDemandCourseMaterials.v2/?q=slug&slug=<course>&includes=items` →
+   `courseId` **and** the lecture's human title (used for the output filename;
+   the CloudFront URL's own stem is a meaningless hash).
+2. `/api/onDemandLectureVideos.v1/<courseId>~<itemId>` → `sources.byResolution`
+   (240p–1080p direct MP4 on CloudFront), a separate `sources.audio` MP3, HLS
+   and MPEG-DASH playlists, and `subtitlesVtt`.
+
+Verified behaviours worth not re-discovering:
+
+- **No cookies needed** for a free-to-audit course: both API calls and the MP4
+  itself return 200/206 to an anonymous request. `cookies_required=False` in
+  the profile, but `cookies_file` is still threaded through for paid courses
+  that may gate the API. **Not enrolled ≠ blocked**: the API answered fine for
+  an account that had not enrolled, even though the lecture *page* 404s.
+- **Official human-written subtitles** (14 languages on the course tested, `en`
+  included, but no `vi`) come back as WebVTT that `parse_subtitle_file()`
+  already reads. Because the pipeline only falls back to Whisper when
+  `download_subtitles_only()` returns `None`, wiring this in **skips the whole
+  Whisper stage** for Coursera. Every failure path in the Coursera subtitle
+  branch therefore returns `None` on purpose — degrade to Whisper, never fail
+  the job.
+- The subtitle URLs are **relative** (`/api/subtitleAssetProxy.v1/...`) and must
+  have the base prepended; forgetting this fails silently into Whisper.
+- Profile formats are `"b"`, not `"best"`: we already picked a single direct
+  URL, and `"best"` makes yt-dlp print a "pre-merged format" warning per run.
+- `safe_filename_stem()` strips `%` as well as the Windows-illegal set, because
+  the stem is interpolated into yt-dlp's `-o` template where `%` is a control
+  character.
+- `sources.audio` is a real audio-only MP3, so the audio-first branch does not
+  have to pull a 360p video just to extract speech.
+
+The backend needed no change to accept Coursera: `POST /api/jobs` auto-detects
+via `resolve_profile(raw_url)` and sets `source = profile.name`. Whole-course
+batch download is **not** supported (`app/course_curriculum.py` is Udemy-API
+specific), so Coursera is single-lecture only.
+
+**Live Sync on Coursera (2026-09-18)** — the sentence that used to sit here
+("the extension does not list `coursera.org` in its manifest, so Coursera is
+video-output only") went stale the moment the extension gained a `coursera`
+profile, and the stale claim had been copied into `app/static/platforms.js` as
+`supportsLiveSync: false`. To the user this looked like one extension bug (the
+overlay never attaches on a Coursera lecture) but was two independent gaps:
+
+- **`coursera.org` was missing from the CORS regex** in BOTH `app/main.py` and
+  `app/delivery_sidecar.py`. The content script ran fine and called the right
+  endpoint, but the browser blocked every response — `resolver:error ...
+  "Failed to fetch"`, and `sidecar:probe alive:false` even with a healthy
+  sidecar, because `/healthz` is blocked by the same rule. Any NEW live-sync
+  platform must go into both regexes; they are asserted to stay identical by
+  `test_cors_origin_regex_covers_every_extension_platform`.
+- **`supportsLiveSync: false`** meant the dashboard would never create a
+  live-sync job, so even with CORS fixed `resolve` would answer 404 forever.
+
+The resolver also had **no backoff for network errors** (only for 404), so the
+2s idle-watch loop re-fetched forever — over 1000 `resolver:error` lines in one
+minute. It now backs off 5s → 30s and resets as soon as the server answers.
+
+Coursera is actually the *best*-suited source for live sync: official English
+VTT + a separate MP3 audio source mean a job skips the Whisper stage entirely.
+Measured cost is ~0.8-1.0s per `resolve_lecture()` call (2 API calls), so
+Coursera-specific I/O is not a meaningful part of render time — that is the
+shared TTS stage, same as every other source.
+
+`supportsPreview` stays **false** for Coursera on purpose — see the comment in
+`platforms.js`; `app/preview.py` still calls yt-dlp on the raw lecture URL
+without going through `app/coursera.py`.
+
+### Frontend platform detection was the real bug (2026-09-17)
+
+Adding the backend profile alone was not enough: pasting a Coursera URL into
+the dashboard showed the "🔐 Phiên đăng nhập FPT Udemy" cookie panel and could
+attach a stale Udemy `cookie_ref` to the job. The dashboard (`app/static/`)
+had **no** notion of platforms — it re-derived "what platform is this URL" in
+three independent places (`autoSelectOutputModeForUrl`, a `platformForLink`
+if/else chain, `isValidLink`), each with its own implicit default, and the
+main URL-input handler's fallback `else` branch unconditionally un-hid the
+Udemy panel for *any* URL that wasn't Instagram/LinkedIn — including YouTube,
+Facebook, Coursera, and typos. `index.html`'s Udemy panel also had no
+`hidden` class, so it was the page's default-visible panel before any URL was
+even typed, and `checkCookieStatus()` (an unconditional Udemy CDP probe) ran
+on every page load regardless of what was in the URL field.
+
+Fix: `app/static/platforms.js` is now the **single source of truth** — one
+`PLATFORMS` table (name, URL test, cookie header id, `/api/cookies/latest`
+key, status copy, `supportsLiveSync`/`supportsPreview`/`supportsCourseBatch`/
+`clipboardAutofill` flags) resolved by one `detectPlatform(url)`, with an
+explicit `GENERIC` (URL doesn't match anything) and `EMPTY` (blank/still
+typing) fallback — **neither of which shows any cookie panel or is treated as
+"a different platform"** for the stale-ref-clearing guard. `app.js`'s
+`syncCookiePanelForUrl()` is the only place that toggles cookie headers now;
+adding a platform is one table row, not a new `if/else` arm to remember in
+three places. UMD-wrapped like `extension/udemy-live-sync/sync-controller.js`
+so `node --test tests/static_js/platforms.test.js` can `require()` it
+directly — this is the only *real* (non text-assertion) safety net for the
+detection logic, since there's no browser test runner for `app.js` itself.
+
+Two bugs were found and fixed while building this table, worth not
+rediscovering:
+- **Passive cross-platform cookie leak (backend)**: `cookie_file_matches_source()`
+  (`app/cookies.py`) returns `True` for any source absent from
+  `COOKIE_DOMAIN_FOR_SOURCE` — correct for YouTube (genuinely cookie-less,
+  no reuse registry), but it meant a leftover Udemy `cookie_ref` on the
+  dashboard would be silently accepted as "valid" for a Coursera job too.
+  Fixed by adding `"coursera": "coursera.org"` to that map (Coursera still
+  doesn't require cookies; if one **is** attached, it must actually be a
+  Coursera cookie).
+- **Pre-existing regex boundary bug, not something we introduced**: the old
+  per-platform regexes were `(^|\.)domain\.com\/` — this requires either the
+  very start of the whole URL string, or a `.` immediately before the domain
+  (a subdomain). A bare host with no subdomain right after `://` — e.g.
+  `https://youtu.be/xyz` or `https://fb.watch/xyz` — has a `/` there, not a
+  `.`, so it silently failed to match and such links fell through to
+  "unrecognized". `platforms.js` fixed the boundary to `(^|[./])` so `.`
+  *or* `/` (right after the protocol separator) counts. Caught by
+  `tests/static_js/platforms.test.js` before it shipped, not in production.
+
+## One-click dubbing from the extension (2026-09-27, ext v0.7.0)
+
+Toolbar popup (`extension/udemy-live-sync/popup.*`) = one big "Lồng tiếng"
+button + voice Nữ/Nam, dub/original volume, bilingual subtitles, subtitle
+styling. It calls `POST /api/quick-dub` (preset in `app/quick_dub.py`: live
+sync for every web source except `local`, `ai_auto` if configured else
+Google auto — **never** manual translation, which would hang a one-click
+user at `awaiting_translation`; dedups a running job per URL) and polls
+`GET /api/quick-dub/status?url=`. Also Alt+Shift+D and right-click menus.
+
+- **Live sync on ANY site** works because every content-script request to
+  the local server goes through the background service worker
+  (`local-fetch.js`, chrome.runtime port, body streamed as base64 chunks).
+  A content-script `fetch` is CORS-checked against the *page* origin, so on
+  sites outside the CORS regex it fails with "Failed to fetch".
+  `content.js` shadows `fetch` with this proxy. The proxy is
+  **port-restricted** (configured port + sidecar port−1) because the panel
+  lives in the page DOM and page script can rewrite its Port input — never
+  widen it to "any 127.0.0.1".
+- **Translation total failure now fails the job** (`TranslationUnavailableError`
+  in `acquire_guarded_translations`). Before this, an expired AI key +
+  Google `TooManyRequests` produced 0 voiced cues but the job said `done`,
+  **and the empty translations were cached**, so that video stayed silent
+  forever. Now blank translations are never cached, all-blank caches are
+  ignored, and `live_sync.get_cached_manifest` rejects manifests with no
+  translated segment.
+- **Time-to-first-audio (2026-09-28).** A 1h/559-cue video took ~4.5 min
+  before the first Vietnamese word. Root cause was NOT translation (already
+  batched 50 × 4 parallel) but the pre-TTS guard in `ai_director`:
+  `judge_and_refine` sent ALL cues in ONE gpt-5.4 call and `_retranslate`
+  (repair + speakability) did the same — ~173s. Now both chunk
+  (`_JUDGE_BATCH=60`, `_TRANSLATE_BATCH=50`) and run in parallel
+  (`AI_TRANSLATE_CONCURRENCY`, default 24 since 2026-09-28 — A/B on the
+  same 1274 cues, both orders: guard 74–85s at 12 vs 52–55s at 24, zero
+  429s/retries; lower it in `.env` if Azure throttles). Measured on the same 519 cues: translate 46.6→19.7s, guard
+  ~173→39.6s, total ~59s. VieNeu engine warm-up (~60s) now starts at job
+  start (`_kick_vieneu_warmup`) and at server startup
+  (`VIENEU_PREWARM_ON_STARTUP`, default on, never under pytest/process
+  pool) instead of serially after the guard. A full "translate the head
+  first" restructure of `run_live_sync_job` was considered and rejected:
+  realign/`TimelineAccumulator`/`skippable_indices` all need the final cue
+  list up front.
+  Also fixed on the way: progressive exports re-encoded the FULL video
+  length every time (3.5h → 50MB mp3, ~100s just for the silent
+  placeholder) — `TimelineAccumulator.export_to` now stops at the placed
+  frontier unless `force` (final save); the extension controller never
+  `play()`s when target ≥ `audio.duration` (an ended media element rewinds
+  to 0 on play()). First audio export fires on every completion until the
+  file holds a real cue (`not exported_indices`), not by version number.
+  Half-built manifests of dead jobs are no longer cache hits
+  (`_usable_live_sync_cache`).
+  **Measured click→first audio after all fixes** (server prewarmed): 2h
+  video 148s / 1106 cues, 2h13m video 178s / 1274 cues (was ~270s for 1h).
+  Remaining cost scales with length: the guard (~73–97s at 1100–1300 cues,
+  more rounds at concurrency 12) and cue 0 finishing late among 4 parallel
+  TTS workers (~30s).
+- **Mid-video audibility (2026-09-28, fixed).** `/prioritize` used to only
+  reorder TTS; `TimelineAccumulator` placed strictly in index order, so a
+  viewer who started/seeked mid-video (or YouTube resumed them there) heard
+  nothing until the frontier from 0 arrived (~30 min on a 1h video). Now a
+  clip is placed the moment it decodes, against its nearest PLACED
+  predecessor; a late predecessor re-places the successors (subtract +
+  re-add, ripple stops at the first clip that doesn't move) — so the final
+  buffer is identical to index-order placement (property test with shuffled
+  arrival). Samples are kept only above the contiguous frontier. Progressive
+  exports now run to the FURTHEST placed end, and a cue `/prioritize`
+  bumped (`TTSScheduler.bumped`) exports immediately instead of waiting 8
+  cues / 25s. Two traps found live: (1) `exported_indices` was read from
+  `placed_windows` AFTER the encode, so clips placed by other workers during
+  the (tens of seconds) encode were marked `in_audio` for a file without
+  them → subtitles with no voice; now captured at buffer-copy time
+  (`exported_indices_for(path)`). (2) Under TTS load a 50-min mp3 encode took
+  ~55s; progressive exports use LAME `compression_level 7` (16.5s → 7.6s,
+  same size; final export keeps the default, env
+  `LIVE_SYNC_PROGRESSIVE_MP3_Q`). **Measured:** 1h video, jump to 50:00 as
+  TTS starts → voiced in the served file 85s later while the in-order
+  frontier was at 0:42.
+- AI deployment is `AI_DEPLOYMENT=gpt-5.4` in `.env` (ai_client falls back
+  to gpt-4o-mini silently if a deployment is missing — check
+  `_state["deployment"]` after a call when verifying a model switch).
+- **Store/monetization plan (2026-09-28, planned, NOT implemented)**: Chrome+Edge store, hybrid (local engine + cloud account/credit/AI-translate proxy), public sources only, payOS, billed per video minute (15s rounding, 5-min trial) — full plan: `C:\Users\Admin\.claude\plans\l-n-k-ho-ch-c-desktop-folder-udemy-ng-inherited-pudding.md` (source brief: `Đóng gói lên extension.md`).
+
 ## Pipeline architecture
 
 Shared download + dub flow, mirrored between root scripts and `app/`:
@@ -198,6 +411,33 @@ see git history around this date for the full commit sequence.
   video download too, even though the video track had nothing to do with it. Flags
   removed; this was silently failing full-video downloads (the pipelined/audio-first
   branches) on any video with a long subtitle-language list.
+- **YouTube subtitle fetch: English-only assumption + one-track-429 abort (fixed
+  2026-09-25).** A user reported a YouTube video that clearly had captions yet the
+  app said "không lấy được phụ đề" and fell back to downloading the video for
+  Whisper. Root cause was two compounding issues in
+  `app/downloader.py::download_subtitles_only`:
+  1. On that video the source audio was non-English, so the **English track was an
+     auto-translated one (`en`), and YouTube's timedtext endpoint returns `HTTP 429`
+     for auto-translated tracks** while the real original track (`en-orig`) downloads
+     fine. Reproduced: same video/args, `--sub-langs en` → 429, `--sub-langs en-orig`
+     → 100%.
+  2. yt-dlp treats the first failing subtitle as **fatal to the whole command**, so a
+     429 on one track aborts the fetch before/alongside tracks that would have
+     succeeded — and the old filter `en.*` made it worse by matching every
+     `en-<lang>` auto-translation (BqSxjmvXzzY: 29 tracks, one request each → easy
+     429).
+  Fix: add `--ignore-errors` (a 429 on one track no longer kills the command;
+  `find_subtitle_file` still decides success from files actually on disk) and a graded
+  YouTube language ladder — `en-orig,en` → `.*-orig` → `en.*` → `all,-live_chat`.
+  `--sub-langs` values are **regex fullmatch** (verified: `en` matches only `en`, not
+  `en-US`/`en-orig`), so `.*-orig` catches the original track of *any* language and
+  those download 100% (21/21 on a test video), while translated tracks (no `-orig`) are
+  the 429-prone ones. This implements the product requirement **"muốn sub tiếng gì cũng
+  được, chỉ cần có sub"** — never drop to Whisper just because English is missing.
+  Because the source is no longer assumed English, the two remaining hard-coded
+  `GoogleTranslator(source="en")` fallbacks (`app/ai_director.py`,
+  `app/preview.py`) were switched to `source="auto"` (the main auto/live-sync paths in
+  `app/main.py`/`app/dubbing.py` already used `auto`).
 - **Real E2E result (2026-07-04)**: ran the full pipeline against a real 275.9s YouTube
   video (`https://www.youtube.com/watch?v=BqSxjmvXzzY`, auto-translate, `vieneu`, only
   **1** VieNeu worker — no `VIENEU_AUTOSCALE`/`VIENEU_WORKERS` set). Result:
@@ -292,10 +532,26 @@ alongside the dubbed `_vi.mp4`.
   `app/main.py`), before the `done` emit — mirrors the existing
   `subtitle_styled_video_file` precedent. `create_presentation` is a `dub_video`
   kwarg wired through all 4 call sites in `main.py`'s `run_job`.
-- **live_sync jobs never get a presentation video** — `create_presentation` is
-  forced `False` at job-creation time when `output_mode == "live_sync"`, and
-  the live_sync branch returns before `dub_video` is ever called anyway
-  (belt-and-suspenders).
+- **live_sync presentations (2026-08-17)** — live_sync jobs now DO support
+  `create_presentation`, but render NO video file: `run_live_sync_job` spawns
+  `generate_slide_plan()` as a background task (never blocks TTS, never fails
+  the job) and every `_build_manifest()` save embeds the result as a
+  `"presentation_plan"` field on the manifest (`app/main.py`, helpers
+  `_spawn_presentation_task`/`_merge_presentation_plan_into_manifest` near
+  `_public_live_sync_manifest`). A tail-safety task writes the plan to disk
+  even if TTS finishes first; cache-hit jobs backfill the plan from the cached
+  manifest's own segments — **cache keys (`_live_sync_settings`/
+  `build_settings_key`) were deliberately NOT changed** (would orphan every
+  saved artifact). The extension (v0.6.0) renders the plan as a floating DOM
+  panel (`renderSlidesPanel` in `content.js`, pure `findActiveSlide` in
+  `sync-controller.js`) docked beside the site video, driven by the SAME
+  `subtitleClock(video)` tick as subtitles — no second video, never resizes
+  the host player. Toggle: "Hiện bài trình bày" checkbox (enabled only once a
+  plan exists). External high-quality plans (skill `sub-to-presentation`) can
+  replace the AI plan via `POST /api/live-sync/{sync_id}/presentation-plan`
+  (plan v1 JSON, validated/repaired against manifest segments,
+  `generated_by: "external"`) — only import after the job finishes, an
+  in-flight job's periodic saves can overwrite it.
 - **Player UX**: result card gets a "Hiện bài trình bày" toggle — when on, the
   main dubbed `<video>` and a second muted `<video id="presentationPlayer">`
   go side-by-side (`.video-preview.presentation-active`), JS-synced
@@ -309,6 +565,20 @@ alongside the dubbed `_vi.mp4`.
 - Playwright is a new dependency (`requirements.txt`, `Dockerfile` runs
   `playwright install --with-deps chromium`); on Windows dev machines run
   `python -m playwright install chromium` once after `pip install -r requirements.txt`.
+- **External presentation import (2026-08-16)**: `POST /api/jobs/{id}/presentation`
+  (`app/routes_presentation.py`) accepts a multipart MP4 (+ optional `plan` JSON),
+  saves it as `<stem>_present.mp4`/`<stem>_present.json`, validates via ffprobe
+  (ffmpeg-stderr fallback), **deletes any stale `<stem>_combined.mp4`** (it no longer
+  matches the new presentation) and persists `presentation_file` on the live job or
+  snapshot. Frontend: "📥 Nhập bài trình bày" button on the result card
+  (`importPresentationBtn` in `app.js`) — works for both live and history jobs.
+  High-quality decks are produced by the **global skill `sub-to-presentation`**
+  (`~/.claude/skills/sub-to-presentation/`): agent designs an HTML deck from subtitle
+  cues (layout gallery + design system), `scripts/render_deck.py` renders it via
+  Playwright+ffmpeg to a compatible 1280×720/25fps `_present.mp4`. This is the
+  intended replacement for the ugly text-only slides that the low-tier OpenAI
+  `generate_slide_plan` path produces — the built-in path remains as the automatic
+  fallback.
 
 ## Dependencies
 
@@ -481,3 +751,14 @@ Both sides look for a bundled binary first, then fall back to PATH. The root `ff
 
 - **`LIVE_SYNC_ANY_ORIGIN=1`**: When enabled, this flag relaxes the server's CORS config to wildcard (`*`), allowing any origin (including arbitrary malicious websites) to invoke API jobs or trigger downloads on the local server. Since the server does not enforce other auth tokens, **keep this flag disabled (`0`) in production / untrusted network environments** to avoid CSRF-via-CORS attacks. Only enable it locally for custom extension testing on generic websites.
 
+
+<!-- MEMORY-FLOW-OS:BEGIN -->
+## Memory Flow OS — project continuity anchor
+
+Conversation context is temporary; repository memory + Git are durable memory.
+Start/resume from `docs/memory/00-control/MAP.md`, then `docs/memory/10-current/`, then follow only task-relevant branches.
+For substantial work use: **LOCATE → RECONSTRUCT → CHANGE → VERIFY → RECORD → CONTINUE**.
+Before rebuilding anything that seems missing, inspect current code, Git history, branches/tags, deleted paths, decisions, checkpoints, roadmaps, and diagrams.
+Before substantive commits, close memory in `STATE.md` + `NEXT.md` and record ADR/checkpoint/evolution changes when warranted.
+Do not depend on the human to remind you. Use the `memory-flow` skill automatically for startup/resume, architecture changes, commits, recovery, compaction, checkpoints, and long-horizon work.
+<!-- MEMORY-FLOW-OS:END -->

@@ -5,6 +5,19 @@
   if (window.__lsInjected) return;
   window.__lsInjected = true;
 
+  // Moi request toi server tren may di qua background cua extension (xem
+  // local-fetch.js): tren trang khong nam trong CORS cua server, fetch truc
+  // tiep tu content script bi chan. Che ten `fetch` trong pham vi nay de moi
+  // cho goi san co tu dong di duong moi; URL khac van dung fetch goc.
+  const localFetchApi = globalThis.UdemyLocalFetch;
+  const nativeFetch = globalThis.fetch.bind(globalThis);
+  const fetch = localFetchApi && globalThis.chrome && chrome.runtime
+    ? localFetchApi.createLocalFetch(chrome.runtime, nativeFetch)
+    : nativeFetch;
+
+  const prefsApi = globalThis.UdemyViewerPrefs || null;
+  const VIEWER_PREFS_KEY = prefsApi ? prefsApi.PREFS_KEY : 'quickDub:prefs';
+
   const PANEL_STATE_KEY = 'udemy-live-sync:panel-state';
 
   const state = {
@@ -27,7 +40,15 @@
     resolvingLecture: false,
     lastLectureUrl: '',
     lectureResolve404Until: 0,
+    lectureResolveErrorUntil: 0,
+    lectureResolveErrorStreak: 0,
     streamingPollTimer: null,
+    slidesPanel: null,
+    // Bat khi Chrome/Edge huy context cua extension (reload/update extension
+    // trong khi tab van mo). Mot chieu: chi tai lai trang moi go duoc.
+    contextDead: false,
+    lastRenderedSlideKey: null,
+    presentationGraceTimer: null,
     lastPrioritizeRequestAt: 0,
     lastPrioritizeTargetSecond: null,
     unreadyNoticeShown: false,
@@ -41,7 +62,15 @@
     wasPlayingBeforeQuiz: false,
     quizAwaitingContinue: false,
     lastQuizResult: null,
+    // Cai dat chung tu popup (giong/am luong/phu de song ngu) — xem viewer-prefs.js.
+    viewerPrefs: prefsApi ? prefsApi.normalizePrefs(null) : null,
+    // Moc thoi gian (ms) toi luc nao con coi la "vua bam Long tieng" —
+    // trong khoang nay 404 nghia la "dang dich/TTS", khong phai "chua co ban dich".
+    quickDubPendingUntil: 0,
   };
+
+  const QUICK_DUB_PENDING_MS = 30 * 60 * 1000;
+  const QUICK_DUB_WAITING_TEXT = 'Dang long tieng... giong Viet se tu phat khi san sang';
 
   const MATCHER_TABLE = [
     {
@@ -185,6 +214,25 @@
       }
     },
     {
+      name: 'coursera',
+      prefix: 'cs',
+      hosts: ['coursera.org'],
+      // Khop dung dinh dang app/sources.py::extract_coursera_id: ghep
+      // "<course_slug>_<item_id>" cho ca video-finder tong quat lan sync id.
+      extractId: (loc) => {
+        const match = loc.pathname.match(/^\/learn\/([^/?#]+)\/lecture\/([^/?#]+)/);
+        return match ? `${match[1]}_${match[2]}` : null;
+      },
+      // Chi active dung tren trang BAI GIANG (/learn/<course>/lecture/<id>/...) —
+      // trang gioi thieu khoa hoc (/learn/<course>) khong co video de dong bo,
+      // giong cach udemy/linkedin chi active tren dung dang URL bai hoc.
+      normalizeUrl: (loc) => {
+        const match = loc.pathname.match(/^\/learn\/([^/?#]+)\/lecture\/([^/?#]+)/);
+        if (!match) return '';
+        return `${loc.origin}/learn/${match[1]}/lecture/${match[2]}`;
+      }
+    },
+    {
       name: 'generic',
       prefix: 'web',
       hosts: [],
@@ -234,6 +282,7 @@
     // location.hostname.endsWith('facebook.com')
     // location.pathname.match(/\/(reel|videos)\/(\d+)/)
     // fb:
+    // cs:
     const profile = getActiveProfile(location);
     const id = profile.extractId(location);
     if (profile.name === 'youtube' || profile.name === 'udemy') {
@@ -327,6 +376,10 @@
         Show VI subtitles
       </label>
       <label class="udemy-live-sync-inline">
+        <input type="checkbox" data-show-slides checked disabled>
+        Hiện bài trình bày
+      </label>
+      <label class="udemy-live-sync-inline">
         <input type="checkbox" data-learning-enabled checked>
         Learning quiz
       </label>
@@ -392,6 +445,7 @@
   const disconnectBtn = $('[data-disconnect]');
   const muteInput = $('[data-mute-original]');
   const subtitleInput = $('[data-show-subtitles]');
+  const slidesInput = $('[data-show-slides]');
   const learningInput = $('[data-learning-enabled]');
   const learningStatusEl = $('[data-learning-status]');
   const subtitleSizeRange = $('[data-subtitle-size]');
@@ -718,6 +772,7 @@
     if (!state.subtitleOverlay) {
       state.subtitleOverlay = makeEl('div', 'udemy-live-sync-subtitle');
       state.subtitleOverlay.hidden = true;
+      applySubtitleStyle(state.subtitleOverlay);
     }
     const host = subtitleHost(video);
     if (state.subtitleOverlay.parentElement !== host) {
@@ -761,6 +816,168 @@
     overlay.style.left = '50%';
     overlay.style.bottom = '72px';
     overlay.style.maxWidth = '86%';
+  }
+
+  // ── Panel bài trình bày (slide plan nhúng trong manifest.presentation_plan) ──
+  // Vẽ trực tiếp bằng DOM theo cùng đồng hồ subtitleClock(video) mà phụ đề
+  // đang dùng — không nhúng video/audio thứ hai, không ép video thật co lại.
+
+  function presentationSlides() {
+    const plan = state.manifest && state.manifest.presentation_plan;
+    return plan && Array.isArray(plan.slides) ? plan.slides : [];
+  }
+
+  function currentSlidesSettings() {
+    return { enabled: Boolean(slidesInput && slidesInput.checked) };
+  }
+
+  function updateSlidesToggleAvailability() {
+    if (!slidesInput) return;
+    const available = presentationSlides().length > 0;
+    if (slidesInput.disabled === available) {
+      slidesInput.disabled = !available;
+      debugLog('slides:availability', { available });
+    }
+    if (!available) hideSlidesPanel();
+  }
+
+  function ensureSlidesPanel(video) {
+    if (!state.slidesPanel) {
+      state.slidesPanel = makeEl('section', 'udemy-live-sync-slides-panel');
+      state.slidesPanel.hidden = true;
+    }
+    // Reparent vào fullscreen host giống phụ đề để sống sót qua fullscreen.
+    const host = subtitleHost(video);
+    if (state.slidesPanel.parentElement !== host) {
+      host.appendChild(state.slidesPanel);
+      state.lastRenderedSlideKey = null;
+    }
+    return state.slidesPanel;
+  }
+
+  function positionSlidesPanel(panelEl, video) {
+    const margin = 16;
+    const panelWidth = 300;
+    panelEl.style.width = `${panelWidth}px`;
+    if (!video || typeof video.getBoundingClientRect !== 'function') {
+      panelEl.style.position = 'fixed';
+      panelEl.style.left = 'auto';
+      panelEl.style.right = `${margin}px`;
+      panelEl.style.top = '20vh';
+      return;
+    }
+    if (panelEl.parentElement !== document.body && panelEl.parentElement !== document.documentElement) {
+      // Trong fullscreen host: absolute, neo góc phải trên.
+      const hostStyle = getComputedStyle(panelEl.parentElement);
+      if (hostStyle.position === 'static') {
+        panelEl.parentElement.style.position = 'relative';
+      }
+      panelEl.style.position = 'absolute';
+      panelEl.style.left = 'auto';
+      panelEl.style.right = `${margin}px`;
+      panelEl.style.top = `${margin + 48}px`;
+      return;
+    }
+    const rect = video.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      panelEl.style.position = 'fixed';
+      panelEl.style.left = 'auto';
+      panelEl.style.right = `${margin}px`;
+      panelEl.style.top = '20vh';
+      return;
+    }
+    const roomRight = window.innerWidth - rect.right;
+    panelEl.style.position = 'fixed';
+    if (roomRight > panelWidth + margin * 2) {
+      // Đủ chỗ: dock bên phải video, KHÔNG đụng layout/kích thước video thật.
+      panelEl.style.left = `${rect.right + margin}px`;
+      panelEl.style.right = 'auto';
+      panelEl.style.top = `${Math.max(margin, rect.top)}px`;
+    } else {
+      // Màn hẹp: overlay góc phải trên của video.
+      panelEl.style.left = 'auto';
+      panelEl.style.right = `${Math.max(margin, window.innerWidth - rect.right + margin)}px`;
+      panelEl.style.top = `${Math.max(margin, rect.top + margin)}px`;
+    }
+  }
+
+  function hideSlidesPanel() {
+    if (state.slidesPanel) state.slidesPanel.hidden = true;
+    state.lastRenderedSlideKey = null;
+  }
+
+  function renderSlidesPanel(video, timeMs) {
+    const slides = presentationSlides();
+    if (!slides.length || !currentSlidesSettings().enabled || !api.findActiveSlide) {
+      hideSlidesPanel();
+      return;
+    }
+    const active = api.findActiveSlide(slides, timeMs);
+    if (!active) {
+      hideSlidesPanel();
+      return;
+    }
+    const panelEl = ensureSlidesPanel(video);
+    const key = `${active.slideIndex}:${active.bulletIndex}`;
+    // Chỉ đụng DOM khi trạng thái (slide, bullet) đổi — tránh reflow mỗi tick.
+    if (state.lastRenderedSlideKey !== key) {
+      state.lastRenderedSlideKey = key;
+      const slide = slides[active.slideIndex] || {};
+      const bullets = Array.isArray(slide.bullets) ? slide.bullets : [];
+      panelEl.textContent = '';
+      panelEl.appendChild(makeEl(
+        'div', 'udemy-live-sync-slides-kicker',
+        `Slide ${active.slideIndex + 1}/${slides.length}`,
+      ));
+      panelEl.appendChild(makeEl(
+        'div', 'udemy-live-sync-slides-title', String(slide.title || ''),
+      ));
+      bullets.forEach((bullet, i) => {
+        const el = makeEl(
+          'div', 'udemy-live-sync-slides-bullet', String((bullet && bullet.text) || ''),
+        );
+        if (active.bulletIndex !== null && i === active.bulletIndex) el.classList.add('active');
+        if (active.bulletIndex !== null && i > active.bulletIndex) el.classList.add('upcoming');
+        panelEl.appendChild(el);
+      });
+      debugLog('slides:render', { slideIndex: active.slideIndex, bulletIndex: active.bulletIndex });
+    }
+    panelEl.hidden = false;
+    positionSlidesPanel(panelEl, video);
+  }
+
+  // Poll gia hạn: startStreamingPoll dừng ngay khi TTS xong — có thể TRƯỚC
+  // khi AI sinh xong slide plan (video ngắn / cache backfill). Retry mỗi
+  // ~20s, tối đa 6 lần (~120s — phủ đủ AI_PLAN_TIMEOUT_SECONDS phía server),
+  // chỉ khi plan chưa có, để bắt plan tới muộn.
+  function schedulePresentationPlanGraceFetch(attempt = 0) {
+    const MAX_GRACE_ATTEMPTS = 6;
+    if (state.presentationGraceTimer) return;
+    if (attempt >= MAX_GRACE_ATTEMPTS) return;
+    if (!state.manifest || state.manifest.presentation_plan) return;
+    const syncId = state.manifest.sync_id;
+    state.presentationGraceTimer = setTimeout(async () => {
+      state.presentationGraceTimer = null;
+      try {
+        if (!state.connected || !state.manifest || state.manifest.sync_id !== syncId) return;
+        if (state.manifest.presentation_plan) return;
+        const response = await deliveryFetch(
+          `/api/live-sync/${encodeURIComponent(syncId)}/manifest?_=${Date.now()}`,
+        );
+        if (response.ok) {
+          const fresh = await response.json();
+          if (fresh && fresh.presentation_plan) {
+            state.manifest = { ...state.manifest, presentation_plan: fresh.presentation_plan };
+            updateSlidesToggleAvailability();
+            debugLog('slides:plan-late-arrival', { syncId, attempt });
+            return;
+          }
+        }
+      } catch (err) {
+        debugLog('slides:grace-fetch-error', { message: err && err.message ? err.message : 'unknown' });
+      }
+      schedulePresentationPlanGraceFetch(attempt + 1);
+    }, 20000);
   }
 
   function localFindSubtitleCue(segments, timeSeconds, toleranceSeconds = 0.35) {
@@ -1398,6 +1615,7 @@
         const nextInAudio = countInAudio(fresh);
         const priorCreatedAt = state.manifest.created_at;
         state.manifest = fresh;
+        updateSlidesToggleAvailability();
         renderReadinessTimeline(fresh);
         if (state.controller) {
           state.controller.setSegments(fresh.segments || []);
@@ -1414,6 +1632,8 @@
         }
         if (isFullyStreamed(fresh) && !hasPendingAudioExport(fresh)) {
           stopStreamingPoll();
+          // TTS xong trước khi AI sinh xong slide plan → fetch gia hạn 1 lần.
+          if (!fresh.presentation_plan) schedulePresentationPlanGraceFetch();
           return;
         }
         // Zombie watchdog: a cancelled/crashed job stops writing its
@@ -1498,6 +1718,16 @@
       debugLog('resolver:skip-404-backoff', { reason, retryInMs: state.lectureResolve404Until - Date.now() });
       return;
     }
+    // Backoff rieng cho loi MANG (server tat, sai port, origin chua duoc CORS
+    // cho phep): khac 404, o day server khong tra loi gi ca nen khong co tin
+    // hieu de cho. Khong co backoff thi vong idle-watch 2s ban fetch lien tuc
+    // vo han - da thay hon 1000 dong `resolver:error` trong mot phut tren tab
+    // Coursera luc origin chua nam trong CORS. Tang dan 5s -> 30s, reset ngay
+    // khi server tra loi lai (ke ca 404).
+    if (Date.now() < state.lectureResolveErrorUntil) {
+      debugLog('resolver:skip-error-backoff', { reason, retryInMs: state.lectureResolveErrorUntil - Date.now() });
+      return;
+    }
 
     state.resolvingLecture = true;
     debugLog('resolver:start', { reason, lectureUrl });
@@ -1512,14 +1742,22 @@
         // via the sidecar is a cheap disk-only scan — a longer backoff just
         // made a freshly-started job invisible for its whole first window.
         state.lectureResolve404Until = Date.now() + 5000;
+        state.lectureResolveErrorStreak = 0;
+        state.lectureResolveErrorUntil = 0;
         debugLog('resolver:404-backoff', { reason, retryAfterMs: 5000 });
-        setStatus('Chua co ban dich audio/sub cho video nay');
-        setSubtitleStatus('Chua co ban dich audio/sub cho video nay');
+        const waitingText = Date.now() < state.quickDubPendingUntil
+          ? QUICK_DUB_WAITING_TEXT
+          : 'Chua co ban dich audio/sub cho video nay';
+        setStatus(waitingText);
+        setSubtitleStatus(waitingText);
         return;
       }
       if (!response.ok) {
         throw new Error(`Resolve failed: ${response.status}`);
       }
+
+      state.lectureResolveErrorStreak = 0;
+      state.lectureResolveErrorUntil = 0;
 
       const manifest = await response.json();
       if (!manifest || !manifest.sync_id) {
@@ -1533,7 +1771,15 @@
       });
       await connect({ source: 'resolver' });
     } catch (err) {
-      debugLog('resolver:error', { reason, message: err && err.message ? err.message : 'unknown' });
+      state.lectureResolveErrorStreak = (state.lectureResolveErrorStreak || 0) + 1;
+      const backoffMs = Math.min(5000 * Math.pow(2, state.lectureResolveErrorStreak - 1), 30000);
+      state.lectureResolveErrorUntil = Date.now() + backoffMs;
+      debugLog('resolver:error', {
+        reason,
+        message: err && err.message ? err.message : 'unknown',
+        retryAfterMs: backoffMs,
+        streak: state.lectureResolveErrorStreak,
+      });
       setStatus('Khong tra cuu duoc live sync cho video nay');
     } finally {
       state.resolvingLecture = false;
@@ -1548,6 +1794,8 @@
     const previousLectureUrl = state.lastLectureUrl;
     state.lastLectureUrl = lectureUrl;
     state.lectureResolve404Until = 0;
+    state.lectureResolveErrorUntil = 0;
+    state.lectureResolveErrorStreak = 0;
     debugLog('lecture:changed', { previousLectureUrl, lectureUrl });
     if (previousLectureUrl) {
       disconnect('lecture-change', false);
@@ -1574,16 +1822,25 @@
       }
       if (!video && !isUsableAudio(state.audio)) {
         if (state.subtitleOverlay) state.subtitleOverlay.hidden = true;
+        hideSlidesPanel();
         debugLog('render:waiting-video', { clockSource: clock.source });
         setSubtitleStatus('Subtitles waiting for video');
         return;
       }
       if (!state.manifest && !previewActive) {
         if (state.subtitleOverlay) state.subtitleOverlay.hidden = true;
+        hideSlidesPanel();
         debugLog('render:waiting-manifest', { clockSource: clock.source });
         scheduleAutoReconnect('render:waiting-manifest');
         setSubtitleStatus('Subtitles waiting for manifest');
         return;
+      }
+      // Panel bài trình bày chạy trên CÙNG tick + đồng hồ với phụ đề, nhưng
+      // độc lập với toggle phụ đề — vẽ trước các early-return của phụ đề.
+      if (state.quizActiveQuestion) {
+        hideSlidesPanel();
+      } else {
+        renderSlidesPanel(video, clock.timeSeconds * 1000);
       }
       if ((!subtitlesEnabled || state.quizActiveQuestion) && !previewActive) {
         if (state.subtitleOverlay) state.subtitleOverlay.hidden = true;
@@ -1616,7 +1873,8 @@
         return;
       }
 
-      overlay.textContent = activeText;
+      const cueSegment = cue.index >= 0 ? segments[cue.index] : null;
+      renderSubtitleLines(overlay, cueSegment, activeText);
       overlay.hidden = false;
       positionSubtitleOverlay(overlay, video);
       debugLog('render:cue', {
@@ -1714,6 +1972,7 @@
         offsetSeconds,
         ambient: currentAmbient(),
         subtitles: currentSubtitleSettings(),
+        slides: currentSlidesSettings(),
         learning: { enabled: learningInput.checked },
       },
     });
@@ -1803,6 +2062,7 @@
       const localBlobUrl = await fetchAudioAsBlobUrl(baseUrl, manifest);
       const audio = new Audio(localBlobUrl);
       audio.preload = 'auto';
+      if (state.viewerPrefs) audio.volume = state.viewerPrefs.dubVolume;
       debugLog('manifest:received', {
         syncId: manifest.sync_id,
         segmentCount: Array.isArray(manifest.segments) ? manifest.segments.length : 0,
@@ -1829,6 +2089,8 @@
       state.video = video;
       state.connected = true;
       state.unreadyNoticeShown = false;
+      state.lastRenderedSlideKey = null;
+      updateSlidesToggleAvailability();
       renderReadinessTimeline(manifest);
       bindAudioSubtitleEvents(audio);
       startSubtitleRendering('connect');
@@ -1839,6 +2101,10 @@
 
       if (!isFullyStreamed(manifest)) {
         startStreamingPoll();
+      } else if (!manifest.presentation_plan) {
+        // Manifest cache đã hoàn chỉnh nhưng plan có thể đang được backfill
+        // nền phía server (cache-hit) — cho 1 lần fetch gia hạn để bắt kịp.
+        schedulePresentationPlanGraceFetch();
       }
 
       if (!video.paused) {
@@ -1859,6 +2125,15 @@
       savePanelState();
     } catch (err) {
       debugLog('connect:error', { source, message: err && err.message ? err.message : 'unknown' });
+      if (isContextInvalidated(err)) {
+        // Extension vua duoc reload/update trong khi tab nay van mo: content
+        // script cu thanh "mo coi" — fetch van chay (resolve/manifest van 200)
+        // nhung moi API cua extension deu nem loi. Neu cu thu lai, vong
+        // resolve->connect->error lap moi 2s va tao them 1 blob URL moi moi
+        // vong (nhap nhay + ro ri bo nho). Dung han va bao nguoi dung F5.
+        markContextDead();
+        return;
+      }
       setStatus(err && err.message ? err.message : 'Local app offline');
       disconnect('connect-error', true);
       state.connecting = false;
@@ -1872,9 +2147,39 @@
     }
   }
 
+  // Chrome/Edge huy context cua extension khi no duoc reload, update, tat/bat
+  // lai, hoac service worker chet. Content script da chay trong trang thi
+  // KHONG bi go ra — no tiep tuc song nhung moi chrome.* deu nem loi nay.
+  function isContextInvalidated(err) {
+    const msg = String((err && err.message) || err || '');
+    return msg.includes('Extension context invalidated')
+      || msg.includes("reading 'sendMessage'")
+      || !(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id);
+  }
+
+  // Dung han moi vong lap va noi ro phai lam gi. Khong the tu hoi phuc: chi
+  // co tai lai trang moi bom duoc content script moi.
+  function markContextDead() {
+    if (state.contextDead) return;
+    state.contextDead = true;
+    debugLog('context:dead', {});
+    try { disconnect('context-invalidated', false); } catch (_e) { /* ignore */ }
+    state.connecting = false;
+    setStatus('⚠️ Extension vừa được nạp lại — hãy tải lại trang (F5) để dùng tiếp.');
+  }
+
   function disconnect(reason = 'manual', updateStatus = true) {
     debugLog('disconnect', { reason, updateStatus });
     stopStreamingPoll();
+    if (state.presentationGraceTimer) {
+      clearTimeout(state.presentationGraceTimer);
+      state.presentationGraceTimer = null;
+    }
+    if (state.slidesPanel) {
+      state.slidesPanel.remove();
+      state.slidesPanel = null;
+    }
+    state.lastRenderedSlideKey = null;
     if (state.autoReconnectTimer) {
       clearTimeout(state.autoReconnectTimer);
       state.autoReconnectTimer = null;
@@ -1907,6 +2212,7 @@
     state.connected = false;
     state.connecting = false;
     renderReadinessTimeline(null);
+    updateSlidesToggleAvailability();
     resetQuizState(true);
     setLearningStatus(learningInput.checked ? 'Learning idle' : 'Learning off');
     stopSubtitleRendering(true, `disconnect:${reason}`, updateStatus);
@@ -1919,12 +2225,69 @@
       state.controller.setAmbient(currentAmbient());
     }
     savePanelState();
+    persistPanelPrefs();
   }
 
   function applySubtitleChange() {
     updateSubtitleLabels();
     renderSubtitle();
     savePanelState();
+    persistPanelPrefs();
+  }
+
+  // ── Cai dat chung (popup) <-> bang tren trang ─────────────────────────────
+  function applySubtitleStyle(overlay) {
+    if (!overlay || !prefsApi || !state.viewerPrefs) return;
+    const vars = prefsApi.subtitleCssVars(state.viewerPrefs);
+    Object.entries(vars).forEach(([name, value]) => overlay.style.setProperty(name, value));
+  }
+
+  function renderSubtitleLines(overlay, segment, text) {
+    const bilingual = Boolean(state.viewerPrefs && state.viewerPrefs.bilingual);
+    const lines = prefsApi ? prefsApi.subtitleLines(segment, text, bilingual) : [String(text || '')];
+    const key = lines.join('\n');
+    if (overlay.dataset.linesKey === key) return;
+    overlay.dataset.linesKey = key;
+    overlay.textContent = '';
+    lines.forEach((line, index) => {
+      const isOriginal = lines.length > 1 && index === 0;
+      overlay.appendChild(makeEl(
+        'div',
+        isOriginal ? 'udemy-live-sync-subtitle-original' : 'udemy-live-sync-subtitle-main',
+        line,
+      ));
+    });
+  }
+
+  // Popup la noi chinh; khi doi thanh truot tren bang thi cung ghi nguoc lai
+  // de hai noi luon khop.
+  function persistPanelPrefs() {
+    if (!prefsApi || !state.viewerPrefs) return;
+    const next = prefsApi.normalizePrefs({
+      ...state.viewerPrefs,
+      originalVolume: Number(speakingRange.value) / 100,
+      subtitle: { ...state.viewerPrefs.subtitle, size: Number(subtitleSizeRange.value) },
+    });
+    state.viewerPrefs = next;
+    storageSet({ [VIEWER_PREFS_KEY]: next });
+  }
+
+  // Ap cai dat tu storage — KHONG ghi nguoc lai (tranh vong lap onChanged).
+  function applyViewerPrefs(raw) {
+    if (!prefsApi) return;
+    const prefs = prefsApi.normalizePrefs(raw);
+    state.viewerPrefs = prefs;
+    speakingRange.value = Math.round(prefs.originalVolume * 100);
+    subtitleSizeRange.value = prefs.subtitle.size;
+    if (state.audio) state.audio.volume = prefs.dubVolume;
+    if (state.subtitleOverlay) {
+      applySubtitleStyle(state.subtitleOverlay);
+      delete state.subtitleOverlay.dataset.linesKey;
+    }
+    updateVolumeLabels();
+    updateSubtitleLabels();
+    if (state.controller) state.controller.setAmbient(currentAmbient());
+    renderSubtitle();
   }
 
   function applyLearningChange() {
@@ -1961,6 +2324,13 @@
   });
   muteInput.addEventListener('change', applyAmbientChange);
   subtitleInput.addEventListener('change', applySubtitleChange);
+  if (slidesInput) {
+    slidesInput.addEventListener('change', () => {
+      if (!slidesInput.checked) hideSlidesPanel();
+      renderSubtitle();
+      savePanelState();
+    });
+  }
   learningInput.addEventListener('change', applyLearningChange);
   subtitleSizeRange.addEventListener('input', applySubtitleChange);
   testSubtitleBtn.addEventListener('click', forceSubtitlePreview);
@@ -1977,13 +2347,14 @@
 
   initPanelDrag();
 
-  storageGet({ [lectureKey()]: null, [PANEL_STATE_KEY]: null }).then((saved) => {
+  storageGet({ [lectureKey()]: null, [PANEL_STATE_KEY]: null, [VIEWER_PREFS_KEY]: null }).then((saved) => {
     restorePanelUiState(saved[PANEL_STATE_KEY]);
     const data = saved[lectureKey()];
     if (!data) {
       updateVolumeLabels();
       updateSubtitleLabels();
       updateOffsetLabel();
+      applyViewerPrefs(saved[VIEWER_PREFS_KEY]);
       return;
     }
     if (data.syncId) syncInput.value = data.syncId;
@@ -1997,6 +2368,9 @@
       subtitleInput.checked = data.subtitles.enabled !== false;
       subtitleSizeRange.value = Math.max(18, Math.min(42, Number(data.subtitles.size) || 28));
     }
+    if (data.slides && slidesInput) {
+      slidesInput.checked = data.slides.enabled !== false;
+    }
     if (data.learning) {
       learningInput.checked = data.learning.enabled !== false;
       setLearningStatus(learningInput.checked ? 'Learning idle' : 'Learning off');
@@ -2005,6 +2379,8 @@
     updateVolumeLabels();
     updateSubtitleLabels();
     updateOffsetLabel();
+    // Cai dat chung (popup) thang cai dat rieng tung bai da luu.
+    applyViewerPrefs(saved[VIEWER_PREFS_KEY]);
     setStatus(data.syncId ? 'Previous narration ready to reconnect' : 'Waiting for video');
     if (data.syncId) {
       scheduleAutoReconnect('storage-load', 1000);
@@ -2013,6 +2389,7 @@
   });
 
   setInterval(() => {
+    if (state.contextDead) return;
     if (!state.connected && findVideo()) {
       setStatus(syncInput.value.trim() ? 'Ready to connect' : 'Paste sync ID from local app');
       resolveCurrentLecture('idle-watch');
@@ -2020,6 +2397,38 @@
     }
   }, 2000);
 
+  // Nut "Long tieng" (popup/background) vua tao job cho trang nay: bo
+  // backoff va tra cuu ngay de giong Viet phat som nhat co the.
+  function onQuickDubStarted() {
+    state.quickDubPendingUntil = Date.now() + QUICK_DUB_PENDING_MS;
+    state.lectureResolve404Until = 0;
+    state.lectureResolveErrorUntil = 0;
+    state.lectureResolveErrorStreak = 0;
+    setPanelCollapsed(false, false);
+    setStatus(QUICK_DUB_WAITING_TEXT);
+    debugLog('quick-dub:started');
+    resolveCurrentLecture('quick-dub');
+  }
+
+  if (globalThis.chrome && chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (!message) return false;
+      if (message.type === 'quick-dub:started') onQuickDubStarted();
+      if (message.type === 'live-sync:ping') sendResponse({ ok: true });
+      return false;
+    });
+  }
+  if (globalThis.chrome && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes[VIEWER_PREFS_KEY]) {
+        applyViewerPrefs(changes[VIEWER_PREFS_KEY].newValue);
+      }
+    });
+  }
+
   watchLectureChange();
-  setInterval(watchLectureChange, 1000);
+  setInterval(() => {
+    if (state.contextDead) return;
+    watchLectureChange();
+  }, 1000);
 })();

@@ -112,6 +112,32 @@
     return findActiveSubtitleCue(segments, timeSeconds, 0).text;
   }
 
+  // Slide/bullet đang hoạt động tại timeMs trong presentation_plan.slides.
+  // Ngữ nghĩa "sticky": giữa 2 bullet cùng slide → giữ bullet trước (không
+  // nháy); sang slide mới đúng tại start_ms; sau bullet/slide cuối → giữ
+  // nguyên (không tắt panel trong khoảng lặng cuối video).
+  function findActiveSlide(slides, timeMs) {
+    const list = Array.isArray(slides) ? slides : [];
+    if (!list.length) return null;
+    const t = Number(timeMs) || 0;
+    const first = list[0];
+    if (t < Number(first && first.start_ms)) return null;
+    let slideIndex = 0;
+    for (let i = 0; i < list.length; i += 1) {
+      const startMs = Number(list[i] && list[i].start_ms);
+      if (Number.isFinite(startMs) && startMs <= t) slideIndex = i; else break;
+    }
+    const slide = list[slideIndex];
+    const bullets = Array.isArray(slide && slide.bullets) ? slide.bullets : [];
+    if (!bullets.length) return { slideIndex, bulletIndex: null };
+    let bulletIndex = 0;
+    for (let i = 0; i < bullets.length; i += 1) {
+      const cueStart = Number(bullets[i] && bullets[i].cue_start_ms);
+      if (Number.isFinite(cueStart) && cueStart <= t) bulletIndex = i; else break;
+    }
+    return { slideIndex, bulletIndex };
+  }
+
   function clampVolume(value) {
     return Math.max(0, Math.min(1, Number(value) || 0));
   }
@@ -197,10 +223,22 @@
       audio.playbackRate = Number(video.playbackRate) || 1;
     }
 
+    // Trong luc server con dang doc, file audio chi dai toi "bien" da doc
+    // (xem TimelineAccumulator.export_to). Target vuot duration = khoang lang
+    // chua co tieng: play() tren media da ended se tua ve 0 va phat lai tu dau.
+    function targetBeyondAudio() {
+      const duration = Number(audio.duration);
+      return Number.isFinite(duration) && duration > 0 && targetTime() >= duration - 0.05;
+    }
+
     async function ensureAudioPlaying() {
       if (video.paused || video.ended || !audio.play) return;
       if (!readyForTarget()) {
         blockForUnready();
+        return;
+      }
+      if (targetBeyondAudio()) {
+        if (audio.pause && !audio.paused) audio.pause();
         return;
       }
       try {
@@ -359,6 +397,7 @@
     createSyncController,
     findActiveSubtitle,
     findActiveSubtitleCue,
+    findActiveSlide,
     findPrimaryVideo,
     collectVideos,
   };

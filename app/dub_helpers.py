@@ -2857,6 +2857,147 @@ def parse_numbered_lines(text: str) -> dict[int, str]:
     return result
 
 
+def apply_manual_translation(job, translation_text: str) -> dict:
+    """Parse a pasted ``[n] text`` Vietnamese translation against *job*'s
+    current transcript, resolve prepack-vs-packed numbering, and resume the
+    job's manual-translation wait (``job._resume_event``).
+
+    Pure extraction of the parsing/resume body ``app/main.py::submit_translation``
+    used to contain inline — factored out so a non-HTTP caller (a whole-course
+    translate-batch orchestrator looping over many synthetic jobs) can drive
+    the exact same pause/resume path ``run_live_sync_job`` exposes at its
+    manual-translation branch, without a `Request` object and without raising
+    `HTTPException`.
+
+    Requires ``job.status == "awaiting_translation"``. Never raises — any
+    failure returns ``{"ok": False, "error": str, "http_status": int}`` so an
+    HTTP wrapper can re-raise the equivalent HTTPException unchanged.
+
+    On success sets ``job.transcript_vi`` (directly, or via
+    ``job._pending_translation_fill`` for the caller's own event-loop-bound
+    Google-fallback pass — see ``_complete_pending_translation`` in
+    app/main.py) and sets ``job._resume_event``. Returns
+    ``{"ok": True, "matched": int, "total": int, "missing": int,
+      "fallback_pending": int, "used_prepack_numbering": bool}``.
+    """
+    if job.status != "awaiting_translation":
+        return {
+            "ok": False,
+            "error": f"Job is not awaiting translation (status: {job.status})",
+            "http_status": 400,
+        }
+
+    if not translation_text.strip():
+        return {"ok": False, "error": "Translation text is empty", "http_status": 400}
+
+    parsed = parse_numbered_lines(translation_text)
+    segments_en = job.transcript_en or []
+    segment_count = len(segments_en)
+
+    if not parsed:
+        return {
+            "ok": False,
+            "error": "Không tìm thấy dòng nào có dạng [n] text",
+            "http_status": 400,
+        }
+
+    # Packing (LIVE_SYNC_PACKING) only ever REDUCES cue count relative to the
+    # original per-caption transcript, so a translation numbered against the
+    # PRE-pack transcript will contain line numbers beyond segment_count —
+    # unambiguous proof of which numbering the user used. Accept both so a
+    # translation already done against an earlier (unpacked) transcript_en.txt
+    # export doesn't need to be redone.
+    segments_prepack = job.segments_prepack or segments_en
+    prepack_count = len(segments_prepack)
+    using_prepack_numbering = (
+        prepack_count > segment_count and max(parsed.keys(), default=0) > segment_count
+    )
+
+    if using_prepack_numbering:
+        target_count = prepack_count
+        target_segments = segments_prepack
+    else:
+        target_count = segment_count
+        target_segments = segments_en
+
+    provided = {
+        i: parsed[i] for i in parsed if 1 <= i <= target_count and parsed[i]
+    }
+    missing = [i for i in range(1, target_count + 1) if i not in provided]
+
+    def _finalize_translations(filled: dict) -> list:
+        base = [filled.get(i, "") for i in range(1, target_count + 1)]
+        if not using_prepack_numbering:
+            return base
+        prepack_translations = base
+        translations = []
+        for seg in segments_en:
+            packed_from = seg.get("packed_from") if isinstance(seg, dict) else None
+            if packed_from:
+                # Space-joined to match how pack_segments merges the ORIGINAL
+                # English text for the same packed cue (dub_helpers.py:433:
+                # "seg['text'].rstrip() + ' ' + nxt['text'].lstrip()") — a
+                # comma separator would double up if a translated fragment
+                # already ends in its own punctuation.
+                parts = [prepack_translations[j] for j in packed_from if 0 <= j < prepack_count]
+                translations.append(" ".join(p.strip() for p in parts if p.strip()))
+            else:
+                translations.append("")
+        return translations
+
+    if not missing:
+        job.transcript_vi = _finalize_translations(provided)
+        job.update("translating", 56, f"Đã nhận {len(parsed)}/{segment_count} câu dịch. Tiếp tục lồng tiếng...")
+        job._resume_event.set()
+        return {
+            "ok": True,
+            "matched": len(parsed),
+            "total": segment_count,
+            "missing": 0,
+            "fallback_pending": 0,
+            "used_prepack_numbering": using_prepack_numbering,
+        }
+
+    # Some line numbers didn't match this job's segmentation. The Google
+    # fallback for those lines used to run RIGHT HERE, synchronously, on the
+    # event loop — one blocking HTTP request per missing line. A paste whose
+    # numbering was off froze the ENTIRE server for minutes (py-spy caught
+    # MainThread inside deep_translator mid-SSL-handshake, 2026-07-08) and
+    # the job never reached TTS because _resume_event.set() sat below the
+    # loop. The fallback is now handed to the RESUMED job coroutine
+    # (_complete_pending_translation runs right after every
+    # _resume_event.wait()) which translates the gaps concurrently in
+    # executor threads — this function returns immediately.
+    if len(missing) > target_count * 0.2:
+        print(
+            f"[WARN] apply_manual_translation job {job.id}: {len(missing)}/{target_count} dòng dịch "
+            f"không khớp số thứ tự — bản dán vào có thể đánh số theo segmentation khác. "
+            f"Đang dịch bù nền bằng Google Translate.",
+            flush=True,
+        )
+    job.update(
+        "translating", 55,
+        f"Đã nhận {len(provided)}/{target_count} câu; đang dịch bù {len(missing)} dòng thiếu...",
+    )
+    job._pending_translation_fill = {
+        "provided": provided,
+        "missing": missing,
+        "target_segments": target_segments,
+        "finalize": _finalize_translations,
+        "target_count": target_count,
+    }
+    job._resume_event.set()
+
+    return {
+        "ok": True,
+        "matched": len(parsed),
+        "total": segment_count,
+        "missing": len(missing),
+        "fallback_pending": len(missing),
+        "used_prepack_numbering": using_prepack_numbering,
+    }
+
+
 def load_transcript_vi(
     filepath: str,
     segment_count: int,

@@ -61,7 +61,13 @@ def test_create_live_sync_job_uses_cookie_ref(monkeypatch, tmp_path):
         return None
 
     cookie_file = tmp_path / "cookies.txt"
-    cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    # Phai la cookies Udemy that: create_job bo cookies khong thuoc domain cua
+    # nguon (chan ref cua nen tang khac bi keo sang nham job).
+    cookie_file.write_text(
+        "# Netscape HTTP Cookie File\n"
+        ".udemy.com\tTRUE\t/\tTRUE\t2000000000\taccess_token\ttoken-value\n",
+        encoding="utf-8",
+    )
     main.cookie_refs.clear()
     main.cookie_refs["live-ref"] = {"path": str(cookie_file), "user_agent": "UA"}
     monkeypatch.setattr(main, "run_job", noop_run_job)
@@ -468,6 +474,107 @@ def test_run_live_sync_job_does_not_publish_missing_progressive_audio_file(monke
     assert versions_attempted == {"audio_000000.mp3", "audio_000001.mp3"}
 
 
+def test_run_live_sync_job_auto_applies_translation_from_whole_course_batch(monkeypatch, tmp_path):
+    """Regression: a manual live-sync job for a LinkedIn lecture whose
+    translation was ALREADY supplied via the whole-course translate-batch
+    import (app/routes_linkedin_translate.py) must reuse it instead of
+    pausing at awaiting_translation and asking the user to paste "just this
+    one video"'s translation again — this happens whenever a job for that
+    lecture is created OUTSIDE the batch orchestrator (the user resubmitting
+    the main dub form, or the browser extension creating a job as it
+    navigates to the lecture's page)."""
+    from app import linkedin_translate_batches as batches
+
+    output_dir = tmp_path / "output"
+    monkeypatch.setattr(main, "OUTPUT_DIR", str(output_dir))
+    monkeypatch.setattr(main, "FFMPEG_EXE", "ffmpeg")
+    monkeypatch.setenv("LIVE_SYNC_PACKING", "0")
+    monkeypatch.setenv("PUNCT_REALIGN_LIVE_SYNC", "0")
+
+    lecture_url = "https://www.linkedin.com/learning/some-course/lesson-two"
+    sub_file = tmp_path / "sub.vtt"
+    sub_file.write_text("WEBVTT\n", encoding="utf-8")
+    # >= 6 words/cue and >= 1.5s gaps so merge_short_segments (min 6 words)
+    # doesn't collapse these into 1 segment before the count-match check.
+    segments = [
+        {"start": float(i) * 5.0, "end": float(i) * 5.0 + 3.5,
+         "text": f"This is sentence number {i} for testing purposes here."}
+        for i in range(2)
+    ]
+
+    state = batches.new_translate_batch_state(
+        course_id="some-course", course_url=lecture_url, course_title="Some course",
+        cookie_ref=None,
+        settings={"target_language": "vi", "tts_engine": "vieneu", "voice": "", "content_mode": "default",
+                  "translation_mode": "manual_batch", "quiz_enabled": True},
+        lectures=[{
+            "lecture_id": "2", "title": "Lesson two", "order": 2, "chapter": "", "url": lecture_url,
+            "global_start_index": 1, "global_end_index": 2, "segment_count": 2,
+            "status": "pending", "sync_id": None, "error": None,
+            "current_stage": None, "current_message": None, "updated_at": None,
+            # Already imported via the whole-course batch — different from this
+            # job's own on-the-fly numbering, proving it was actually reused.
+            "translation_text": "[1] Cau tieng Viet mot.\n[2] Cau tieng Viet hai.",
+        }],
+        total_segments=2,
+    )
+    batches.save_translate_batch(str(output_dir), state)
+
+    async def fake_download_subtitles_only(**_kwargs):
+        return str(sub_file)
+
+    def fake_parse_subtitle_file(_path):
+        return list(segments)
+
+    def fake_export_timeline_audio(_segments, _results, output_path, **_kwargs):
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(output_path).write_bytes(b"audio")
+        return 1000
+
+    async def fake_synthesize_tts_parallel(**kwargs):
+        results = []
+        for i in range(len(kwargs["segments"])):
+            if kwargs.get("on_segment_start"):
+                await kwargs["on_segment_start"](i)
+            path = tmp_path / f"seg_{i}.wav"
+            path.write_bytes(b"wav")
+            result = (i * 1000, 200, str(path), 0, {})
+            results.append(result)
+            if kwargs.get("on_segment_done"):
+                await kwargs["on_segment_done"](i, result)
+        return results
+
+    monkeypatch.setattr("app.downloader.download_subtitles_only", fake_download_subtitles_only)
+    monkeypatch.setattr("app.dub_helpers.parse_subtitle_file", fake_parse_subtitle_file)
+    monkeypatch.setattr("app.live_sync.export_timeline_audio", fake_export_timeline_audio)
+    monkeypatch.setattr("app.dubbing.synthesize_tts_parallel", fake_synthesize_tts_parallel)
+
+    # Lesson URL has DIFFERENT tracking query params than what was stored at
+    # export time — must still match via sanitize_url_for_display normalization.
+    job = main.Job(
+        "job-reuse-batch-translation",
+        lecture_url + "?resume=false&u=999",
+        source="linkedin_learning",
+        ai_auto=False,
+        auto_translate=False,
+        output_mode="live_sync",
+        tts_engine="edge_tts",
+    )
+
+    async def fake_progress_cb(stage, pct, msg, meta=None):
+        job.update(stage, pct, msg, meta)
+
+    # A broken fix would hang forever on job._resume_event.wait() — nothing
+    # else in this test would ever set it, unlike a real human paste via
+    # POST /api/jobs/{id}/translation. Timeout turns that into a fast failure.
+    asyncio.run(asyncio.wait_for(
+        main.run_live_sync_job(job, str(tmp_path / "run"), fake_progress_cb), timeout=10.0,
+    ))
+
+    assert job.status == "done"
+    assert job.transcript_vi == ["Cau tieng Viet mot.", "Cau tieng Viet hai."]
+
+
 def test_run_live_sync_job_tracks_voiced_and_in_audio_and_prunes_old_versions(monkeypatch, tmp_path):
     """The streaming-frontier contract: a cue flips `voiced` the moment its
     TTS result lands, but `in_audio` only after a VERIFIED export actually
@@ -499,20 +606,15 @@ def test_run_live_sync_job_tracks_voiced_and_in_audio_and_prunes_old_versions(mo
     async def fake_acquire_guarded_translations(_job, segs, _content_mode, ai_mode=False, run_dir=None):
         return [f"vi {i}" for i in range(len(segs))]
 
-    # Drive the REAL accumulator (so exported_indices reflects real
-    # placements) but skip the actual mp3 encode — just touch the file.
-    def fake_export_timeline_audio(_segments, results, output_path, **kwargs):
-        acc = kwargs.get("accumulator")
-        if acc is not None:
-            acc.add_new_clips(
-                results,
-                completed_indices=kwargs.get("completed_indices"),
-                force_seal=bool(kwargs.get("force")),
-            )
-        path = Path(output_path)
+    # Drive the REAL accumulator and export_to (so exported_indices reflects
+    # what each file really contains) but skip the mp3 encode — touch the file.
+    def fake_encode(_segment, out, _fmt, **_kwargs):
+        path = Path(out)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"audio")
-        return 1000
+
+    monkeypatch.setattr(_live_sync_module_top, "_atomic_export_audio", fake_encode)
+    fake_export_timeline_audio = _live_sync_module_top.export_timeline_audio
 
     saved_manifests = []
     real_save_manifest = _live_sync_module_top.save_manifest
@@ -1131,6 +1233,101 @@ def test_run_live_sync_job_realign_preserves_packed_from_for_manifest_sub_segmen
     ]
 
 
+def test_run_live_sync_job_manifest_stores_packed_stage_translation_for_resume(monkeypatch, tmp_path):
+    """Regression for the root-cause bug found 2026-08-21 (see
+    scratch/reports/live_sync_resume_root_cause_2026-08-21.md): the
+    resume-hook in `run_live_sync_job` compares an OLD manifest's cue count
+    against the NEW run's cue count at the moment translation is awaited —
+    which is the PACKED stage (before realign), not the manifest's final
+    REALIGNED stage. Those two stages have structurally different counts by
+    design (realign intentionally re-cuts cue boundaries), so a manifest
+    that only stores the realigned segments can never support a correct
+    resume comparison. This test reuses the exact fixture from
+    test_run_live_sync_job_realign_preserves_packed_from_for_manifest_sub_segments
+    (4 lines packed into ONE cue, realign splits it back into TWO) and
+    asserts the manifest ALSO persists the packed-stage snapshot — 1 cue,
+    not 2 — so `stored_translation_text` has something apples-to-apples to
+    hand back on a later resume."""
+    output_dir = tmp_path / "output"
+    monkeypatch.setattr(main, "OUTPUT_DIR", str(output_dir))
+    monkeypatch.setattr(main, "FFMPEG_EXE", "ffmpeg")
+
+    sub_file = tmp_path / "sub.vtt"
+    sub_file.write_text("WEBVTT\n", encoding="utf-8")
+
+    segments_prepack, translation = _live_sync_packed_from_fixture()
+
+    async def fake_download_subtitles_only(**kwargs):
+        return str(sub_file)
+
+    def fake_parse_subtitle_file(_path):
+        return [dict(s) for s in segments_prepack]
+
+    async def fake_acquire_guarded_translations(job, segs, content_mode, ai_mode=False, run_dir=None):
+        assert len(segs) == 1, "expected pack_segments to have merged all 4 lines into one cue"
+        return [translation]
+
+    async def fake_synthesize_tts_parallel(**kwargs):
+        n = len(kwargs["segments"])
+        results = []
+        for i in range(n):
+            path = tmp_path / f"seg_{i}.wav"
+            from pydub import AudioSegment
+            AudioSegment.silent(duration=200, frame_rate=24000).export(path, format="wav")
+            results.append((i * 2000, 200, str(path), 0, {}))
+            if kwargs.get("on_segment_done"):
+                await kwargs["on_segment_done"](i, results[-1])
+        return results
+
+    async def fake_warm_vieneu_pool():
+        return None
+
+    monkeypatch.setattr("app.downloader.download_subtitles_only", fake_download_subtitles_only)
+    monkeypatch.setattr("app.dub_helpers.parse_subtitle_file", fake_parse_subtitle_file)
+    monkeypatch.setattr(main, "acquire_guarded_translations", fake_acquire_guarded_translations)
+    monkeypatch.setattr("app.dubbing.synthesize_tts_parallel", fake_synthesize_tts_parallel)
+    monkeypatch.setattr("app.dub_helpers.warm_vieneu_pool", fake_warm_vieneu_pool)
+
+    from app import live_sync as _live_sync_module
+
+    job = main.Job(
+        "job-packed-stage-1",
+        "https://www.youtube.com/watch?v=packedstagetest1",
+        source="youtube",
+        ai_auto=True,
+        tts_engine="edge_tts",
+    )
+
+    settings = main._live_sync_settings(job)
+    key = _live_sync_module.build_settings_key(job.download_url, settings, source=job.source)
+
+    async def _fake_progress_cb(stage, pct, msg, meta=None):
+        job.update(stage, pct, msg, meta)
+
+    run_dir = str(tmp_path / "run")
+    asyncio.run(main.run_live_sync_job(job, run_dir, _fake_progress_cb))
+
+    final = _live_sync_module.load_manifest(str(output_dir), key.sync_id)
+    # Final (realigned) stage really did change the count — otherwise this
+    # test wouldn't be exercising the bug at all.
+    assert final["segments_total"] == 2
+
+    # But the PACKED-stage snapshot (pre-realign) must be preserved
+    # separately, matching what the awaiting_translation checkpoint actually
+    # showed the user (1 packed cue, per the assert inside
+    # fake_acquire_guarded_translations above).
+    assert final["packed_segment_count"] == 1
+    assert final["packed_translations"] == [translation]
+
+    from app.live_sync_resume import stored_translation_text
+
+    text, count = stored_translation_text(str(output_dir), key.sync_id)
+    # A resume-hook comparing against a FRESH packed run (also 1 cue, same
+    # subtitle source) must see a MATCHING count here — not 2.
+    assert count == 1
+    assert text == f"[1] {translation}"
+
+
 def test_run_live_sync_job_disables_punct_realign_via_own_flag(monkeypatch, tmp_path):
     """PUNCT_REALIGN_LIVE_SYNC must be toggle-able independently of
     LIVE_SYNC_PACKING — disabling only the realign flag should still let
@@ -1670,3 +1867,230 @@ def test_complete_pending_translation_noop_without_pending_fill():
     job.transcript_vi = ["Xin chao."]
     asyncio.run(main._complete_pending_translation(job))
     assert job.transcript_vi == ["Xin chao."]
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Presentation plan nhúng trong manifest live-sync (panel nổi qua extension)
+# ─────────────────────────────────────────────────────────────────────────
+
+def _presentation_harness(monkeypatch, tmp_path, *, create_presentation, fake_plan):
+    """Harness chung: chạy run_live_sync_job với TTS/translate/download giả,
+    trả về (job, sync_id, output_dir) sau khi job + task nền hoàn tất."""
+    output_dir = tmp_path / "output"
+    monkeypatch.setattr(main, "OUTPUT_DIR", str(output_dir))
+    monkeypatch.setattr(main, "FFMPEG_EXE", "ffmpeg")
+    # Tắt packing/realign để số cue vào generate_slide_plan là deterministic.
+    monkeypatch.setenv("LIVE_SYNC_PACKING", "0")
+    monkeypatch.setenv("PUNCT_REALIGN_LIVE_SYNC", "0")
+
+    sub_file = tmp_path / "sub.vtt"
+    sub_file.write_text("WEBVTT\n", encoding="utf-8")
+    segments = [
+        {"start": 0.0, "end": 2.0, "text": "Sentence one for the plan."},
+        {"start": 3.0, "end": 5.0, "text": "Sentence two for the plan."},
+    ]
+
+    async def fake_download_subtitles_only(**_kwargs):
+        return str(sub_file)
+
+    async def fake_acquire_guarded_translations(job, segs, content_mode, ai_mode=False, run_dir=None):
+        return [f"vi {i}" for i in range(len(segs))]
+
+    async def fake_synthesize_tts_parallel(**kwargs):
+        n = len(kwargs["segments"])
+        results = []
+        for i in range(n):
+            path = tmp_path / f"seg_plan_{i}.wav"
+            from pydub import AudioSegment
+            AudioSegment.silent(duration=200, frame_rate=24000).export(path, format="wav")
+            results.append((i * 2000, 200, str(path), 0, {}))
+            if kwargs.get("on_segment_done"):
+                await kwargs["on_segment_done"](i, results[-1])
+        return results
+
+    async def fake_warm_vieneu_pool():
+        return None
+
+    monkeypatch.setattr("app.downloader.download_subtitles_only", fake_download_subtitles_only)
+    monkeypatch.setattr("app.dub_helpers.parse_subtitle_file", lambda _p: list(segments))
+    monkeypatch.setattr(main, "acquire_guarded_translations", fake_acquire_guarded_translations)
+    monkeypatch.setattr("app.dubbing.synthesize_tts_parallel", fake_synthesize_tts_parallel)
+    monkeypatch.setattr("app.dub_helpers.warm_vieneu_pool", fake_warm_vieneu_pool)
+    monkeypatch.setattr("app.presentation.generate_slide_plan", fake_plan)
+
+    from app import live_sync as _live_sync_module
+
+    job = main.Job(
+        "job-present-plan",
+        "https://www.youtube.com/watch?v=planstream1",
+        source="youtube",
+        ai_auto=True,
+        tts_engine="edge_tts",
+        create_presentation=create_presentation,
+    )
+    settings = main._live_sync_settings(job)
+    key = _live_sync_module.build_settings_key(job.download_url, settings, source=job.source)
+
+    async def _fake_progress_cb(stage, pct, msg, meta=None):
+        job.update(stage, pct, msg, meta)
+
+    async def _run():
+        await main.run_live_sync_job(job, str(tmp_path / "run"), _fake_progress_cb)
+        # Chờ task nền (slide plan + tail-safety merge) chạy nốt.
+        for _ in range(50):
+            if not main._presentation_bg_tasks:
+                break
+            await asyncio.sleep(0.02)
+
+    asyncio.run(_run())
+    return job, key.sync_id, str(output_dir)
+
+
+def test_run_live_sync_job_embeds_presentation_plan_when_enabled(monkeypatch, tmp_path):
+    calls = {"n": 0}
+    plan = {
+        "version": 1,
+        "video_duration_ms": 5000,
+        "generated_by": "test",
+        "slides": [{
+            "title": "Slide test",
+            "start_ms": 0, "end_ms": 5000,
+            "bullets": [{"text": "y mot", "cue_from": 0, "cue_to": 1,
+                         "cue_start_ms": 0, "cue_end_ms": 5000}],
+        }],
+    }
+
+    async def fake_generate_slide_plan(segments, translations, video_duration_ms):
+        calls["n"] += 1
+        # Pipeline có thể pack/merge cue trước khi sinh plan — chỉ cần bảo
+        # đảm segments/translations đồng bộ và không rỗng.
+        assert len(segments) == len(translations) >= 1
+        assert video_duration_ms > 0
+        return plan
+
+    job, sync_id, output_dir = _presentation_harness(
+        monkeypatch, tmp_path, create_presentation=True, fake_plan=fake_generate_slide_plan,
+    )
+
+    from app import live_sync as _live_sync_module
+    assert job.status == "done"
+    assert calls["n"] == 1
+    final = _live_sync_module.load_manifest(output_dir, sync_id)
+    assert final is not None
+    assert final["presentation_plan"] is not None
+    assert final["presentation_plan"]["slides"][0]["title"] == "Slide test"
+
+
+def test_run_live_sync_job_skips_presentation_plan_when_disabled(monkeypatch, tmp_path):
+    async def fake_generate_slide_plan(*_a, **_k):
+        raise AssertionError("generate_slide_plan không được gọi khi create_presentation=False")
+
+    job, sync_id, output_dir = _presentation_harness(
+        monkeypatch, tmp_path, create_presentation=False, fake_plan=fake_generate_slide_plan,
+    )
+
+    from app import live_sync as _live_sync_module
+    assert job.status == "done"
+    final = _live_sync_module.load_manifest(output_dir, sync_id)
+    assert final is not None
+    assert final.get("presentation_plan") is None
+
+
+def test_run_live_sync_job_survives_presentation_plan_failure(monkeypatch, tmp_path):
+    async def fake_generate_slide_plan(*_a, **_k):
+        raise RuntimeError("AI het quota")
+
+    job, sync_id, output_dir = _presentation_harness(
+        monkeypatch, tmp_path, create_presentation=True, fake_plan=fake_generate_slide_plan,
+    )
+
+    from app import live_sync as _live_sync_module
+    # Plan lỗi KHÔNG được làm hỏng job — chỉ thiếu field trong manifest.
+    assert job.status == "done"
+    final = _live_sync_module.load_manifest(output_dir, sync_id)
+    assert final is not None
+    assert final.get("presentation_plan") is None
+
+
+def test_run_live_sync_job_publishes_prioritized_cue_without_throttle(monkeypatch, tmp_path):
+    """Viewer started mid-video: /prioritize bumped cue 10, which finishes
+    while the frontier from 0 is still at cue 2. The accumulator places it
+    out of order, and on_segment_done must export right away (not after
+    EXPORT_EVERY_N cues / 25s) so the served file — and in_audio — has it
+    while the viewer is paused there."""
+    from app.dubbing import TTSScheduler, register_scheduler, unregister_scheduler
+
+    output_dir = tmp_path / "output"
+    monkeypatch.setattr(main, "OUTPUT_DIR", str(output_dir))
+    monkeypatch.setattr(main, "FFMPEG_EXE", "ffmpeg")
+    monkeypatch.setattr("app.dub_helpers.is_live_sync_packing_enabled", lambda: False)
+
+    sub_file = tmp_path / "sub.vtt"
+    sub_file.write_text("WEBVTT\n", encoding="utf-8")
+    n_segments = 12
+    segments = [
+        {
+            "start": float(i * 3),
+            "end": float(i * 3 + 1.5),
+            "text": f"Hello there this is test segment number {i} speaking now.",
+        }
+        for i in range(n_segments)
+    ]
+
+    async def fake_download_subtitles_only(**kwargs):
+        return str(sub_file)
+
+    async def fake_acquire_guarded_translations(job, segs, content_mode, ai_mode=False, run_dir=None):
+        return [f"vi {i}" for i in range(len(segs))]
+
+    seen_mid_run = {}
+
+    async def fake_synthesize_tts_parallel(**kwargs):
+        from pydub import AudioSegment
+
+        on_done = kwargs["on_segment_done"]
+        sync_id = kwargs["scheduler_key"]
+        scheduler = TTSScheduler(list(range(n_segments)))
+        register_scheduler(sync_id, scheduler)
+        results = []
+        for i in range(n_segments):
+            path = tmp_path / f"seg_{i}.wav"
+            AudioSegment.silent(duration=200, frame_rate=24000).export(path, format="wav")
+            results.append((i * 3000, 1500, str(path), 0, {}))
+        try:
+            await on_done(0, results[0])  # first export (file held no cue yet)
+            await on_done(1, results[1])  # throttled: 1 cue since last export
+            scheduler.bump([10])
+            await on_done(10, results[10])
+            manifest = _live_sync_module_top.load_manifest(str(output_dir), sync_id)
+            seen_mid_run["in_audio"] = manifest["segments"][10]["in_audio"]
+            for i in range(n_segments):
+                if i not in (0, 1, 10):
+                    await on_done(i, results[i])
+        finally:
+            unregister_scheduler(sync_id)
+        return results
+
+    async def fake_warm_vieneu_pool():
+        return None
+
+    monkeypatch.setattr("app.downloader.download_subtitles_only", fake_download_subtitles_only)
+    monkeypatch.setattr("app.dub_helpers.parse_subtitle_file", lambda _p: list(segments))
+    monkeypatch.setattr(main, "acquire_guarded_translations", fake_acquire_guarded_translations)
+    monkeypatch.setattr("app.dubbing.synthesize_tts_parallel", fake_synthesize_tts_parallel)
+    monkeypatch.setattr("app.dub_helpers.warm_vieneu_pool", fake_warm_vieneu_pool)
+
+    job = main.Job(
+        "job-prioritized-1",
+        "https://www.youtube.com/watch?v=prioritized1",
+        source="youtube",
+        ai_auto=True,
+        tts_engine="edge_tts",
+    )
+
+    async def _fake_progress_cb(stage, pct, msg, meta=None):
+        job.update(stage, pct, msg, meta)
+
+    asyncio.run(main.run_live_sync_job(job, str(tmp_path / "run"), _fake_progress_cb))
+
+    assert seen_mid_run["in_audio"] is True

@@ -14,6 +14,7 @@ Translate + cấu hình mặc định.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 from statistics import median
 from typing import Optional
@@ -33,7 +34,15 @@ _VALID_ENGINES = {"vieneu", "edge_tts"}
 DEFAULT_TARGET_RATE = 4.8
 
 _TRANSLATE_BATCH = 50
-_TRANSLATE_CONCURRENCY = 4
+# 24, not 12: A/B on the same 1274 cues (gpt-5.4, 2026-09-28) — pre-TTS guard
+# 74-85s at 12 vs 52-55s at 24, zero 429/retries in 4 runs. If Azure starts
+# throttling, lower AI_TRANSLATE_CONCURRENCY in .env.
+_TRANSLATE_CONCURRENCY = max(1, int(os.environ.get("AI_TRANSLATE_CONCURRENCY", "24") or 24))
+# Các lượt AI kiểm bản dịch (judge / dịch lại) cũng chia khúc + chạy song song.
+# Trước đây cả video (vd 559 câu) nằm trong MỘT lời gọi → với model suy luận
+# (gpt-5.x) bước kiểm mất ~3 phút, người dùng phải chờ ngần ấy mới nghe được
+# câu đầu tiên của Live Sync (đo 2026-09-28).
+_JUDGE_BATCH = 60
 
 
 # ---------------------------------------------------------------------------
@@ -774,7 +783,10 @@ async def translate_segments_ai(
     # Ráp kết quả; câu thiếu → Google Translate riêng lẻ.
     from deep_translator import GoogleTranslator
     loop = asyncio.get_running_loop()
-    translator = GoogleTranslator(source="en", target="vi")
+    # source="auto": phu de nguon co the khong phai tieng Anh (YouTube "-orig"
+    # cua ngon ngu khac), nen de Google tu nhan dien thay vi ep "en" — ep sai
+    # nguon thi Google tra ve gan nhu nguyen van.
+    translator = GoogleTranslator(source="auto", target="vi")
 
     result: list[str] = []
     for i in range(1, n + 1):
@@ -797,6 +809,31 @@ async def translate_segments_ai(
 # ---------------------------------------------------------------------------
 
 async def _retranslate(items: list[dict], content_mode: str, extra_guidance: str) -> dict[int, str]:
+    """Dịch lại một TẬP CON câu (chia khúc ``_TRANSLATE_BATCH``, song song).
+
+    Trả ``{idx: vi}``. Khúc nào lỗi thì bỏ khúc đó (fail-open từng phần), các
+    khúc khác vẫn được dùng.
+    """
+    if not items or not ai_client.is_available():
+        return {}
+    batches = [items[i:i + _TRANSLATE_BATCH] for i in range(0, len(items), _TRANSLATE_BATCH)]
+    sem = asyncio.Semaphore(_TRANSLATE_CONCURRENCY)
+
+    async def run(batch: list[dict]) -> dict[int, str]:
+        async with sem:
+            return await _retranslate_batch(batch, content_mode, extra_guidance)
+
+    results = await asyncio.gather(*(run(b) for b in batches), return_exceptions=True)
+    merged: dict[int, str] = {}
+    for result in results:
+        if isinstance(result, dict):
+            merged.update(result)
+        elif isinstance(result, BaseException):
+            print(f"[AI] dịch lại một khúc lỗi ({type(result).__name__}) — bỏ qua khúc đó", flush=True)
+    return merged
+
+
+async def _retranslate_batch(items: list[dict], content_mode: str, extra_guidance: str) -> dict[int, str]:
     """Dịch lại một TẬP CON câu, trả ``{idx: vi}`` (idx 0-based theo caller).
 
     ``items``: list ``{"idx": int, "text": en, "budget": <số từ tối đa>}``.
@@ -880,27 +917,41 @@ async def judge_and_refine(
     if not pairs:
         return translations
 
-    user = "Đánh giá các dòng (EN → VI):\n\n" + "\n".join(
-        f"[{ln}] EN: {en}\n     VI: {vi}" for ln, en, vi in pairs
-    )
-    try:
-        verdict = await ai_client.chat_json(_JUDGE_SYSTEM, user)
-    except Exception as e:
-        print(f"[AI] judge_and_refine lỗi judge: {e} — giữ bản dịch cũ", flush=True)
-        return translations
-    if not isinstance(verdict, dict):
-        return translations
+    chunks = [pairs[i:i + _JUDGE_BATCH] for i in range(0, len(pairs), _JUDGE_BATCH)]
+    sem = asyncio.Semaphore(_TRANSLATE_CONCURRENCY)
 
-    flagged: list[int] = []
-    for item in (verdict.get("flagged") or []):
-        if not isinstance(item, dict):
-            continue
+    async def judge_chunk(chunk: list[tuple[int, str, str]]) -> list[int]:
+        allowed = {ln for ln, _, _ in chunk}
+        user = "Đánh giá các dòng (EN → VI):\n\n" + "\n".join(
+            f"[{ln}] EN: {en}\n     VI: {vi}" for ln, en, vi in chunk
+        )
         try:
-            k = int(item.get("n"))
-        except (TypeError, ValueError):
-            continue
-        if 1 <= k <= n and k not in flagged:
-            flagged.append(k)
+            async with sem:
+                verdict = await ai_client.chat_json(_JUDGE_SYSTEM, user)
+        except Exception as e:
+            print(f"[AI] judge_and_refine lỗi judge một khúc: {e} — giữ bản dịch khúc đó", flush=True)
+            return []
+        if not isinstance(verdict, dict):
+            return []
+        found: list[int] = []
+        for item in (verdict.get("flagged") or []):
+            if not isinstance(item, dict):
+                continue
+            try:
+                k = int(item.get("n"))
+            except (TypeError, ValueError):
+                continue
+            if k in allowed and k not in found:
+                found.append(k)
+        return found
+
+    # Khúc nào lỗi chỉ mất cờ của khúc đó; khúc khác vẫn được sửa.
+    per_chunk = await asyncio.gather(*(judge_chunk(c) for c in chunks))
+    flagged: list[int] = []
+    for found in per_chunk:
+        for k in found:
+            if k not in flagged:
+                flagged.append(k)
     if not flagged:
         return translations
     flagged = flagged[:max_flagged]

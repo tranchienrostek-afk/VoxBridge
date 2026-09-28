@@ -169,6 +169,112 @@ def test_create_job_reuses_latest_valid_cookies(isolated_dirs):
     assert job.cookies_file == str(cookie_file)
 
 
+# ── Chan cookies cua nen tang khac ──
+
+FACEBOOK_REEL_URL = "https://www.facebook.com/reel/415727804299027"
+
+
+def _write_netscape_domain(path, domain, name, expires=FUTURE):
+    path.write_text(
+        "# Netscape HTTP Cookie File\n"
+        f"{domain}\tTRUE\t/\tTRUE\t{expires}\t{name}\ttoken-value\n",
+        encoding="utf-8",
+    )
+
+
+def test_cookie_file_matches_source_rejects_cross_platform(tmp_path):
+    from app.cookies import cookie_file_matches_source
+
+    udemy = tmp_path / "u.txt"
+    _write_netscape_domain(udemy, ".udemy.com", "access_token")
+
+    assert cookie_file_matches_source(udemy, "udemy") is True
+    assert cookie_file_matches_source(udemy, "facebook") is False
+
+
+def test_cookie_file_matches_source_reads_httponly_lines(tmp_path):
+    """Cookie phien quan trong nhat thuong nam o dong `#HttpOnly_` — doc sot
+    dong nay se ket luan nham la file khong co cookie Facebook."""
+    from app.cookies import cookie_file_matches_source
+
+    fb = tmp_path / "f.txt"
+    fb.write_text(
+        "# Netscape HTTP Cookie File\n"
+        f"#HttpOnly_.facebook.com\tTRUE\t/\tTRUE\t{FUTURE}\txs\ttoken-value\n",
+        encoding="utf-8",
+    )
+
+    assert cookie_file_matches_source(fb, "facebook") is True
+
+
+def test_cookie_file_matches_source_allows_sources_without_domain_rule(tmp_path):
+    """youtube la nguon KHONG co luat domain rieng (co chu y) — bat ky file
+    cookies nao cung duoc coi la "hop le" cho no, vi YouTube khong can cookies
+    va khong co ca che tai dung cookies theo platform. Khac voi coursera:
+    coursera CUNG khong bat buoc cookies, nhung NEU co cookie_ref kem theo thi
+    van phai la cookie coursera.org — xem test rieng ben duoi."""
+    from app.cookies import cookie_file_matches_source
+
+    other = tmp_path / "a.txt"
+    _write_netscape_domain(other, ".example.com", "k")
+
+    assert cookie_file_matches_source(other, "youtube") is True
+
+
+def test_cookie_file_matches_source_rejects_udemy_cookies_for_coursera(tmp_path):
+    """Coursera khong bat buoc cookies, nhung file Udemy khong duoc lot sang —
+    day la khiem khuyet thu dong da phat hien: truoc khi them "coursera" vao
+    COOKIE_DOMAIN_FOR_SOURCE, nhanh `if not required: return True` coi moi
+    file cookies la hop le cho nguon khong co luat, kể ca file Udemy."""
+    from app.cookies import cookie_file_matches_source
+
+    udemy = tmp_path / "u.txt"
+    _write_netscape_domain(udemy, ".udemy.com", "access_token")
+    coursera = tmp_path / "c.txt"
+    _write_netscape_domain(coursera, ".coursera.org", "CAUTH")
+
+    assert cookie_file_matches_source(udemy, "coursera") is False
+    assert cookie_file_matches_source(coursera, "coursera") is True
+
+
+def test_create_job_ignores_cookie_ref_from_another_platform(isolated_dirs):
+    """Dashboard chi giu MOT cookie_ref dung chung — ref Udemy khong duoc phep
+    theo sang job Facebook va lam job chay voi cookies vo dung."""
+    tmp_path = isolated_dirs
+    udemy_cookies = tmp_path / "cookies" / "cookies_udemy.txt"
+    _write_netscape_domain(udemy_cookies, ".udemy.com", "access_token")
+    main.cookie_refs["ref-udemy"] = {"path": str(udemy_cookies), "user_agent": "UA"}
+
+    client = TestClient(main.app)
+    resp = client.post(
+        "/api/jobs",
+        data={"url": FACEBOOK_REEL_URL, "auto_translate": "on", "cookie_ref": "ref-udemy"},
+    )
+
+    assert resp.status_code == 200
+    job = main.jobs.get(resp.json().get("id") or resp.json().get("job_id"))
+    assert job is not None
+    assert job.cookies_file is None
+
+
+def test_create_job_keeps_cookie_ref_of_matching_platform(isolated_dirs):
+    tmp_path = isolated_dirs
+    fb_cookies = tmp_path / "cookies" / "cookies_fb.txt"
+    _write_netscape_domain(fb_cookies, ".facebook.com", "c_user")
+    main.cookie_refs["ref-fb"] = {"path": str(fb_cookies), "user_agent": "UA"}
+
+    client = TestClient(main.app)
+    resp = client.post(
+        "/api/jobs",
+        data={"url": FACEBOOK_REEL_URL, "auto_translate": "on", "cookie_ref": "ref-fb"},
+    )
+
+    assert resp.status_code == 200
+    job = main.jobs.get(resp.json().get("id") or resp.json().get("job_id"))
+    assert job is not None
+    assert job.cookies_file == str(fb_cookies)
+
+
 def test_create_job_rejects_expired_latest_cookies(isolated_dirs):
     tmp_path = isolated_dirs
     cookie_file = tmp_path / "cookies" / "cookies_li_old.txt"
@@ -220,6 +326,54 @@ def test_linkedin_export_endpoint_records_latest(isolated_dirs, monkeypatch):
     assert entry is not None
     assert entry["path"] == str(cookie_path)
     assert entry["user_agent"] == "UA-li"
+
+
+COURSERA_LECTURE_URL = (
+    "https://www.coursera.org/learn/develop-generative-ai-applications-get-started"
+    "/lecture/qWIsr/course-introduction"
+)
+
+
+def test_create_job_drops_udemy_cookie_ref_for_coursera(isolated_dirs):
+    """Job Coursera phai chay khong cookies du dashboard con giu mot
+    cookie_ref Udemy cu — day chinh la trieu chung nguoi dung bao cao."""
+    tmp_path = isolated_dirs
+    udemy_cookies = tmp_path / "cookies" / "cookies_udemy.txt"
+    _write_netscape_domain(udemy_cookies, ".udemy.com", "access_token")
+    main.cookie_refs["ref-udemy"] = {"path": str(udemy_cookies), "user_agent": "UA"}
+
+    client = TestClient(main.app)
+    resp = client.post(
+        "/api/jobs",
+        data={"url": COURSERA_LECTURE_URL, "auto_translate": "on", "cookie_ref": "ref-udemy"},
+    )
+
+    assert resp.status_code == 200
+    job = main.jobs.get(resp.json().get("id") or resp.json().get("job_id"))
+    assert job is not None
+    assert job.source == "coursera"
+    assert job.cookies_file is None
+    assert job.user_agent is None
+
+
+def test_create_job_keeps_coursera_cookie_ref_for_coursera(isolated_dirs):
+    """Duong danh cho khoa tra phi: cookies coursera.org do nguoi dung tu
+    cung cap van phai di theo job."""
+    tmp_path = isolated_dirs
+    cs_cookies = tmp_path / "cookies" / "cookies_cs.txt"
+    _write_netscape_domain(cs_cookies, ".coursera.org", "CAUTH")
+    main.cookie_refs["ref-cs"] = {"path": str(cs_cookies), "user_agent": "UA"}
+
+    client = TestClient(main.app)
+    resp = client.post(
+        "/api/jobs",
+        data={"url": COURSERA_LECTURE_URL, "auto_translate": "on", "cookie_ref": "ref-cs"},
+    )
+
+    assert resp.status_code == 200
+    job = main.jobs.get(resp.json().get("id") or resp.json().get("job_id"))
+    assert job is not None
+    assert job.cookies_file == str(cs_cookies)
 
 
 def test_cookie_sync_records_latest(isolated_dirs):

@@ -99,7 +99,13 @@ def test_create_job_uses_valid_cookie_ref(monkeypatch, tmp_path):
         return None
 
     cookie_file = tmp_path / "cookies_ref.txt"
-    cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    # Phai la cookies Udemy that: create_job bo cookies khong thuoc domain cua
+    # nguon (chan ref cua nen tang khac bi keo sang nham job).
+    cookie_file.write_text(
+        "# Netscape HTTP Cookie File\n"
+        ".udemy.com\tTRUE\t/\tTRUE\t2000000000\taccess_token\ttoken-value\n",
+        encoding="utf-8",
+    )
     main.cookie_refs.clear()
     main.cookie_refs["ref-ok"] = {"path": str(cookie_file), "user_agent": "UA"}
     monkeypatch.setattr(main, "run_job", noop_run_job)

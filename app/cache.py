@@ -147,7 +147,8 @@ def get_cached_translations(
         if p and os.path.isfile(p):
             with open(p, encoding="utf-8") as f:
                 t = json.load(f)
-            if t:
+            # Cache toàn câu rỗng (từ một lần dịch hỏng trước bản vá) = không có cache.
+            if t and any(str(x or "").strip() for x in t):
                 return t
     except Exception:
         pass

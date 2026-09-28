@@ -18,6 +18,7 @@
         courses: document.getElementById('panel-courses'),
         history: document.getElementById('panel-history'),
         learning: document.getElementById('panel-learning'),
+        settings: document.getElementById('panel-settings'),
     };
 
     function goTo(name) {

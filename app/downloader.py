@@ -60,6 +60,30 @@ def extract_facebook_video_id(url: str) -> Optional[str]:
     return None
 
 
+def explain_ytdlp_failure(error_line: str, url: str) -> Optional[str]:
+    """Doi mot loi yt-dlp da biet thanh huong dan tieng Viet cu the.
+
+    Tra ve None neu khong nhan dang duoc — caller giu nguyen thong bao goc.
+
+    Rieng Facebook: voi request chua dang nhap, Facebook tra ve trang loi hoac
+    trang "kham pha video" chung chung thay vi trang video that, nen yt-dlp
+    khong tim thay du lieu nao de doc. Extractor cua yt-dlp chi do login-wall
+    bang marker `id="login_form"` (markup doi cu) nen khong nhan ra tinh huong
+    nay, va bao "Cannot parse data" — mot thong bao ky thuat vo nghia voi
+    nguoi dung.
+    """
+    lowered = (error_line or "").lower()
+    if "unsupported url" in lowered:
+        return "Trang nay chua duoc yt-dlp ho tro."
+    if "cannot parse data" in lowered and is_facebook_url(url):
+        return (
+            "Facebook khong tra du lieu video cho phien chua dang nhap. "
+            "Hay upload cookies.txt cua tai khoan Facebook da dang nhap (o muc Cookies khi tao job), "
+            "hoac kiem tra lai video con ton tai va cong khai khong."
+        )
+    return None
+
+
 def rewrite_url(url: str) -> str:
     """
     Rewrites corporate Udemy URLs (e.g. /course/name/learn/lecture/id)
@@ -362,6 +386,60 @@ async def _linkedin_identity_args(
     return []
 
 
+async def _resolve_coursera_media(
+    url: str,
+    kind: str,
+    output_dir: str,
+    cookies_file: Optional[str],
+    user_agent: Optional[str],
+    progress_callback: Optional[Callable],
+):
+    """Coursera -> (URL media truc tiep, template `-o` cho yt-dlp), None neu that bai.
+
+    Coursera la SPA nen URL video khong nam trong HTML trang bai giang; phai
+    hoi API noi bo truoc roi moi giao URL CloudFront truc tiep cho yt-dlp.
+    Chi tiet giao thuc o app/coursera.py.
+
+    `kind`: "video" hoac "audio" (audio co nguon MP3 rieng, khong phai tach tu
+    video, nen nhanh audio-first khong con phai tai ca luong hinh).
+    """
+    from app.coursera import CourseraError, pick_mp4_url, resolve_lecture
+
+    try:
+        lecture = await resolve_lecture(url, cookies_file, user_agent)
+    except CourseraError as e:
+        await emit_progress(progress_callback, "error", 5, f"Coursera: {e}")
+        return None
+
+    if lecture is None:
+        await emit_progress(
+            progress_callback,
+            "error",
+            5,
+            "Coursera: URL phai tro toi mot bai giang dang "
+            "/learn/<khoa>/lecture/<ma-bai>/...",
+        )
+        return None
+
+    if kind == "audio":
+        # Roi ve MP4 khi bai khong co ban audio rieng: ffmpeg o cuoi
+        # download_audio_only van tach duoc tieng ra WAV.
+        media_url = lecture.audio_url or pick_mp4_url(lecture)
+        suffix = ".audio.%(ext)s"
+    else:
+        media_url = pick_mp4_url(lecture)
+        suffix = ".%(ext)s"
+
+    if not media_url:
+        await emit_progress(
+            progress_callback, "error", 5, "Coursera: bai nay khong co nguon media tai duoc"
+        )
+        return None
+
+    outtmpl = os.path.join(output_dir, f"{lecture.safe_stem} [{lecture.item_id}]{suffix}")
+    return media_url, outtmpl
+
+
 async def download_lecture(
     url: str,
     output_dir: str,
@@ -400,6 +478,17 @@ async def download_lecture(
     if profile.name == "local":
         return await _use_local_video_file(url, output_dir, progress_callback)
 
+    # Mac dinh giu nguyen template cu; nhanh Coursera ghi de vi ten file suy ra
+    # tu URL CloudFront chi la chuoi bam vo nghia.
+    outtmpl = os.path.join(output_dir, "%(title).80s [%(id)s].%(ext)s")
+
+    if profile.name == "coursera":
+        resolved = await _resolve_coursera_media(
+            url, "video", output_dir, cookies_file, user_agent, progress_callback
+        )
+        if not resolved:
+            return None
+        clean_url, outtmpl = resolved
 
     await emit_progress(
         progress_callback,
@@ -421,7 +510,7 @@ async def download_lecture(
         "--ffmpeg-location",
         ffmpeg_dir,
         "-o",
-        os.path.join(output_dir, "%(title).80s [%(id)s].%(ext)s"),
+        outtmpl,
     ])
     # No --write-subs/--sub-langs here: subtitles are fetched separately by
     # download_subtitles_only() earlier in the pipeline, and nothing reads
@@ -522,10 +611,7 @@ async def download_lecture(
             )
         elif last_error_line:
             err_msg = sanitize_progress_message(last_error_line)
-            if "unsupported url" in err_msg.lower():
-                message = "Tai video that bai - Trang nay chua duoc yt-dlp ho tro."
-            else:
-                message = f"Tai video that bai - {err_msg}"
+            message = f"Tai video that bai - {explain_ytdlp_failure(err_msg, url) or err_msg}"
         else:
             message = "yt-dlp tai video that bai"
         await emit_progress(progress_callback, "error", last_pct, message)
@@ -558,7 +644,77 @@ async def download_lecture(
 # for 100+ languages it didn't need. Override with SUBTITLE_LANGS env if a
 # source video's language isn't English.
 _DEFAULT_SUBTITLE_LANGS = "en.*"
-_YOUTUBE_FALLBACK_SUBTITLE_LANGS = "zh.*"
+
+# YouTube: uu tien BAN GOC tieng Anh truoc. `en-orig` la track goc (ASR) khi
+# video von tieng Anh, va no tai binh thuong. Tren video goc KHONG phai tieng
+# Anh, `en` la track DICH tu dong, va endpoint timedtext tra `HTTP 429` hang
+# loat cho cac track dich nay (da tai hien tren video that: cung mot video,
+# `en` 429 con `en-orig` tai 100%). Danh sach hep nay cung tranh `en.*` keo
+# theo hang chuc track `en-<lang>` dich tu dong — moi track mot request, rat de
+# cham vao 429 — trong khi `en.*` van duoc giu lam lan thu rong cho cac video
+# dat English o ma vung (`en-US`, `en-GB`, ...), vi `en` khop CHINH XAC (khong
+# khop tien to) nen khong bao gom chung.
+_YOUTUBE_DEFAULT_SUBTITLE_LANGS = "en-orig,en"
+
+# "Chi can co sub" (yeu cau nguoi dung): khi khong co tieng Anh, LAY BAT KY
+# ngon ngu nao thay vi bo cuoc de roi vao Whisper (cham, phai tai ca video).
+# `--sub-langs` dung regex fullmatch, nen ".*-orig" cuu TAT CA track goc
+# `*-orig` cua moi ngon ngu — day la loai TAI DUOC 100% (da kiem chung: 21/21
+# track tren mot video that, khong 429). Cac track DICH tu dong (khong co hau
+# to "-orig") moi la loai bi 429 hang loat, nen tranh xin chung khi khong can.
+_YOUTUBE_ANY_ORIGINAL_SUBTITLE_LANGS = ".*-orig"
+# Cuoi cung moi den "bat ky track nao": bat duoc ca phu de nguoi lam (khong co
+# hau to "-orig") ma khong the liet ke truoc. Ton nhieu request hon nen chi la
+# phuong an cho ot; `--ignore-errors` giu lai bat cu track nao tai duoc.
+_YOUTUBE_LAST_RESORT_SUBTITLE_LANGS = "all,-live_chat"
+
+# yt-dlp thoat ngay khi gap loi tam thoi cua YouTube va KHONG ghi file phu de
+# nao ca, ke ca khi no da in "Writing video subtitles to ...". Hai kieu that
+# bai da tai hien duoc tren video that (2026-09-08):
+#
+#   1. `HTTP Error 429: Too Many Requests` tren chinh endpoint caption — chi
+#      la gioi han tam thoi: cung mot video, cung tham so, that bai luc 09:55
+#      roi thanh cong luc 09:58. Dang la loi dang retry, khong phai "video
+#      khong co phu de".
+#   2. `ERROR: Requested format is not available` — du da co `--skip-download`,
+#      yt-dlp VAN chon format truoc, va khi that bai thi bo luon buoc ghi phu
+#      de. Xay ra khi YouTube bat thi nghiem SABR cho phien do va client
+#      `android` (xem `profile.extra_args`) khong con format nao. Cach chua la
+#      `--ignore-no-formats-error`: ha ERROR xuong WARNING de yt-dlp di tiep.
+#
+# Ca hai truoc day deu bi bao cao ra ngoai thanh "khong tim thay phu de", vi
+# stderr cua yt-dlp bi nem vao DEVNULL.
+_TRANSIENT_SUBTITLE_ERROR_RE = re.compile(
+    r"HTTP Error 429|Too Many Requests|rate.?limit", re.IGNORECASE
+)
+
+
+def _subtitle_retry_attempts() -> int:
+    """So lan thu toi da cho MOI bo loc ngon ngu (1 = khong retry)."""
+    try:
+        return max(1, int(os.environ.get("SUBTITLE_RETRY_ATTEMPTS", "3")))
+    except ValueError:
+        return 3
+
+
+def _subtitle_retry_base_delay() -> float:
+    """Giay cho lan retry dau; cac lan sau nhan doi (backoff)."""
+    try:
+        return max(0.0, float(os.environ.get("SUBTITLE_RETRY_BASE_DELAY", "3")))
+    except ValueError:
+        return 3.0
+
+
+def _stderr_text(result) -> str:
+    """Doc stderr mot cach phong thu.
+
+    Cac test hien co gia lap `run_subprocess_tracked` bang
+    `SimpleNamespace(returncode=0)` (khong co thuoc tinh `stderr`) va bang
+    `MagicMock` (co `.stderr` nhung tra ve MagicMock chu khong phai str), nen
+    khong duoc truy cap thang `.stderr` roi dem di regex.
+    """
+    value = getattr(result, "stderr", None)
+    return value if isinstance(value, str) else ""
 
 
 async def download_subtitles_only(
@@ -591,16 +747,49 @@ async def download_subtitles_only(
         await asyncio.get_running_loop().run_in_executor(None, lambda: shutil.copy2(sidecar, dest))
         return dest
 
+    if profile.name == "coursera":
+        # Coursera co phu de chinh thuc (nguoi that lam, khong phai may nghe),
+        # lay thang tu API. Tra None khi hong de pipeline roi ve Whisper —
+        # dung hop dong san co cua ham nay.
+        from app.coursera import CourseraError, download_subtitle, resolve_lecture
+
+        # sub_langs o day dung cu phap glob cua yt-dlp (vd "en.*"); bo cac muc
+        # co ky tu dai dien vi picker cua Coursera so khop ma ngon ngu thuan.
+        wanted = [
+            part.strip()
+            for part in (sub_langs or "").split(",")
+            if part.strip() and "*" not in part
+        ] or None
+        try:
+            lecture = await resolve_lecture(url, cookies_file, user_agent)
+        except CourseraError:
+            return None
+        if lecture is None:
+            return None
+        try:
+            return await download_subtitle(
+                lecture, output_dir, wanted, cookies_file, user_agent
+            )
+        except CourseraError:
+            return None
+
     env_sub_langs = os.environ.get("SUBTITLE_LANGS", "").strip()
-    effective_sub_langs = sub_langs or env_sub_langs or _DEFAULT_SUBTITLE_LANGS
-    subtitle_lang_attempts = [effective_sub_langs]
-    if (
-        profile.name == "youtube"
-        and not sub_langs
-        and not env_sub_langs
-        and effective_sub_langs == _DEFAULT_SUBTITLE_LANGS
-    ):
-        subtitle_lang_attempts.append(_YOUTUBE_FALLBACK_SUBTITLE_LANGS)
+    explicit_sub_langs = sub_langs or env_sub_langs
+    if explicit_sub_langs:
+        subtitle_lang_attempts = [explicit_sub_langs]
+    elif profile.name == "youtube":
+        # Tieng Anh goc -> BAT KY track goc ngon ngu nao -> tieng Anh rong
+        # (en-US...) -> bat ky track nao. "Chi can co sub": track "-orig" tai
+        # duoc 100% nen dat truoc `en.*` (von keo theo cac track dich tu dong
+        # hay bi 429), va khong bo cuoc som de roi vao Whisper.
+        subtitle_lang_attempts = [
+            _YOUTUBE_DEFAULT_SUBTITLE_LANGS,
+            _YOUTUBE_ANY_ORIGINAL_SUBTITLE_LANGS,
+            _DEFAULT_SUBTITLE_LANGS,
+            _YOUTUBE_LAST_RESORT_SUBTITLE_LANGS,
+        ]
+    else:
+        subtitle_lang_attempts = [_DEFAULT_SUBTITLE_LANGS]
 
     ffmpeg_dir = os.path.dirname(ffmpeg_path) if os.path.isfile(ffmpeg_path) else ffmpeg_path
 
@@ -611,11 +800,26 @@ async def download_subtitles_only(
     video_id = profile.extract_id(url)
 
     from app.dub_helpers import find_subtitle_file
+
+    max_attempts = _subtitle_retry_attempts()
+    base_delay = _subtitle_retry_base_delay()
+    last_stderr = ""
+
     for lang_filter in subtitle_lang_attempts:
         cmd = [
             "yt-dlp",
             "--no-playlist",
             "--skip-download",
+            # Khong de viec chon format giet buoc lay phu de: du da
+            # `--skip-download`, yt-dlp van chon format truoc va thoat truoc khi
+            # ghi file neu that bai. Xem ghi chu o _TRANSIENT_SUBTITLE_ERROR_RE.
+            "--ignore-no-formats-error",
+            # Mot track phu de 429 KHONG duoc giet ca lenh: mac dinh yt-dlp coi
+            # loi tai 1 track la fatal va bo luon cac track con lai — ke ca khi
+            # file tieng Anh can dung da duoc ghi truoc do. `--ignore-errors` ha
+            # loi xuong muc tung muc, va `find_subtitle_file` ben duoi quyet dinh
+            # thanh cong dua tren file thuc co tren dia.
+            "--ignore-errors",
             "--write-subs",
             "--write-auto-subs",
             "--sub-langs", lang_filter,
@@ -634,17 +838,47 @@ async def download_subtitles_only(
         cmd.extend(await _linkedin_identity_args(profile, url, cookies_file, user_agent))
         cmd.append(clean_url)
 
-        await loop.run_in_executor(
-            None,
-            lambda: run_subprocess_tracked(
-                cmd, active_subprocesses=active_subprocesses,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            ),
-        )
+        for attempt in range(1, max_attempts + 1):
+            result = await loop.run_in_executor(
+                None,
+                lambda: run_subprocess_tracked(
+                    cmd, active_subprocesses=active_subprocesses,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                    text=True, errors="replace",
+                ),
+            )
+            stderr_text = _stderr_text(result)
+            if stderr_text.strip():
+                last_stderr = stderr_text
 
-        subtitle_file = find_subtitle_file(output_dir, video_id=video_id)
-        if subtitle_file:
-            return subtitle_file
+            subtitle_file = find_subtitle_file(output_dir, video_id=video_id)
+            if subtitle_file:
+                return subtitle_file
+
+            # Chi retry khi yt-dlp noi ro day la gioi han tam thoi. Moi that
+            # bai khac (video that su khong co phu de, thieu cookies, URL sai)
+            # thi retry chi ton them thoi gian va them request vao dung cai
+            # endpoint dang bi gioi han.
+            if attempt < max_attempts and _TRANSIENT_SUBTITLE_ERROR_RE.search(stderr_text):
+                delay = base_delay * (2 ** (attempt - 1))
+                print(
+                    f"[SUBS] YouTube gioi han tan suat khi lay phu de "
+                    f"({lang_filter}, lan {attempt}/{max_attempts}) - thu lai sau {delay:.0f}s",
+                    flush=True,
+                )
+                await asyncio.sleep(delay)
+                continue
+            break
+
+    # Khong co phu de: in ly do THAT ra console thay vi de job chi bao chung
+    # chung "khong tim thay phu de" voi logs rong.
+    if last_stderr.strip():
+        print(
+            f"[SUBS] yt-dlp khong lay duoc phu de cho {sanitize_url_for_display(url)}:",
+            flush=True,
+        )
+        for line in last_stderr.strip().splitlines()[-8:]:
+            print(f"[SUBS]   {line}", flush=True)
 
     if profile.name == "udemy":
         try:
@@ -690,6 +924,16 @@ async def download_audio_only(
     if profile.name == "local":
         return await _extract_local_audio_wav(url, output_dir, ffmpeg_path, progress_callback, active_subprocesses)
 
+    outtmpl = os.path.join(output_dir, "%(title).80s [%(id)s].audio.%(ext)s")
+
+    if profile.name == "coursera":
+        resolved = await _resolve_coursera_media(
+            url, "audio", output_dir, cookies_file, user_agent, progress_callback
+        )
+        if not resolved:
+            return None
+        clean_url, outtmpl = resolved
+
     await emit_progress(
         progress_callback,
         "downloading",
@@ -708,7 +952,7 @@ async def download_audio_only(
         "--ffmpeg-location",
         ffmpeg_dir,
         "-o",
-        os.path.join(output_dir, "%(title).80s [%(id)s].audio.%(ext)s"),
+        outtmpl,
     ])
 
     if user_agent:
@@ -794,7 +1038,8 @@ async def download_audio_only(
                 "Hay chon bai giang/khoa hoc khong bi DRM."
             )
         elif last_error_line:
-            message = f"Tai video that bai - {sanitize_progress_message(last_error_line)}"
+            err_msg = sanitize_progress_message(last_error_line)
+            message = f"Tai video that bai - {explain_ytdlp_failure(err_msg, url) or err_msg}"
         else:
             message = "yt-dlp tai video that bai"
         await emit_progress(progress_callback, "error", last_pct, message)

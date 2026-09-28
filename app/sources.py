@@ -243,6 +243,43 @@ def rewrite_linkedin_learning_url(url: str) -> str:
     return _unwrap_linkedin_learning_share(url)
 
 
+def is_coursera_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host == "coursera.org" or host.endswith(".coursera.org")
+
+
+# `/learn/<course-slug>/lecture/<itemId>/<lesson-slug>` — itemId (vd "qWIsr") la
+# khoa that su ma API Coursera dung; lesson-slug o duoi chi de doc cho de.
+_COURSERA_LECTURE_RE = re.compile(r"/learn/([^/?#]+)/lecture/([^/?#]+)")
+
+
+def parse_coursera_lecture(url: str) -> Optional[tuple[str, str]]:
+    """(course_slug, item_id) cho URL bai giang; None neu khong phai bai giang."""
+    try:
+        path = urlparse(url).path or ""
+    except ValueError:
+        return None
+    match = _COURSERA_LECTURE_RE.search(path)
+    return (match.group(1), match.group(2)) if match else None
+
+
+def extract_coursera_id(url: str) -> Optional[str]:
+    parsed = parse_coursera_lecture(url)
+    if parsed:
+        return f"{parsed[0]}_{parsed[1]}"
+    # URL cap khoa hoc (khong tro toi bai cu the) van cho ra id on dinh de
+    # cache/live-sync co khoa lam viec, giong cach linkedin_learning lam.
+    try:
+        path = urlparse(url).path or ""
+    except ValueError:
+        return None
+    match = re.search(r"/learn/([^/?#]+)", path)
+    return match.group(1) if match else None
+
+
 def is_generic_url(url: str) -> bool:
     return url.lower().startswith(("http://", "https://"))
 
@@ -331,6 +368,24 @@ REGISTRY: tuple[SourceProfile, ...] = (
         merge_mp4=True,
         domain_matcher=is_linkedin_url,
         id_extractor=extract_linkedin_id,
+    ),
+    # Coursera khong nhung video vao HTML, nen yt-dlp generic vo dung o day.
+    # `app/coursera.py` giai URL bai giang thanh MP4/MP3 truc tiep truoc, roi
+    # moi dua cho yt-dlp — vi the format chi can "best" (chi co dung mot lua
+    # chon). cookies_required=False: khoa cho hoc thu tra du du lieu cho khach
+    # an danh; khoa tra phi van dung duoc cookies.txt neu nguoi dung cung cap.
+    SourceProfile(
+        name="coursera",
+        prefix="cs",
+        # "b" chu khong phai "best": ta da tu chon san dung MOT URL truc tiep,
+        # nen yt-dlp chi co mot format de chon. "best" lam yt-dlp in canh bao
+        # "selects the best pre-merged format" o moi lan tai, gay nhieu log.
+        video_format="b",
+        audio_format="b",
+        cookies_required=False,
+        merge_mp4=False,
+        domain_matcher=is_coursera_url,
+        id_extractor=extract_coursera_id,
     ),
     SourceProfile(
         name="local",

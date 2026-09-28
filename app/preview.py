@@ -269,7 +269,7 @@ async def init_preview_session(
 
     # Step 5: Translate to Vietnamese
     from deep_translator import GoogleTranslator
-    translator = GoogleTranslator(source="en", target="vi")
+    translator = GoogleTranslator(source="auto", target="vi")
     for seg in segments:
         try:
             seg["translation"] = translate_text_google(translator, seg["text"])

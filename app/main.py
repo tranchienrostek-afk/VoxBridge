@@ -45,6 +45,7 @@ from sse_starlette.sse import EventSourceResponse
 from app.cookies import (
     CookieExportError,
     check_cdp_status,
+    cookie_file_matches_source,
     export_udemy_cookies,
     is_udemy_url,
     launch_udemy_debug_browser,
@@ -72,9 +73,9 @@ from app.downloader import download_lecture, is_youtube_url, is_facebook_url, ex
 from app.dubbing import dub_video
 from app.timings import StageTimer
 from app.dub_helpers import (
+    apply_manual_translation,
     export_transcript_en,
     load_transcript_vi,
-    parse_numbered_lines,
     translate_text_google,
     write_prompt_dich,
 )
@@ -102,6 +103,13 @@ MAX_VIDEO_UPLOAD_BYTES = 8 * 1024 * 1024 * 1024  # 8GB - generous cap for a loca
 VIDEO_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024
 MAX_MANUAL_SUBTITLE_UPLOAD_BYTES = 5 * 1024 * 1024  # plain-text transcript, generous headroom
 
+# Mot noi duy nhat liet ke nguon duoc ho tro trong thong bao loi — truoc day
+# 3 diem goi lap lai chuoi nay va deu QUEN Coursera khi nguon do duoc them.
+SUPPORTED_SOURCES_DETAIL = (
+    "URL phải thuộc udemy.com/fpt.udemy.com, youtube.com, facebook.com, "
+    "instagram.com, linkedin.com/learning hoặc coursera.org."
+)
+
 for directory in [DOWNLOADS_DIR, OUTPUT_DIR, COOKIES_DIR, UPLOADS_DIR, SUB_MANUAL_DIR]:
     os.makedirs(directory, exist_ok=True)
 
@@ -122,7 +130,8 @@ cors_origins = ["http://127.0.0.1", "http://localhost"]
 cors_origin_regex = (
     r"(chrome-extension://.*|https://.*\.udemy\.com|https://(.*\.)?youtube\.com"
     r"|https://(.*\.)?facebook\.com|https://(.*\.)?x\.com|https://(.*\.)?twitter\.com"
-    r"|https://(.*\.)?instagram\.com|https://(.*\.)?linkedin\.com)"
+    r"|https://(.*\.)?instagram\.com|https://(.*\.)?linkedin\.com"
+    r"|https://(.*\.)?coursera\.org)"
 )
 
 if os.getenv("LIVE_SYNC_ANY_ORIGIN") == "1":
@@ -260,6 +269,67 @@ async def _start_loop_lag_heartbeat() -> None:
         sys.setswitchinterval(0.001)
     asyncio.create_task(_loop_lag_heartbeat())
     _spawn_delivery_sidecar()
+    if _should_prewarm_vieneu():
+        asyncio.get_running_loop().run_in_executor(None, _prewarm_vieneu_engine)
+
+
+def _should_prewarm_vieneu(in_tests: Optional[bool] = None) -> bool:
+    """Nạp sẵn engine VieNeu lúc khởi động (tắt: VIENEU_PREWARM_ON_STARTUP=0).
+
+    Không bao giờ chạy trong pytest (sẽ nạp model ~1GB), và không chạy khi cấu
+    hình process pool — prewarm phải gọi force_thread_pool() trước, sẽ lặng lẽ
+    đè lựa chọn đó.
+    """
+    if in_tests is None:
+        in_tests = "pytest" in sys.modules
+    if in_tests:
+        return False
+    if os.environ.get("VIENEU_PREWARM_ON_STARTUP", "1").strip() == "0":
+        return False
+    return os.environ.get("VIENEU_POOL", "thread").strip().lower() != "process"
+
+
+def _prewarm_vieneu_engine() -> None:
+    try:
+        from app.dub_helpers import force_thread_pool, warm_vieneu_pool
+
+        force_thread_pool()
+        warm_vieneu_pool()
+        print("[INFO] VieNeu da nap san luc khoi dong — job dau tien khong phai cho nap model.", flush=True)
+    except Exception as e:
+        print(f"[WARN] Nap san VieNeu luc khoi dong that bai ({type(e).__name__}: {e}) — se nap khi co job.", flush=True)
+
+
+def _usable_live_sync_cache(job: "Job", cached: dict) -> bool:
+    """Manifest cache dùng lại được khi đã đủ mọi câu, hoặc khi một job KHÁC
+    trong tiến trình này đang làm dở chính nó (tránh hai job ghi cùng thư mục).
+
+    Bản dở dang không còn ai làm (server khởi động lại / job chết giữa chừng)
+    thì phải làm lại — trước đây nó được coi là cache hit: job báo "xong" ngay
+    mà phần sau video không có tiếng.
+    """
+    from app import live_sync as _ls
+
+    if _ls.manifest_is_complete(cached):
+        return True
+    return any(
+        other is not job
+        and getattr(other, "output_mode", None) == "live_sync"
+        and getattr(other, "download_url", None) == job.download_url
+        and getattr(other, "status", None) not in ("done", "error")
+        for other in jobs.values()
+    )
+
+
+def _kick_vieneu_warmup(job: "Job") -> None:
+    """Bắt đầu nạp engine NGAY đầu job (song song lấy phụ đề + dịch).
+
+    warm_vieneu_pool idempotent + thread-safe: lời gọi await sau đó (ngay
+    trước TTS) sẽ trả về ngay hoặc chờ đúng bản đang nạp dở.
+    """
+    if job.tts_engine != "vieneu":
+        return
+    asyncio.get_running_loop().run_in_executor(None, _prewarm_vieneu_engine)
 
 
 @app.on_event("shutdown")
@@ -283,6 +353,15 @@ app.include_router(_learning_router)
 
 from app.routes_presentation import router as _presentation_router  # noqa: E402
 app.include_router(_presentation_router)
+
+from app.routes_linkedin_course import router as _linkedin_course_router  # noqa: E402
+app.include_router(_linkedin_course_router)
+
+from app.routes_linkedin_translate import router as _linkedin_translate_router  # noqa: E402
+app.include_router(_linkedin_translate_router)
+
+from app.routes_live_sync_artifacts import router as _live_sync_artifacts_router  # noqa: E402
+app.include_router(_live_sync_artifacts_router)
 
 
 class Job:
@@ -611,6 +690,20 @@ async def _translate_google_fallback(segments: list, content_mode: str) -> list[
     return trans
 
 
+class TranslationUnavailableError(RuntimeError):
+    """Mọi đường dịch (cache/AI/Google) đều không trả về câu nào."""
+
+
+TRANSLATION_UNAVAILABLE_MESSAGE = (
+    "Không dịch được video này: AI và Google Translate đều không trả về bản dịch "
+    "(key AI hết hạn/sai hoặc Google đang chặn vì gọi quá nhiều). Kiểm tra key AI rồi thử lại."
+)
+
+
+def _is_blank_translation(text) -> bool:
+    return not str(text or "").strip()
+
+
 async def acquire_guarded_translations(
     job: Job,
     segments: list[dict],
@@ -652,10 +745,17 @@ async def acquire_guarded_translations(
         job.update("translating", job.progress or 63, f"⚠️ {blocking_count} câu English lọt xuống TTS (AI repair không khả dụng)")
         job.metrics["translation_blocking_remaining"] = blocking_count
         
-    # 6. Save cache
-    if job.use_cache:
+    # Dịch hỏng hoàn toàn → dừng job với lý do rõ ràng, thay vì đi tiếp ra
+    # một video câm mà vẫn báo "xong" (sự cố 2026-09-27: key AI hết hạn +
+    # Google TooManyRequests).
+    if segments and all(_is_blank_translation(t) for t in trans):
+        raise TranslationUnavailableError(TRANSLATION_UNAVAILABLE_MESSAGE)
+
+    # 6. Save cache — chỉ khi đủ mọi câu: câu rỗng do lỗi tạm thời mà lưu lại
+    # thì mọi lần chạy sau của video này đều dùng lại chỗ rỗng đó.
+    if job.use_cache and not any(_is_blank_translation(t) for t in trans):
         _vcache.save_translations_cache(job.download_url, content_mode, trans, DOWNLOADS_DIR)
-        
+
     return trans
 
 
@@ -692,6 +792,75 @@ def _set_live_sync_result(job: Job, manifest: dict, cache_hit: bool) -> None:
 def _public_live_sync_manifest(manifest: dict, sync_id: Optional[str] = None) -> dict:
     from app import live_sync as _live_sync
     return _live_sync.public_manifest_payload(manifest, sync_id)
+
+
+# Giữ reference các task nền sinh slide plan cho live sync — thiếu reference
+# thì task có thể bị GC giữa chừng trước khi kịp ghi plan vào manifest.
+_presentation_bg_tasks: set = set()
+
+
+def _spawn_presentation_task(coro) -> None:
+    task = asyncio.create_task(coro)
+    _presentation_bg_tasks.add(task)
+    task.add_done_callback(_presentation_bg_tasks.discard)
+
+
+def _merge_presentation_plan_into_manifest(output_dir: str, sync_id: str, plan: dict) -> None:
+    """Ghi presentation_plan vào manifest live-sync trên đĩa nếu chưa có.
+    Chạy đồng bộ — caller đưa vào executor. Không bao giờ raise ra ngoài."""
+    from app import live_sync as _live_sync
+
+    existing = _live_sync.load_manifest(output_dir, sync_id)
+    if existing is None or existing.get("presentation_plan"):
+        return
+    existing.pop("audio_path", None)
+    existing.pop("manifest_path", None)
+    existing["presentation_plan"] = plan
+    _live_sync.save_manifest(output_dir, existing)
+
+
+async def _augment_manifest_with_presentation_plan(
+    output_dir: str,
+    sync_id: str,
+    segments: list,
+    translations: list,
+    video_duration_ms: int,
+) -> None:
+    """Sinh slide plan rồi backfill vào manifest có sẵn (đường cache-hit).
+    Không bao giờ raise — lỗi chỉ log và bỏ qua, không ảnh hưởng job."""
+    from app.presentation import generate_slide_plan
+
+    try:
+        plan = await generate_slide_plan(segments, translations, video_duration_ms)
+    except Exception as exc:
+        print(f"[PRESENT] Loi sinh slide plan cho live sync (bo qua): {exc}", flush=True)
+        return
+    if not plan or not plan.get("slides"):
+        return
+    try:
+        await asyncio.get_running_loop().run_in_executor(
+            None, _merge_presentation_plan_into_manifest, output_dir, sync_id, plan,
+        )
+    except Exception as exc:
+        print(f"[PRESENT] Khong ghi duoc presentation_plan (bo qua): {exc}", flush=True)
+
+
+async def _augment_manifest_from_task(plan_task, output_dir: str, sync_id: str) -> None:
+    """Tail-safety: đợi task sinh plan xong rồi ghi vào manifest trên đĩa —
+    cần khi TTS xong TRƯỚC khi AI sinh plan kịp (video ngắn), lúc đó
+    run_live_sync_job đã return và các lần save trong job không còn nữa."""
+    try:
+        plan = await plan_task
+    except Exception:
+        return
+    if not plan:
+        return
+    try:
+        await asyncio.get_running_loop().run_in_executor(
+            None, _merge_presentation_plan_into_manifest, output_dir, sync_id, plan,
+        )
+    except Exception as exc:
+        print(f"[PRESENT] Khong ghi duoc presentation_plan (bo qua): {exc}", flush=True)
 
 
 async def _resolve_subtitle_gap(job: Job, progress_cb, job_download_dir: str) -> Optional[str]:
@@ -756,11 +925,40 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
     os.makedirs(job_download_dir, exist_ok=True)
 
     try:
+        _kick_vieneu_warmup(job)
         settings = _live_sync_settings(job)
         if not job.force_rebuild_live_sync and (job.auto_translate or job.ai_auto):
             cached = _live_sync.get_cached_manifest(OUTPUT_DIR, job.download_url, settings, source=job.source)
+            if cached and not _usable_live_sync_cache(job, cached):
+                print(
+                    f"[LIVE-SYNC] {job.id}: manifest {cached.get('sync_id')} dở dang và không còn job nào "
+                    f"đang làm ({cached.get('segments_ready')}/{cached.get('segments_total')}) — làm lại.",
+                    flush=True,
+                )
+                cached = None
             if cached:
                 _set_live_sync_result(job, cached, cache_hit=True)
+                # Backfill nền: manifest cache cũ chưa có slide plan mà user
+                # muốn bài trình bày → sinh plan từ chính segments đã lưu
+                # trong manifest, KHÔNG đổi cache key (tránh mồ côi artifact).
+                if job.create_presentation and not cached.get("presentation_plan"):
+                    cached_segments = [
+                        {
+                            "start": float(s.get("orig_start", s.get("start", 0.0)) or 0.0),
+                            "end": float(s.get("orig_end", s.get("end", 0.0)) or 0.0),
+                            "text": str(s.get("text", "")),
+                        }
+                        for s in (cached.get("segments") or [])
+                    ]
+                    cached_translations = [
+                        str(s.get("translation", "")) for s in (cached.get("segments") or [])
+                    ]
+                    if cached_segments:
+                        _spawn_presentation_task(_augment_manifest_with_presentation_plan(
+                            OUTPUT_DIR, str(cached["sync_id"]), cached_segments,
+                            cached_translations,
+                            round(float(cached.get("duration_seconds") or 0.0) * 1000),
+                        ))
                 await progress_cb("done", 100, f"Live sync da san sang tu cache: {cached['sync_id']}")
                 return
 
@@ -773,7 +971,7 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                 await progress_cb("downloading", 8, "♻️ Phụ đề cache: Đang sử dụng phụ đề lưu trong cache...")
 
         if not sub_file:
-            await progress_cb("downloading", 8, "Dang tai phu de tieng Anh (khong tai video)...")
+            await progress_cb("downloading", 8, "Dang tai phu de (uu tien tieng Anh, khong tai video)...")
             sub_file = await download_subtitles_only(
                 url=job.download_url,
                 cookies_file=job.cookies_file,
@@ -803,8 +1001,14 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                     active_subprocesses=job.active_subprocesses,
                 )
                 if not wav_path or not os.path.exists(wav_path):
-                    await progress_cb("error", 20, "Tai audio that bai de tu tao phu de.")
-                    job.error = "Audio download failed for live sync fallback"
+                    detailed_message = ""
+                    for entry in reversed(job.logs):
+                        if entry.get("stage") == "error" and entry.get("message"):
+                            detailed_message = str(entry["message"]).strip()
+                            break
+                    message = detailed_message or "Tai audio that bai de tu tao phu de."
+                    await progress_cb("error", 20, message)
+                    job.error = message
                     return
 
                 # Measure duration via wave stdlib module
@@ -911,6 +1115,38 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                     "segments": formatted_segments,
                 },
             )
+
+            # Neu bai nay da co ban dich duoc nhap qua tinh nang "Dich ca khoa
+            # hoc" (vd: job nay duoc tao lai boi extension khi nguoi dung luot
+            # sang bai, hoac nguoi dung bam nut tao live sync chinh cho URL nay
+            # thu cong) -> tu dong ap dung ngay, KHONG bat nguoi dung dan lai
+            # ban dich cho rieng 1 video nay nua.
+            if job.source == "linkedin_learning":
+                from app.linkedin_translate_batches import find_imported_lecture_translation
+                lecture_match = find_imported_lecture_translation(OUTPUT_DIR, job.download_url)
+                if lecture_match and lecture_match.get("segment_count") == len(segments):
+                    apply_manual_translation(job, lecture_match["translation_text"])
+
+            # Chạy lại một bản dở dang: bản dịch của MỌI cue đã nằm sẵn trong
+            # manifest cũ (thực tế gặp: 1977/1977 cue đã dịch, chỉ 228 kịp TTS).
+            # Bắt người dùng dán lại 1977 dòng chỉ vì TTS dừng giữa chừng là vô
+            # lý — nạp thẳng bản dịch cũ. Nếu số cue lệch (phụ đề đổi, đổi cờ
+            # packing/realign) thì KHÔNG áp dụng: cứ dừng chờ dán tay như thường,
+            # thà tốn công còn hơn ghép nhầm lời vào sai chỗ.
+            resume_sync_id = getattr(job, "resume_from_sync_id", None)
+            if resume_sync_id and not job._resume_event.is_set():
+                from app.live_sync_resume import stored_translation_text
+                text, old_count = stored_translation_text(OUTPUT_DIR, resume_sync_id)
+                if text and old_count == len(segments):
+                    print(f"[RESUME] {job.id}: dung lai {old_count} ban dich tu {resume_sync_id}", flush=True)
+                    apply_manual_translation(job, text)
+                else:
+                    print(
+                        f"[RESUME] {job.id}: KHONG dung lai duoc ban dich cu "
+                        f"(cu={old_count} cue, moi={len(segments)} cue) — cho dan tay.",
+                        flush=True,
+                    )
+
             await job._resume_event.wait()
             await _complete_pending_translation(job)
             # Landmark right after resume: if a job ever freezes at the
@@ -926,6 +1162,17 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                 json.dumps(translations, ensure_ascii=True, sort_keys=True).encode("utf-8")
             ).hexdigest()[:16]
             settings = _live_sync_settings(job, translation_hash=translation_hash)
+
+        # Chụp lại bản dịch ở đúng giai đoạn "packed" (TRƯỚC khi realign đổi
+        # ranh giới câu) để lưu vào manifest riêng — đây là giai đoạn duy nhất
+        # có thể so sánh tất định giữa hai lần chạy khác nhau của cùng video.
+        # `realign_segments_by_punctuation` thay đổi SỐ CÂU một cách có chủ ý
+        # (gộp/tách theo dấu câu), nên số câu SAU realign gần như không bao
+        # giờ trùng giữa hai lần chạy dù phụ đề gốc giống hệt nhau — so sánh
+        # nhầm giai đoạn này (thực tế: 1243 packed vs 1977 realigned, cùng
+        # một video) là lý do resume tự động luôn thất bại trước bản vá này.
+        packed_segment_count = len(segments)
+        packed_translations = list(translations)
 
         from app.dub_helpers import is_live_sync_punct_realign_enabled, realign_segments_by_punctuation
         if is_live_sync_punct_realign_enabled():
@@ -1019,6 +1266,29 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                     continue
             return max(1, int(end_seconds * 1000))
 
+        # Slide plan cho bài trình bày nổi trên trang gốc (extension): sinh
+        # NỀN song song với TTS, không chặn pipeline. Mọi lần _build_manifest
+        # (kể cả lưu tiến độ) nhúng kết quả nếu đã xong; tail-safety task ghi
+        # thẳng vào đĩa nếu plan xong SAU khi job đã return.
+        presentation_plan_state: dict = {"value": None}
+        slide_plan_task: Optional[asyncio.Task] = None
+        if job.create_presentation:
+            async def _slide_plan_safe():
+                from app.presentation import generate_slide_plan
+                try:
+                    plan = await generate_slide_plan(segments, translations, _fallback_duration_ms())
+                except Exception as exc:
+                    print(f"[PRESENT] Loi sinh slide plan (bo qua): {exc}", flush=True)
+                    return None
+                return plan if plan and plan.get("slides") else None
+
+            slide_plan_task = asyncio.create_task(_slide_plan_safe())
+            _presentation_bg_tasks.add(slide_plan_task)
+            slide_plan_task.add_done_callback(_presentation_bg_tasks.discard)
+            _spawn_presentation_task(_augment_manifest_from_task(
+                slide_plan_task, OUTPUT_DIR, key.sync_id,
+            ))
+
         def _build_manifest(
             results_so_far: list,
             segments_ready: int,
@@ -1042,6 +1312,21 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
             completed_for_export = (
                 completed_snapshot if completed_snapshot is not None else set(completed_indices)
             )
+            # Slide plan xong lúc nào thì mọi lần lưu SAU đó đều mang nó theo
+            # (kể cả lưu tiến độ giữa chừng) — extension nhận được qua chính
+            # các lần poll manifest sẵn có, không cần route mới.
+            # CỐ Ý đọc Task.done()/.result() từ executor thread: chỉ là đọc
+            # thuộc tính của task không bao giờ raise (xem _slide_plan_safe);
+            # đọc stale chỉ làm plan trễ đúng 1 lần lưu, tự lành ở lần sau.
+            if (
+                slide_plan_task is not None
+                and slide_plan_task.done()
+                and presentation_plan_state["value"] is None
+            ):
+                try:
+                    presentation_plan_state["value"] = slide_plan_task.result()
+                except Exception:
+                    presentation_plan_state["value"] = None
             # STRICTLY honor export_audio=False — never "helpfully" export
             # because the recorded audio path looks missing. Forcing an
             # export from a manifest-only path (on_segment_start) was one
@@ -1071,10 +1356,10 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                     audio_export_state["version"] = next_version
                     audio_export_state["filename"] = next_audio_filename
                     audio_export_state["path"] = next_audio_path
-                    # Snapshot AFTER the export so it reflects exactly what
-                    # the newly-served file contains.
-                    audio_export_state["exported_indices"] = frozenset(
-                        timeline_accumulator.placed_windows
+                    # Exactly what the newly-served file contains — captured by
+                    # the accumulator at buffer-copy time, not "placed now".
+                    audio_export_state["exported_indices"] = (
+                        timeline_accumulator.exported_indices_for(next_audio_path)
                     )
             duration_ms = last_duration_ms["value"] or _fallback_duration_ms()
             processing_source = processing_snapshot if processing_snapshot is not None else set(processing_indices)
@@ -1149,6 +1434,12 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                 "segments_ready": segments_ready,
                 "segments_processing": sorted(active_processing),
                 "segments_total": len(segments),
+                # Bản dịch + số câu ở giai đoạn "packed" (trước realign) —
+                # dùng riêng cho resume/redo, KHÔNG dùng để hiển thị/phát;
+                # xem ghi chú ở nơi hai biến này được gán trước realign.
+                "packed_segment_count": packed_segment_count,
+                "packed_translations": packed_translations,
+                "presentation_plan": presentation_plan_state["value"],
                 "ambient": {
                     "enabled": True,
                     "speaking_volume": 0.15,
@@ -1212,6 +1503,12 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
             except Exception as e:
                 print(f"[WARN] on_segment_start: Failed to save manifest: {e}", flush=True)
 
+        def _was_prioritized(idx) -> bool:
+            from app.dubbing import get_scheduler
+
+            scheduler = get_scheduler(key.sync_id)
+            return scheduler is not None and idx in scheduler.bumped
+
         async def on_segment_done(idx, res):
             processing_indices.discard(idx)
             live_results[idx] = res
@@ -1221,6 +1518,18 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
             due = (
                 export_state["count"] >= EXPORT_EVERY_N
                 or (now - export_state["time"]) >= EXPORT_EVERY_SECONDS
+                # File đang phục vụ chưa chứa câu nào: xuất ngay ở mỗi câu xong
+                # cho tới khi có câu đầu tiên, thay vì chờ đủ 8 câu (đo: tiếng
+                # đầu vào file trễ ~65s so với lúc TTS bắt đầu). Không dùng số
+                # phiên bản: worker song song xong câu 3 trước câu 0, bộ đệm
+                # (đặt theo thứ tự) chưa đặt được gì → bản xuất đó vẫn rỗng.
+                # File lúc này chỉ dài tới biên (~1s) nên xuất gần như miễn phí.
+                or not audio_export_state["exported_indices"]
+                # A viewer is paused waiting on this cue (/prioritize bumped
+                # it — typically they started mid-video). The accumulator
+                # places it right away, so publish now instead of up to 25s
+                # later; exports are single-flight, so a burst costs nothing.
+                or _was_prioritized(idx)
             )
             if not due:
                 return
@@ -1546,7 +1855,7 @@ async def run_job(job: Job):
             job.update("downloading", 5, f"♻️ Phân đoạn cache: {len(segments)} câu — bỏ qua nhận diện giọng nói")
         else:
             # Try to download subtitles first to bypass Whisper in parallel
-            job.update("downloading", 2, "Đang kiểm tra phụ đề/metadata tiếng Anh...")
+            job.update("downloading", 2, "Đang kiểm tra phụ đề/metadata...")
             from app.downloader import download_subtitles_only
             sub_file = await download_subtitles_only(
                 url=job.download_url,
@@ -2459,6 +2768,9 @@ async def create_job(
     force_rebuild_live_sync: Optional[str] = Form(None),
     create_quiz: Optional[str] = Form(None),
     create_presentation: Optional[str] = Form(None),
+    # Chạy lại một bản live-sync dở dang: nạp lại bản dịch đã có trong manifest
+    # cũ thay vì bắt người dùng dán lại từ đầu (xem app/live_sync_resume.py).
+    resume_from_sync_id: Optional[str] = Form(None),
 ):
     """Create a new dubbing job."""
     import os
@@ -2484,7 +2796,7 @@ async def create_job(
         if profile.name == "generic" and os.getenv("GENERIC_SOURCE", "1") == "0":
             raise HTTPException(
                 status_code=400,
-                detail="URL phải thuộc udemy.com/fpt.udemy.com, youtube.com hoặc facebook.com.",
+                detail=SUPPORTED_SOURCES_DETAIL,
             )
     source = profile.name
 
@@ -2497,8 +2809,10 @@ async def create_job(
         chosen_output_mode = output_mode if output_mode in ("video", "live_sync") else "video"
     cookies_file = None
     user_agent = None
+    cookies_from_upload = False
 
     if cookies and cookies.filename:
+        cookies_from_upload = True
         cookies_file = os.path.join(COOKIES_DIR, f"cookies_{job_id}.txt")
         content = await cookies.read(MAX_COOKIE_UPLOAD_BYTES + 1)
         if len(content) > MAX_COOKIE_UPLOAD_BYTES:
@@ -2551,6 +2865,23 @@ async def create_job(
                     "Bấm 'Tạo cookies.txt' trên dashboard hoặc upload file cookies.txt."
                 ),
             )
+
+    # Dashboard chi giu MOT `cookie_ref` dung chung cho moi nen tang va khong
+    # xoa no khi nguoi dung doi link, nen ref cu (vi du Udemy) van bi gui kem
+    # cho job Facebook/YouTube. Chan cookies sai domain o day thay vi de job
+    # chay voi cookies vo dung roi that bai bang mot loi khong lien quan.
+    if cookies_file and not cookie_file_matches_source(cookies_file, source):
+        if cookies_from_upload:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"File cookies.txt vua upload khong chua cookie nao cua {source} — "
+                    "co ve day la cookies cua nen tang khac. Hay xuat lai cookies "
+                    "ngay tren trang can tai."
+                ),
+            )
+        cookies_file = None
+        user_agent = None
 
     # auto_translate comes as "on" from checkbox, or None if unchecked.
     is_auto = auto_translate in ("on", "true", "1", True)
@@ -2619,8 +2950,11 @@ async def create_job(
         output_mode=chosen_output_mode,
         force_rebuild_live_sync=force_rebuild_live_sync in ("on", "true", "1", True),
         create_quiz=create_quiz != "off",
-        create_presentation=wants_presentation and chosen_output_mode == "video",
+        create_presentation=wants_presentation,
     )
+    # Không phải tham số của Job() — gắn rời để run_live_sync_job tự tra khi tới
+    # bước chờ bản dịch (main.py, nhánh awaiting_translation).
+    job.resume_from_sync_id = (resume_from_sync_id or "").strip() or None
     jobs[job_id] = job
 
     task = asyncio.create_task(run_job(job))
@@ -2629,6 +2963,52 @@ async def create_job(
     if callable(add_done):  # tolerate test doubles without the full Task API
         add_done(lambda t, _job=job: _report_dead_job_task(t, _job))
     return job.to_dict()
+
+
+class QuickDubPayload(BaseModel):
+    url: str
+    cookies: Optional[List[dict]] = None
+    voice_gender: Optional[str] = None  # "female" | "male"
+
+
+@app.post("/api/quick-dub")
+async def quick_dub(payload: QuickDubPayload):
+    """Nút 1 chạm của extension: lồng tiếng trang đang xem bằng preset server."""
+    import inspect
+    from app import quick_dub as _quick_dub
+    from app.sources import resolve_profile
+
+    raw_url = (payload.url or "").strip()
+    if not raw_url.lower().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Trang này không phải trang web có video (cần link http/https).")
+
+    source = resolve_profile(raw_url).name
+    running = _quick_dub.find_running_job(jobs, raw_url)
+    if running:
+        return {"job": running.to_dict(), "output_mode": running.output_mode, "reused": True}
+
+    if payload.cookies and source in _quick_dub.COOKIE_SOURCES:
+        await sync_cookies_from_extension(CookieSyncPayload(url=raw_url, cookies=payload.cookies))
+
+    from app.dub_helpers import list_preset_voices
+    voice = _quick_dub.pick_voice(payload.voice_gender, list_preset_voices())
+    form = _quick_dub.build_quick_dub_form(source, ai_available=_quick_dub.ai_is_available(), voice=voice)
+    # create_job khai báo mặc định bằng Form(None)/File(None); gọi trực tiếp thì
+    # mọi tham số phải truyền tường minh, nếu không chúng là object FieldInfo
+    # (truthy) chứ không phải None.
+    kwargs = {name: None for name in inspect.signature(create_job).parameters}
+    kwargs.update(form, url=raw_url)
+    job_dict = await create_job(**kwargs)
+    return {"job": job_dict, "output_mode": form["output_mode"], "reused": False}
+
+
+@app.get("/api/quick-dub/status")
+async def quick_dub_status(url: str):
+    """Popup extension hỏi tiến độ của video đang mở (job mới nhất theo URL)."""
+    from app import quick_dub as _quick_dub
+
+    job = _quick_dub.latest_job_for_url(jobs, (url or "").strip())
+    return {"job": job.to_dict() if job else None}
 
 
 def _report_dead_job_task(task: "asyncio.Task", job: Job) -> None:
@@ -2686,118 +3066,20 @@ async def submit_translation(job_id: str, request: Request):
         raise HTTPException(status_code=404, detail="Job not found")
 
     job = jobs[job_id]
-    if job.status != "awaiting_translation":
-        raise HTTPException(status_code=400, detail=f"Job is not awaiting translation (status: {job.status})")
-
     body = await request.json()
     translation_text = body.get("translation", "")
 
-    if not translation_text.strip():
-        raise HTTPException(status_code=400, detail="Translation text is empty")
-
-    # Parse [n] lines.
-    parsed = parse_numbered_lines(translation_text)
-    segments_en = job.transcript_en or []
-    segment_count = len(segments_en)
-
-    if not parsed:
-        raise HTTPException(status_code=400, detail="Không tìm thấy dòng nào có dạng [n] text")
-
-    # Packing (LIVE_SYNC_PACKING) only ever REDUCES cue count relative to the
-    # original per-caption transcript, so a translation numbered against the
-    # PRE-pack transcript will contain line numbers beyond segment_count —
-    # unambiguous proof of which numbering the user used. Accept both so a
-    # translation already done against an earlier (unpacked) transcript_en.txt
-    # export doesn't need to be redone.
-    segments_prepack = job.segments_prepack or segments_en
-    prepack_count = len(segments_prepack)
-    using_prepack_numbering = (
-        prepack_count > segment_count and max(parsed.keys(), default=0) > segment_count
-    )
-
-    if using_prepack_numbering:
-        target_count = prepack_count
-        target_segments = segments_prepack
-    else:
-        target_count = segment_count
-        target_segments = segments_en
-
-    provided = {
-        i: parsed[i] for i in parsed if 1 <= i <= target_count and parsed[i]
-    }
-    missing = [i for i in range(1, target_count + 1) if i not in provided]
-
-    def _finalize_translations(filled: dict) -> list:
-        base = [filled.get(i, "") for i in range(1, target_count + 1)]
-        if not using_prepack_numbering:
-            return base
-        prepack_translations = base
-        translations = []
-        for seg in segments_en:
-            packed_from = seg.get("packed_from") if isinstance(seg, dict) else None
-            if packed_from:
-                # Space-joined to match how pack_segments merges the ORIGINAL
-                # English text for the same packed cue (dub_helpers.py:433:
-                # "seg['text'].rstrip() + ' ' + nxt['text'].lstrip()") — a
-                # comma separator would double up if a translated fragment
-                # already ends in its own punctuation.
-                parts = [prepack_translations[j] for j in packed_from if 0 <= j < prepack_count]
-                translations.append(" ".join(p.strip() for p in parts if p.strip()))
-            else:
-                translations.append("")
-        return translations
-
-    if not missing:
-        job.transcript_vi = _finalize_translations(provided)
-        job.update("translating", 56, f"Đã nhận {len(parsed)}/{segment_count} câu dịch. Tiếp tục lồng tiếng...")
-        # Resume the pipeline.
-        job._resume_event.set()
-        return {
-            "status": "ok",
-            "matched": len(parsed),
-            "total": segment_count,
-            "missing": 0,
-            "fallback_pending": 0,
-            "used_prepack_numbering": using_prepack_numbering,
-        }
-
-    # Some line numbers didn't match this job's segmentation. The Google
-    # fallback for those lines used to run RIGHT HERE, synchronously, on the
-    # event loop — one blocking HTTP request per missing line. A paste whose
-    # numbering was off froze the ENTIRE server for minutes (py-spy caught
-    # MainThread inside deep_translator mid-SSL-handshake, 2026-07-08) and
-    # the job never reached TTS because _resume_event.set() sat below the
-    # loop. The fallback is now handed to the RESUMED job coroutine
-    # (_complete_pending_translation runs right after every
-    # _resume_event.wait()) which translates the gaps concurrently in
-    # executor threads — this endpoint returns immediately.
-    if len(missing) > target_count * 0.2:
-        print(
-            f"[WARN] submit_translation job {job_id}: {len(missing)}/{target_count} dòng dịch "
-            f"không khớp số thứ tự — bản dán vào có thể đánh số theo segmentation khác. "
-            f"Đang dịch bù nền bằng Google Translate.",
-            flush=True,
-        )
-    job.update(
-        "translating", 55,
-        f"Đã nhận {len(provided)}/{target_count} câu; đang dịch bù {len(missing)} dòng thiếu...",
-    )
-    job._pending_translation_fill = {
-        "provided": provided,
-        "missing": missing,
-        "target_segments": target_segments,
-        "finalize": _finalize_translations,
-        "target_count": target_count,
-    }
-    job._resume_event.set()
+    result = apply_manual_translation(job, translation_text)
+    if not result["ok"]:
+        raise HTTPException(status_code=result["http_status"], detail=result["error"])
 
     return {
         "status": "ok",
-        "matched": len(parsed),
-        "total": segment_count,
-        "missing": len(missing),
-        "fallback_pending": len(missing),
-        "used_prepack_numbering": using_prepack_numbering,
+        "matched": result["matched"],
+        "total": result["total"],
+        "missing": result["missing"],
+        "fallback_pending": result["fallback_pending"],
+        "used_prepack_numbering": result["used_prepack_numbering"],
     }
 
 
@@ -3263,7 +3545,7 @@ async def preview_init(
     if profile.name == "generic" and os.getenv("GENERIC_SOURCE", "1") == "0":
         raise HTTPException(
             status_code=400,
-            detail="URL phải thuộc udemy.com/fpt.udemy.com, youtube.com hoặc facebook.com.",
+            detail=SUPPORTED_SOURCES_DETAIL,
         )
     source = profile.name
 
@@ -3398,7 +3680,7 @@ async def voices_extract(
     if profile.name == "generic" and os.getenv("GENERIC_SOURCE", "1") == "0":
         raise HTTPException(
             status_code=400,
-            detail="URL phải thuộc udemy.com/fpt.udemy.com, youtube.com hoặc facebook.com.",
+            detail=SUPPORTED_SOURCES_DETAIL,
         )
     source = profile.name
 

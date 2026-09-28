@@ -1,6 +1,7 @@
 """Persistent live-sync artifacts for browser-companion narration."""
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import math
@@ -285,7 +286,19 @@ def get_cached_manifest(
     key = build_settings_key(url, settings, source=source)
     idx = load_index(output_dir)
     sync_id = idx.get(f"{key.lecture_id}:{key.settings_hash}", key.sync_id)
-    return load_manifest(output_dir, sync_id)
+    manifest = load_manifest(output_dir, sync_id)
+    # Manifest không có câu nào được dịch là bản câm của một lần dịch hỏng —
+    # dùng lại nó sẽ "xong" ngay mà không có tiếng. Coi như chưa có cache.
+    if manifest and not manifest_has_translations(manifest):
+        return None
+    return manifest
+
+
+def manifest_has_translations(manifest: dict[str, Any]) -> bool:
+    segments = manifest.get("segments") or []
+    if not segments:
+        return True
+    return any(str(seg.get("translation") or "").strip() for seg in segments)
 
 
 def _candidate_sync_ids_from_index(
@@ -586,7 +599,9 @@ def _segment_end_ms(segments: list[dict[str, Any]]) -> int:
     return int(end_seconds * 1000)
 
 
-def _atomic_export_audio(segment: AudioSegment, out: Path, fmt: str) -> None:
+def _atomic_export_audio(
+    segment: AudioSegment, out: Path, fmt: str, parameters: Optional[list[str]] = None
+) -> None:
     """Export *segment* to *out* via a uniquely-named temp file + atomic replace.
 
     Unique per call, not just per output path: several callers can race to
@@ -603,7 +618,7 @@ def _atomic_export_audio(segment: AudioSegment, out: Path, fmt: str) -> None:
     """
     out.parent.mkdir(parents=True, exist_ok=True)
     temp_out = out.with_suffix(out.suffix + f".{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
-    segment.export(temp_out, format=fmt)
+    segment.export(temp_out, format=fmt, parameters=parameters)
 
     # PermissionError (WinError 5 "Access is denied") happens when another
     # handle has *out* open — the dominant real case is /api/live-sync/.../
@@ -636,6 +651,21 @@ def _atomic_export_audio(segment: AudioSegment, out: Path, fmt: str) -> None:
             raise e
 
 
+def _progressive_encode_params(fmt: str, final: bool) -> Optional[list[str]]:
+    """Faster LAME mode for progressive (non-final) mp3 exports.
+
+    Measured 2026-09-28: a 50-min timeline encoded in 16.5s at the default
+    quality vs 7.6s at compression_level 7 (same CBR size); under live TTS
+    load the default took ~55s, i.e. the viewer waited that long after their
+    cue was placed. The final export keeps the default and replaces every
+    progressive file. LIVE_SYNC_PROGRESSIVE_MP3_Q="" disables this.
+    """
+    level = os.environ.get("LIVE_SYNC_PROGRESSIVE_MP3_Q", "7").strip()
+    if final or fmt != "mp3" or not level:
+        return None
+    return ["-compression_level", level]
+
+
 def _apply_fade(samples: np.ndarray, fade_samples: int) -> np.ndarray:
     """Linear fade-in/out at the edges of *samples* (declick + soften seams).
 
@@ -666,15 +696,22 @@ class TimelineAccumulator:
     non-linear cliff around n~160-200 (RAM pressure from repeated full-buffer
     copies), not a hypothesis.
 
-    Clips DECODE in whatever order workers finish (up to ~6 concurrent), but
-    PLACE strictly in segment-index order via compute_anti_drift_placement —
-    placement needs the true end of the previous segment to decide snap vs.
-    shift, so a clip that arrives early just waits in `_decoded` until every
-    earlier index has been placed (or marked complete-with-nothing-to-place).
-    Source cues from auto-generated captions routinely TOUCH with zero gap
+    Clips are PLACED as soon as they decode, in whatever order workers
+    finish — including far ahead of the contiguous frontier, which is what
+    `/prioritize` produces for a viewer who starts/seeks mid-video (before
+    2026-09-28 such a clip waited until every earlier index was placed, so a
+    mid-video viewer heard nothing until the frontier from 0 reached them).
+    Each clip's position is compute_anti_drift_placement against the end of
+    its nearest PLACED predecessor. When a missing predecessor arrives later
+    and changes that end, the successors are re-placed (subtract + re-add)
+    until one lands where it already was — so once every cue is in, the
+    buffer is identical to strict index-order placement. Source cues from
+    auto-generated captions routinely TOUCH with zero gap
     (`end[i] == start[i+1]`), and TTS Vietnamese commonly runs longer than
-    its English slot — without this, an overrunning clip is mixed additively
-    right on top of the next cue ("two people talking over each other").
+    its English slot — without the anti-overlap shift an overrunning clip is
+    mixed additively on top of the next cue ("two people talking over each
+    other"). Samples are kept only for clips beyond the contiguous frontier
+    (`_next_idx`): below it every predecessor is final, so nothing can move.
 
     Also applies a small loudness EMA (keeps adjacent cues within a bounded
     dB of a running average) and a short edge fade — live-sync passes no
@@ -688,18 +725,20 @@ class TimelineAccumulator:
 
     def __init__(self, segments: list[dict[str, Any]], frame_rate: int = 24000):
         self._frame_rate = frame_rate
+        # Placed OR sealed (done with nothing to place) — never decoded again.
         self._placed: set[int] = set()
-        self._decoded: dict[int, tuple[int, int, float, np.ndarray]] = {}
+        # Contiguous frontier: every index below it is placed or sealed.
         self._next_idx = 0
-        # Sentinel, not 0: with min_gap_ms > 0, "start_ms >= last_end_ms +
-        # min_gap_ms" would otherwise force the very FIRST cue to shift
-        # forward by min_gap_ms even though nothing precedes it to leave a
-        # gap from. A large negative value guarantees any real start_ms
-        # takes the snap/gap branch on the first placement.
-        self._last_end_ms = -10**9
         self._placed_windows: dict[int, tuple[int, int]] = {}
-        self._overlap_shifts = 0
-        self._total_shift_ms = 0
+        # Sorted placed indices, for nearest-predecessor/successor lookup.
+        self._placed_order: list[int] = []
+        # Only for placed indices >= _next_idx (may still be re-placed):
+        # (source start_ms, orig_dur_ms, onset_ms, samples as added).
+        self._movable: dict[int, tuple[int, int, float, np.ndarray]] = {}
+        # idx -> ms shifted forward past its source start (overlap_shift only).
+        self._shift_ms: dict[int, int] = {}
+        # str(output path) -> indices that export actually contains.
+        self._exported_contents: dict[str, frozenset] = {}
         self._loudness_ema_db: Optional[float] = None
         self._buffer_lock = threading.Lock()
         self._export_lock = threading.Lock()
@@ -756,24 +795,25 @@ class TimelineAccumulator:
         completed_indices: Optional[set] = None,
         force_seal: bool = False,
     ) -> int:
-        """Decode any newly-available clip, then place clips strictly in
-        increasing segment-index order (anti-overlap via
-        compute_anti_drift_placement). Returns count newly PLACED this call
-        (decoded-but-not-yet-placed clips don't count).
+        """Decode any newly-available clip and place it on the timeline right
+        away (anti-overlap via compute_anti_drift_placement against its
+        nearest placed predecessor, re-placing successors when that changes
+        — see the class docstring). Returns count newly PLACED this call.
 
         *completed_indices*, when given, marks segment indices that are done
-        — successful OR permanently failed — so the sequential walk can skip
-        a failed cue instead of stalling forever waiting for it. Without it
-        (back-compat), a segment counts as done only once its own result is
-        non-None — a caller that never supplies this for a truly-failed cue
-        will stall the whole tail of the video, so production callers MUST
-        track and pass it (see on_segment_done in main.py).
+        — successful OR permanently failed — so the contiguous frontier can
+        move past a failed cue instead of stalling forever waiting for it.
+        Without it (back-compat), a segment counts as done only once its own
+        result is non-None — a caller that never supplies this for a
+        truly-failed cue stalls the frontier (and so the release of
+        re-placement buffers), so production callers MUST track and pass it
+        (see on_segment_done in main.py).
 
         Sealing (skip-forever) is only allowed for an index whose result in
         THIS call is falsy — i.e. a genuinely failed cue. An index that HAS
         a truthy result but couldn't be decoded yet (file still being
         written, transient read error) is never sealed by a periodic call;
-        the walk simply stops there and the next call retries the decode.
+        the frontier stops there and the next call retries the decode.
         This is what makes the accumulator immune to a caller passing a
         stale results snapshot alongside a fresher completed set — the
         root cause of the mass ready-but-silent-segments incident (58/143
@@ -783,84 +823,137 @@ class TimelineAccumulator:
         but it logs loudly, because it means real TTS audio was lost.
         """
         with self._buffer_lock:
-            for idx, result in enumerate(results):
-                if idx in self._placed or idx in self._decoded or not result:
-                    continue
-                try:
-                    start_ms = max(0, int(result[0]))
-                    path = str(result[2])
-                except (IndexError, TypeError, ValueError):
-                    continue
-                if not path or not os.path.exists(path):
-                    continue
-                try:
-                    clip = AudioSegment.from_file(path)
-                except Exception:
-                    continue
-                if clip.frame_rate != self._frame_rate:
-                    clip = clip.set_frame_rate(self._frame_rate)
-                if clip.channels != 1:
-                    clip = clip.set_channels(1)
-                samples = np.array(clip.get_array_of_samples(), dtype=np.float64)
-                try:
-                    orig_dur_ms = int(result[1])
-                except (IndexError, TypeError, ValueError):
-                    orig_dur_ms = int(len(samples) * 1000 / self._frame_rate)
-                try:
-                    onset_ms = float(result[3]) if len(result) > 3 and result[3] is not None else 0.0
-                except (TypeError, ValueError):
-                    onset_ms = 0.0
-                self._decoded[idx] = (start_ms, orig_dur_ms, onset_ms, samples)
-
             placed_count = 0
-            n = len(results)
-            while True:
-                idx = self._next_idx
-                if idx in self._decoded:
-                    start_ms, orig_dur_ms, onset_ms, samples = self._decoded.pop(idx)
-                    samples = self._normalize_loudness(samples)
-                    samples = _apply_fade(samples, self._fade_samples)
-                    vi_dur_ms = int(len(samples) * 1000 / self._frame_rate)
-                    actual_start, reason = compute_anti_drift_placement(
-                        start_ms, orig_dur_ms, vi_dur_ms, onset_ms, self._last_end_ms,
-                        min_gap_ms=self._min_gap_ms,
-                    )
-                    start_sample = int(actual_start * self._frame_rate / 1000)
-                    end_sample = start_sample + len(samples)
-                    self._ensure_capacity(end_sample)
-                    self._buffer[start_sample:end_sample] += samples.astype(np.int32)
-                    self._last_end_ms = actual_start + vi_dur_ms
-                    self._placed_windows[idx] = (actual_start, self._last_end_ms)
-                    self._placed.add(idx)
-                    if reason == "overlap_shift":
-                        self._overlap_shifts += 1
-                        self._total_shift_ms += max(0, actual_start - start_ms)
-                    placed_count += 1
-                    self._next_idx += 1
+            for idx, result in enumerate(results):
+                if idx in self._placed or not result:
                     continue
-                is_done = (
-                    (completed_indices is not None and idx in completed_indices)
-                    or (completed_indices is None and idx < n and results[idx] is not None)
-                )
-                if is_done:
-                    has_result = idx < n and bool(results[idx])
-                    if has_result and not force_seal:
-                        # Truthy result but no decoded clip: the WAV wasn't
-                        # readable (yet). Don't seal — stop the walk and let
-                        # the next call retry the decode. Sealing here would
-                        # permanently silence real TTS audio.
-                        break
-                    if has_result:
-                        print(
-                            f"[ERROR] live-sync: seal segment {idx} dù có kết quả TTS "
-                            f"(file không decode được ở final pass) — audio bị mất",
-                            flush=True,
-                        )
-                    self._placed.add(idx)
-                    self._next_idx += 1
+                decoded = self._decode_clip(result)
+                if decoded is None:
                     continue
-                break
+                start_ms, orig_dur_ms, onset_ms, samples = decoded
+                samples = self._normalize_loudness(samples)
+                samples = _apply_fade(samples, self._fade_samples)
+                self._insert(idx, (start_ms, orig_dur_ms, onset_ms, samples.astype(np.int32)))
+                placed_count += 1
+            self._advance_frontier(results, completed_indices, force_seal)
         return placed_count
+
+    def _decode_clip(self, result) -> Optional[tuple[int, int, float, np.ndarray]]:
+        try:
+            start_ms = max(0, int(result[0]))
+            path = str(result[2])
+        except (IndexError, TypeError, ValueError):
+            return None
+        if not path or not os.path.exists(path):
+            return None
+        try:
+            clip = AudioSegment.from_file(path)
+        except Exception:
+            return None
+        if clip.frame_rate != self._frame_rate:
+            clip = clip.set_frame_rate(self._frame_rate)
+        if clip.channels != 1:
+            clip = clip.set_channels(1)
+        samples = np.array(clip.get_array_of_samples(), dtype=np.float64)
+        try:
+            orig_dur_ms = int(result[1])
+        except (IndexError, TypeError, ValueError):
+            orig_dur_ms = int(len(samples) * 1000 / self._frame_rate)
+        try:
+            onset_ms = float(result[3]) if len(result) > 3 and result[3] is not None else 0.0
+        except (TypeError, ValueError):
+            onset_ms = 0.0
+        return start_ms, orig_dur_ms, onset_ms, samples
+
+    # "Previous end" for a clip with no placed predecessor. Sentinel, not 0:
+    # with min_gap_ms > 0, "start_ms >= last_end_ms + min_gap_ms" would
+    # otherwise force the very FIRST cue to shift forward by min_gap_ms even
+    # though nothing precedes it. A large negative value guarantees any real
+    # start_ms takes the snap/gap branch.
+    _NO_PREDECESSOR_END_MS = -10**9
+
+    def _predecessor_end_ms(self, pos: int) -> int:
+        """End of the placed clip just before position *pos* in _placed_order."""
+        if pos <= 0:
+            return self._NO_PREDECESSOR_END_MS
+        return self._placed_windows[self._placed_order[pos - 1]][1]
+
+    def _mix(self, start_ms: int, samples: np.ndarray, sign: int) -> None:
+        start_sample = int(start_ms * self._frame_rate / 1000)
+        end_sample = start_sample + len(samples)
+        if sign > 0:
+            self._ensure_capacity(end_sample)
+            self._buffer[start_sample:end_sample] += samples
+        else:
+            self._buffer[start_sample:end_sample] -= samples
+
+    def _place_at(self, idx: int, pos: int, meta: tuple[int, int, float, np.ndarray]) -> bool:
+        """(Re)compute idx's position from its predecessor; True if it moved."""
+        start_ms, orig_dur_ms, onset_ms, samples = meta
+        vi_dur_ms = int(len(samples) * 1000 / self._frame_rate)
+        actual_start, reason = compute_anti_drift_placement(
+            start_ms, orig_dur_ms, vi_dur_ms, onset_ms, self._predecessor_end_ms(pos),
+            min_gap_ms=self._min_gap_ms,
+        )
+        old = self._placed_windows.get(idx)
+        if old is not None and old[0] == actual_start:
+            return False
+        if old is not None:
+            self._mix(old[0], samples, sign=-1)
+        self._mix(actual_start, samples, sign=+1)
+        self._placed_windows[idx] = (actual_start, actual_start + vi_dur_ms)
+        if reason == "overlap_shift":
+            self._shift_ms[idx] = max(0, actual_start - start_ms)
+        else:
+            self._shift_ms.pop(idx, None)
+        return True
+
+    def _insert(self, idx: int, meta: tuple[int, int, float, np.ndarray]) -> None:
+        pos = bisect.bisect_left(self._placed_order, idx)
+        self._placed_order.insert(pos, idx)
+        self._placed.add(idx)
+        self._movable[idx] = meta
+        self._place_at(idx, pos, meta)
+        # Ripple: a successor depends only on its predecessor's end, so the
+        # first successor that does not move ends the cascade.
+        for succ_pos in range(pos + 1, len(self._placed_order)):
+            succ = self._placed_order[succ_pos]
+            succ_meta = self._movable.get(succ)
+            if succ_meta is None:
+                # Below the frontier — impossible for a successor of a newly
+                # inserted index; stop rather than guess its samples.
+                break
+            if not self._place_at(succ, succ_pos, succ_meta):
+                break
+
+    def _advance_frontier(self, results: list, completed_indices: Optional[set], force_seal: bool) -> None:
+        n = len(results)
+        while True:
+            idx = self._next_idx
+            if idx in self._placed_windows:
+                self._movable.pop(idx, None)  # every predecessor is final now
+                self._next_idx += 1
+                continue
+            is_done = (
+                (completed_indices is not None and idx in completed_indices)
+                or (completed_indices is None and idx < n and results[idx] is not None)
+            )
+            if not is_done:
+                return
+            has_result = idx < n and bool(results[idx])
+            if has_result and not force_seal:
+                # Truthy result but no decoded clip: the WAV wasn't readable
+                # (yet). Don't seal — the next call retries the decode.
+                # Sealing here would permanently silence real TTS audio.
+                return
+            if has_result:
+                print(
+                    f"[ERROR] live-sync: seal segment {idx} dù có kết quả TTS "
+                    f"(file không decode được ở final pass) — audio bị mất",
+                    flush=True,
+                )
+            self._placed.add(idx)
+            self._next_idx += 1
 
     @property
     def placed_windows(self) -> dict[int, tuple[int, int]]:
@@ -869,8 +962,8 @@ class TimelineAccumulator:
     @property
     def stats(self) -> dict:
         return {
-            "overlap_shifts": self._overlap_shifts,
-            "total_shift_ms": self._total_shift_ms,
+            "overlap_shifts": len(self._shift_ms),
+            "total_shift_ms": sum(self._shift_ms.values()),
             "placed_count": len(self._placed_windows),
             "next_idx": self._next_idx,
         }
@@ -878,6 +971,18 @@ class TimelineAccumulator:
     @property
     def duration_ms(self) -> int:
         return int(len(self._buffer) * 1000 / self._frame_rate)
+
+    # Short silent tail after the last placed clip so the audio element has a
+    # little room past the frontier; also the minimum length of a placeholder.
+    _FRONTIER_TAIL_MS = 1000
+
+    def _frontier_samples(self) -> int:
+        # Furthest placed END, not the contiguous frontier: a clip placed
+        # ahead of it (viewer started mid-video) must be IN the served
+        # file. Measured 2026-09-28: mp3 export costs ~3s per hour.
+        furthest_ms = max((end for _, end in self._placed_windows.values()), default=0)
+        frontier_ms = furthest_ms + self._FRONTIER_TAIL_MS
+        return min(len(self._buffer), int(frontier_ms * self._frame_rate / 1000))
 
     def export_to(self, output_path: str | os.PathLike, force: bool = False) -> Optional[int]:
         """Encode the current buffer to *output_path*.
@@ -893,17 +998,36 @@ class TimelineAccumulator:
             return None
         try:
             with self._buffer_lock:
-                clipped = np.clip(self._buffer, -32768, 32767).astype(np.int16)
+                # Progressive exports stop at the furthest placed clip (see
+                # _frontier_samples): re-encoding the whole (silent) video
+                # length on every export cost ~100s for a 3.5h video before
+                # the first word was audible. The final export (force) writes
+                # the full length. Return value stays the FULL duration so
+                # the manifest's duration_seconds does not shrink.
+                buffer = self._buffer if force else self._buffer[: self._frontier_samples()]
+                clipped = np.clip(buffer, -32768, 32767).astype(np.int16)
+                # What THIS file contains, captured with the buffer copy. Read
+                # after the encode instead, it also listed clips other workers
+                # placed during the (tens of seconds, under TTS load) encode —
+                # the manifest then claimed in_audio for sound the served file
+                # did not have (seen live 2026-09-28: cue 468 "in" a 961s file).
+                contents = frozenset(self._placed_windows)
             segment = AudioSegment(
                 data=clipped.tobytes(), sample_width=2,
                 frame_rate=self._frame_rate, channels=1,
             )
             out = Path(output_path)
             fmt = out.suffix.lower().lstrip(".") or "mp3"
-            _atomic_export_audio(segment, out, fmt)
+            _atomic_export_audio(segment, out, fmt, parameters=_progressive_encode_params(fmt, force))
+            self._exported_contents[str(out)] = contents
             return self.duration_ms
         finally:
             self._export_lock.release()
+
+    def exported_indices_for(self, output_path: str | os.PathLike) -> frozenset:
+        """Segment indices contained in the file export_to wrote at *output_path*
+        (empty if that export never completed)."""
+        return self._exported_contents.get(str(Path(output_path)), frozenset())
 
 
 def export_timeline_audio(

@@ -163,3 +163,53 @@ async def test_unsupported_url_error_translation(tmp_path):
     assert len(error_events) > 0
     assert "Trang nay chua duoc yt-dlp ho tro" in error_events[0]
 
+
+def test_explain_ytdlp_failure_maps_facebook_parse_error_to_cookie_hint():
+    """Facebook tra "Cannot parse data" khi chua dang nhap — phai doi thanh
+    huong dan upload cookies, khong de nguoi dung doc thong bao ky thuat."""
+    from app.downloader import explain_ytdlp_failure
+
+    hint = explain_ytdlp_failure(
+        "ERROR: [facebook] 415727804299027: Cannot parse data; please report this issue",
+        "https://www.facebook.com/reel/415727804299027",
+    )
+
+    assert hint is not None
+    assert "cookies.txt" in hint
+    assert "dang nhap" in hint
+
+
+def test_explain_ytdlp_failure_leaves_unknown_errors_alone():
+    """Loi la phai giu nguyen thong bao goc de con debug duoc."""
+    from app.downloader import explain_ytdlp_failure
+
+    assert explain_ytdlp_failure("ERROR: HTTP Error 500", "https://youtube.com/watch?v=x") is None
+    # "Cannot parse data" tren nen tang khac khong phai van de dang nhap Facebook
+    assert explain_ytdlp_failure("ERROR: Cannot parse data", "https://youtube.com/watch?v=x") is None
+
+
+@pytest.mark.asyncio
+async def test_facebook_parse_error_surfaces_cookie_hint(tmp_path):
+    mock_proc = MagicMock()
+    mock_proc.stdout = [b"ERROR: [facebook] 415727804299027: Cannot parse data; please report this issue"]
+    mock_proc.returncode = 1
+
+    progress_events = []
+
+    async def progress_cb(stage, percent, message, meta=None):
+        progress_events.append((stage, message))
+
+    with patch("subprocess.Popen", return_value=mock_proc):
+        res = await download_lecture(
+            url="https://www.facebook.com/reel/415727804299027",
+            output_dir=str(tmp_path),
+            ffmpeg_path="ffmpeg",
+            source="facebook",
+            progress_callback=progress_cb,
+        )
+
+    assert res is None
+    error_events = [msg for stage, msg in progress_events if stage == "error"]
+    assert len(error_events) > 0
+    assert "cookies.txt" in error_events[0]
+

@@ -80,6 +80,63 @@ def netscape_file_has_instagram_session(path: str | os.PathLike) -> bool:
     return False
 
 
+# Domain cookie bat buoc cho tung nguon. Nguon khong co trong bang nay
+# (youtube, generic, local) khong rang buoc domain.
+COOKIE_DOMAIN_FOR_SOURCE = {
+    "udemy": "udemy.com",
+    "instagram": "instagram.com",
+    "linkedin_learning": "linkedin.com",
+    "facebook": "facebook.com",
+    # Coursera khong bat buoc cookies (cookies_required=False), nhung NEU
+    # co cookie_ref kem theo thi phai la cookie coursera.org — neu khong
+    # se return True cho moi domain (nhanh `if not required`) va mot
+    # cookie_ref Udemy cu con sot lai tren dashboard se bi dinh nham vao
+    # job Coursera.
+    "coursera": "coursera.org",
+}
+
+
+def netscape_file_domains(path: str | os.PathLike) -> set[str]:
+    """Tap domain xuat hien trong mot file cookies.txt Netscape.
+
+    Dong `#HttpOnly_<domain>` van la cookie that (chi la co tien to), nen phai
+    boc tien to truoc khi bo qua dong comment — neu khong se doc sot dung
+    nhung cookie phien quan trong nhat.
+    """
+    domains: set[str] = set()
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+            for raw in handle:
+                line = raw.rstrip("\n")
+                if line.startswith("#HttpOnly_"):
+                    line = line[len("#HttpOnly_"):]
+                elif line.startswith("#") or not line.strip():
+                    continue
+                parts = line.split("\t")
+                if parts and parts[0].strip():
+                    domains.add(parts[0].strip().lstrip(".").lower())
+    except OSError:
+        return set()
+    return domains
+
+
+def cookie_file_matches_source(path: str | os.PathLike, source: str) -> bool:
+    """True neu file cookies chua it nhat mot cookie thuoc domain cua nguon.
+
+    Chan tinh huong cookies cua nen tang nay bi dung nham cho nen tang khac:
+    dashboard chi giu MOT `cookie_ref` dung chung, nen ref cu (vi du Udemy)
+    van duoc gui kem khi nguoi dung doi sang link Facebook — job chay voi
+    cookies vo dung va that bai bang mot loi khong lien quan.
+    """
+    required = COOKIE_DOMAIN_FOR_SOURCE.get(source)
+    if not required:
+        return True
+    return any(
+        domain == required or domain.endswith(f".{required}")
+        for domain in netscape_file_domains(path)
+    )
+
+
 class CookieExportError(RuntimeError):
     """Raised when a local browser session cannot provide Udemy cookies."""
 

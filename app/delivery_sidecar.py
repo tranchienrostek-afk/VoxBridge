@@ -45,7 +45,8 @@ _cors_origins = ["http://127.0.0.1", "http://localhost"]
 _cors_origin_regex = (
     r"(chrome-extension://.*|https://.*\.udemy\.com|https://(.*\.)?youtube\.com"
     r"|https://(.*\.)?facebook\.com|https://(.*\.)?x\.com|https://(.*\.)?twitter\.com"
-    r"|https://(.*\.)?instagram\.com|https://(.*\.)?linkedin\.com)"
+    r"|https://(.*\.)?instagram\.com|https://(.*\.)?linkedin\.com"
+    r"|https://(.*\.)?coursera\.org)"
 )
 if os.getenv("LIVE_SYNC_ANY_ORIGIN") == "1":
     _cors_origins = ["*"]

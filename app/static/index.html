@@ -39,7 +39,7 @@
                 <span class="logo-icon" aria-hidden="true">🎬</span>
                 <div class="logo-text">
                     <h1>Video Dubber <span class="logo-accent">Studio</span></h1>
-                    <p class="tagline">Dịch video Udemy · YouTube · Facebook sang tiếng Việt bằng AI</p>
+                    <p class="tagline">Dịch video Udemy · YouTube · Facebook · Coursera sang tiếng Việt bằng AI</p>
                 </div>
             </div>
             <div class="app-header-actions">
@@ -69,6 +69,9 @@
             <button type="button" role="tab" class="tab-btn" id="tab-learning" data-tab="learning" aria-controls="panel-learning" aria-selected="false" tabindex="-1">
                 <span class="tab-icon" aria-hidden="true">🎓</span> Học tập
             </button>
+            <button type="button" role="tab" class="tab-btn" id="tab-settings" data-tab="settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">
+                <span class="tab-icon" aria-hidden="true">⚙️</span> Cài đặt
+            </button>
         </nav>
     </header>
 
@@ -91,7 +94,7 @@
                             <input type="radio" name="source_mode" value="url" id="sourceModeUrlRadio" checked>
                             <span>
                                 <strong>🔗 Link URL</strong>
-                                <small>Udemy, LinkedIn Learning, YouTube, Facebook, ...</small>
+                                <small>Udemy, LinkedIn Learning, Coursera, YouTube, Facebook, ...</small>
                             </span>
                         </label>
                         <label class="output-mode-option">
@@ -105,14 +108,14 @@
                 </div>
 
                 <div class="input-group" id="urlSourceGroup">
-                    <label for="urlInput">URL bài học Udemy / LinkedIn Learning, link YouTube hoặc Facebook Watch/Reel</label>
+                    <label for="urlInput">URL bài học Udemy / LinkedIn Learning / Coursera, link YouTube hoặc Facebook Watch/Reel</label>
                     <div class="input-wrapper">
                         <span class="input-icon" aria-hidden="true">🌐</span>
                         <input
                             type="url"
                             id="urlInput"
                             name="url"
-                            placeholder="https://fpt.udemy.com/.../lecture/...  |  https://youtube.com/watch?v=...  |  https://facebook.com/watch/?v=..."
+                            placeholder="https://fpt.udemy.com/.../lecture/...  |  https://youtube.com/watch?v=...  |  https://www.coursera.org/learn/.../lecture/..."
                             autocomplete="url"
                         >
                     </div>
@@ -135,10 +138,10 @@
                 <div class="input-group">
                     <div class="cookie-panel" id="cookiePanel">
                         <!-- Udemy Cookies -->
-                        <div class="cookie-panel-header" id="udemyCookieHeader">
+                        <div class="cookie-panel-header hidden" id="udemyCookieHeader">
                             <div>
-                                <div class="cookie-title">Phiên đăng nhập FPT Udemy</div>
-                                <div class="cookie-subtitle">Chỉ cần cho link <strong>Udemy</strong>. Link YouTube và Facebook công khai không cần cookies. Tạo cookies.txt từ tab Udemy đã đăng nhập trong Edge helper.</div>
+                                <div class="cookie-title">🔐 Phiên đăng nhập FPT Udemy</div>
+                                <div class="cookie-subtitle">Chỉ cần cho link Udemy — YouTube/Facebook/Coursera công khai thì không.</div>
                             </div>
                             <div class="cookie-actions">
                                 <button type="button" class="btn-ghost" id="cookieCheckBtn">Kiểm tra</button>
@@ -149,8 +152,8 @@
                         <!-- Instagram Cookies -->
                         <div class="cookie-panel-header hidden" id="instagramCookieHeader">
                             <div>
-                                <div class="cookie-title">Phiên đăng nhập Instagram</div>
-                                <div class="cookie-subtitle">Chỉ cần cho link <strong>Instagram</strong>. Tạo cookies.txt từ tab Instagram đã đăng nhập trong Edge helper.</div>
+                                <div class="cookie-title">🔐 Phiên đăng nhập Instagram</div>
+                                <div class="cookie-subtitle">Tạo cookies.txt từ tab Instagram đã đăng nhập trong Edge helper.</div>
                             </div>
                             <div class="cookie-actions">
                                 <button type="button" class="btn-ghost" id="instagramCookieCheckBtn">Kiểm tra</button>
@@ -161,31 +164,22 @@
                         <!-- LinkedIn Cookies -->
                         <div class="cookie-panel-header hidden" id="linkedinCookieHeader">
                             <div>
-                                <div class="cookie-title">Phiên đăng nhập LinkedIn</div>
-                                <div class="cookie-subtitle">Chỉ cần cho link <strong>LinkedIn Learning</strong>. Tạo cookies.txt từ tab LinkedIn đã đăng nhập trong Edge helper.</div>
+                                <div class="cookie-title">🔐 Phiên đăng nhập LinkedIn</div>
+                                <div class="cookie-subtitle">Công cụ cả khóa học nằm ở tab "📚 Khóa học".</div>
                             </div>
                             <div class="cookie-actions">
                                 <button type="button" class="btn-ghost" id="linkedinCookieCheckBtn">Kiểm tra</button>
                                 <button type="button" class="btn-ghost" id="linkedinCookieLaunchBtn">Mở Edge helper</button>
                                 <button type="button" class="btn-secondary" id="linkedinCookieExportBtn">Tạo cookies.txt</button>
                             </div>
+                            <!-- "Tải phụ đề cả khóa" + "Dịch cả khóa học" đã dời sang tab
+                                 "📚 Khóa học" (#linkedinCourseToolsCard), nơi có sẵn dashboard
+                                 theo dõi tiến độ từng bài. Đây là công việc cấp KHÓA HỌC, không
+                                 phải cấu hình cho 1 job — để ở đây làm form tạo job phình ra và
+                                 tách đôi luồng làm việc giữa 2 tab. -->
                         </div>
                         <div class="cookie-status" id="cookieStatus" role="status" aria-live="polite">
                             Chưa kiểm tra phiên đăng nhập.
-                        </div>
-                    </div>
-                </div>
-
-                <div class="input-group">
-                    <label for="cookiesInput">
-                        Cookies File
-                        <span class="label-hint">(fallback nếu không tạo được tự động)</span>
-                    </label>
-                    <div class="file-upload" id="fileUploadArea">
-                        <input type="file" id="cookiesInput" name="cookies" accept=".txt" hidden>
-                        <div class="file-upload-content">
-                            <span class="file-icon" aria-hidden="true">📄</span>
-                            <span class="file-text" id="fileText">Kéo thả hoặc click để chọn cookies.txt</span>
                         </div>
                     </div>
                 </div>
@@ -252,28 +246,8 @@
                     ✅ AI sẽ tự lo toàn bộ: phân tích nội dung, chọn giọng, dịch theo ngân sách thời lượng, chỉnh prosody. Không cần thao tác thêm sau khi bấm bắt đầu.
                 </div>
 
-                <!-- Cache checkbox -->
-                <div class="checkbox-group checkbox-spaced">
-                    <input type="checkbox" id="useCacheCheck" name="use_cache" value="on">
-                    <label for="useCacheCheck">♻️ Sử dụng lại dữ liệu đã tải/dịch (Cache)</label>
-                </div>
-
-                <!-- Quiz Checkbox -->
-                <div class="checkbox-group checkbox-spaced">
-                    <input type="checkbox" id="createQuizCheck" name="create_quiz" value="on" checked>
-                    <label for="createQuizCheck">📝 Tự động tạo câu hỏi trắc nghiệm (AI Quiz)</label>
-                </div>
-
-                <!-- Presentation Video Checkbox -->
-                <div class="checkbox-group checkbox-spaced">
-                    <input type="checkbox" id="createPresentationCheck" name="create_presentation" value="on">
-                    <label for="createPresentationCheck">🖼 Tạo video bài trình bày (slide đồng bộ theo lời thoại)</label>
-                </div>
-                <div class="checkbox-hint hint-warning" id="presentationLiveSyncHint" style="display:none;">
-                    ⚠️ Không khả dụng ở chế độ Live Sync (không tạo file video) — chuyển sang "Video MP4" để dùng tính năng này.
-                </div>
-
-                <!-- Manual controls (ẩn khi AI auto bật) -->
+                <!-- Che do dau ra: quyet dinh CO BAN nhat, phai nam ngay tren nut Bat dau.
+                     Truoc day bi day xuong duoi ca cache/quiz/presentation. -->
                 <div class="input-group output-mode-box">
                     <label>Che do dau ra</label>
                     <div class="output-mode-grid">
@@ -302,6 +276,21 @@
                     </label>
                 </div>
 
+                <!-- Nut chinh nam NGAY SAU cac lua chon co ban, TREN moi nhom gap.
+                     Truoc day no o tan cuoi form: phai cuon 2227px moi bam duoc. -->
+                <button type="submit" class="btn-primary" id="submitBtn">
+                    <span class="btn-icon" aria-hidden="true">🚀</span>
+                    <span class="btn-text">Bắt đầu Dịch Video</span>
+                    <div class="btn-shine"></div>
+                </button>
+
+                <!-- ── Nhóm gập 1: Giọng đọc & dịch chi tiết ───────────── -->
+                <details class="form-group-collapsible" id="voiceDetailGroup">
+                    <summary>
+                        <span class="form-group-title">🎙 Giọng đọc &amp; dịch chi tiết</span>
+                        <span class="form-group-note">engine, tốc độ nhấn nhá, clone giọng, chế độ nội dung</span>
+                    </summary>
+
                 <div id="manualControls">
 
                 <!-- TTS Engine selection -->
@@ -315,47 +304,12 @@
                     </div>
                 </div>
 
-                <!-- TTS worker-count performance setting (server-wide, not per-job) -->
-                <div class="input-group" id="ttsWorkersGroup">
-                    <label for="ttsWorkersSelect">⚙️ Hiệu năng VieNeu (cài đặt chung cho server)</label>
-                    <div class="select-wrapper">
-                        <select id="ttsWorkersSelect">
-                            <option value="">Đang tải...</option>
-                        </select>
-                    </div>
-                    <div class="checkbox-hint" id="ttsWorkersHint">
-                        Số worker VieNeu chạy song song. Nhiều worker hơn = nhanh hơn nhưng tốn RAM hơn.
-                    </div>
-                </div>
-
-                <!-- ONNX threads performance setting (server-wide, not per-job) -->
-                <div class="input-group" id="onnxThreadsGroup">
-                    <label for="onnxThreadsSelect">🧵 Số luồng ONNX (onnx_threads mỗi worker)</label>
-                    <div class="select-wrapper">
-                        <select id="onnxThreadsSelect">
-                            <option value="">Đang tải...</option>
-                        </select>
-                    </div>
-                    <div class="checkbox-hint" id="onnxThreadsHint">
-                        Số luồng xử lý CPU của mỗi session ONNX. Nhiều luồng hơn có thể nhanh hơn nhưng cạnh tranh CPU cao hơn.
-                    </div>
-                </div>
-
-                <!-- Acronym pronunciation glossary (server-wide, not per-job) -->
-                <div class="input-group" id="acronymGlossaryGroup">
-                    <label>🔤 Từ điển phiên âm viết tắt (VD: AI, CLI)</label>
-                    <div class="checkbox-hint">
-                        Sửa cách TTS đọc các từ viết tắt tiếng Anh còn sót lại trong bản dịch (VD: "AI" → "êi ai") để tránh đọc sai/nói nhịu.
-                    </div>
-                    <div id="acronymGlossaryList" class="audition-grid-presets">
-                        <!-- Populated dynamically -->
-                    </div>
-                    <div class="acronym-glossary-form">
-                        <input type="text" id="acronymGlossaryAcronym" class="acronym-input-short" placeholder="Viết tắt (VD: API)">
-                        <input type="text" id="acronymGlossaryPhonetic" class="acronym-input-long" placeholder="Cách đọc (VD: ây pi ai)">
-                        <button type="button" id="btnSaveAcronymGlossary" class="btn-ghost">➕ Lưu</button>
-                    </div>
-                </div>
+                <!-- #ttsWorkersGroup, #onnxThreadsGroup, #acronymGlossaryGroup đã được
+                     dời sang tab "⚙️ Cài đặt" (#panel-settings): chúng là cấu hình TOÀN CỤC
+                     lưu ra config/tts_settings.json + custom_acronym_glossary.json, không
+                     có thuộc tính name nên chưa từng nằm trong FormData của job. Để ở đây
+                     còn khiến chúng bị ẩn mất khi bật AI-auto (updateAiAutoState ẩn cả
+                     cụm #manualControls) dù chẳng liên quan gì tới AI-auto. -->
 
                 <!-- Auto-translate checkbox -->
                 <div class="checkbox-group">
@@ -387,7 +341,9 @@
                 <div class="input-group" id="voiceSelectGroup">
                     <div class="voice-select-header">
                         <label for="voiceSelect" class="label-inline">Giọng VieNeu</label>
-                        <button type="button" id="btnOpenExtractor" class="btn-ghost btn-ghost-dashed">➕ Trích xuất giọng mới</button>
+                        <!-- Tạo giọng mới = quản lý thư viện dùng chung cho mọi job -> sống ở
+                             tab Cài đặt. Ở đây chỉ còn lối tắt sang đó. -->
+                        <button type="button" id="goToVoiceLibraryBtn" class="btn-ghost btn-ghost-dashed">➕ Quản lý giọng →</button>
                     </div>
                     <div class="select-wrapper">
                         <select id="voiceSelect" name="voice">
@@ -458,6 +414,8 @@
                 </div>
 
                 </div><!-- end #manualControls -->
+                </details>
+                <!-- ── End nhóm gập 1 ──────────────────────────────────── -->
 
                 <!-- ── Subtitle Effects Section ─────────────────────────── -->
                 <details class="subtitle-section" id="subtitleSection">
@@ -578,11 +536,52 @@
                 </details>
                 <!-- ── End Subtitle Section ─────────────────────────────── -->
 
-                <button type="submit" class="btn-primary" id="submitBtn">
-                    <span class="btn-icon" aria-hidden="true">🚀</span>
-                    <span class="btn-text">Bắt đầu Dịch Video</span>
-                    <div class="btn-shine"></div>
-                </button>
+                <!-- ── Nhóm gập 3: Nâng cao ────────────────────────────────
+                     Toan bo cac muc o day deu co mac dinh hop ly phia server
+                     (xem create_job trong app/main.py), nen nguoi dung binh
+                     thuong khong can dung toi. -->
+                <details class="form-group-collapsible" id="advancedGroup">
+                    <summary>
+                        <span class="form-group-title">⚙️ Nâng cao / thử nghiệm</span>
+                        <span class="form-group-note">sản phẩm kèm theo, cache, cookies thủ công</span>
+                    </summary>
+
+                    <!-- Quiz Checkbox -->
+                    <div class="checkbox-group checkbox-spaced">
+                        <input type="checkbox" id="createQuizCheck" name="create_quiz" value="on" checked>
+                        <label for="createQuizCheck">📝 Tự động tạo câu hỏi trắc nghiệm (AI Quiz)</label>
+                    </div>
+
+                    <!-- Presentation Video Checkbox -->
+                    <div class="checkbox-group checkbox-spaced">
+                        <input type="checkbox" id="createPresentationCheck" name="create_presentation" value="on">
+                        <label for="createPresentationCheck">🖼 Tạo video bài trình bày (slide đồng bộ theo lời thoại)</label>
+                    </div>
+                    <div class="checkbox-hint" id="presentationLiveSyncHint" style="display:none;">
+                        🖼 Ở chế độ Live Sync, bài trình bày hiện thành panel nổi trực tiếp trên trang gốc qua extension (bật "Hiện bài trình bày" trong panel cài đặt của extension).
+                    </div>
+
+                    <!-- Cache checkbox -->
+                    <div class="checkbox-group checkbox-spaced">
+                        <input type="checkbox" id="useCacheCheck" name="use_cache" value="on">
+                        <label for="useCacheCheck">♻️ Sử dụng lại dữ liệu đã tải/dịch (Cache)</label>
+                    </div>
+
+                    <div class="input-group">
+                        <label for="cookiesInput">
+                            Cookies File
+                            <span class="label-hint">(fallback nếu không tạo được tự động)</span>
+                        </label>
+                        <div class="file-upload" id="fileUploadArea">
+                            <input type="file" id="cookiesInput" name="cookies" accept=".txt" hidden>
+                            <div class="file-upload-content">
+                                <span class="file-icon" aria-hidden="true">📄</span>
+                                <span class="file-text" id="fileText">Kéo thả hoặc click để chọn cookies.txt</span>
+                            </div>
+                        </div>
+                    </div>
+                </details>
+                <!-- ── End nhóm gập 3 ──────────────────────────────────── -->
             </form>
         </div>
 
@@ -886,6 +885,11 @@
                     <span class="btn-icon" aria-hidden="true">🎬</span>
                     <span class="btn-text">Tải video có burn-in phụ đề</span>
                 </a>
+                <button class="btn-secondary hidden" id="importPresentationBtn">
+                    <span class="btn-icon" aria-hidden="true">📥</span>
+                    <span class="btn-text">Nhập bài trình bày</span>
+                </button>
+                <input type="file" id="importPresentationInput" accept="video/mp4,.mp4" class="hidden">
                 <button class="btn-secondary hidden" id="togglePresentationBtn">
                     <span class="btn-icon" aria-hidden="true">🖼</span>
                     <span class="btn-text">Hiện bài trình bày</span>
@@ -971,18 +975,122 @@
             </div>
         </div>
 
+        <!-- Cong cu cap KHOA HOC cho LinkedIn Learning: tai phu de ca khoa (.zip) va
+             quy trinh xuat/nhap ban dich ca khoa. Truoc day nam long trong panel dang
+             nhap LinkedIn cua form tao job, tach roi khoi dashboard theo doi ngay ben
+             duoi -> nguoi dung phai nhay qua lai 2 tab cho cung mot luong cong viec. -->
+        <div class="card" id="linkedinCourseToolsCard">
+            <h2 class="card-title">
+                <span class="card-icon" aria-hidden="true">🌐</span>
+                Công cụ cả khóa học (LinkedIn Learning)
+            </h2>
+            <p class="checkbox-hint settings-card-intro">
+                Dán link một bài bất kỳ của khóa học vào ô URL ở tab "Tạo job", rồi dùng các nút dưới đây.
+            </p>
+
+            <div class="cookie-actions">
+                <button type="button" class="btn-secondary" id="linkedinSubsZipBtn">📦 Tải phụ đề cả khóa học (.zip)</button>
+            </div>
+            <div class="checkbox-hint" id="linkedinSubsZipStatus"></div>
+
+            <div class="translation-section translation-section-divided">
+                <div class="translation-section-header">
+                    <span class="translation-section-label">🌐 Dịch cả khóa học</span>
+                </div>
+                <div class="checkbox-hint">
+                    Bước 1: Xuất transcript gộp cả khóa học → dán cho AI khác dịch.
+                    Bước 2: Dán bản dịch gộp trở lại → hệ thống tự động lồng tiếng mọi bài, không cần thao tác thủ công cho từng bài.
+                </div>
+                <div class="cookie-actions">
+                    <button type="button" class="btn-secondary" id="linkedinTranslateExportBtn">📤 Xuất transcript dịch cả khóa học</button>
+                </div>
+                <div class="checkbox-hint" id="linkedinTranslateExportStatus"></div>
+                <textarea
+                    class="translation-textarea hidden"
+                    id="linkedinTranslateExportOutput"
+                    readonly
+                    placeholder="Transcript gộp sẽ hiện ở đây sau khi xuất..."
+                ></textarea>
+                <div class="cookie-actions hidden" id="linkedinTranslateExportActions">
+                    <button type="button" class="btn-ghost" id="linkedinTranslateCopyBtn">📋 Copy transcript</button>
+                </div>
+
+                <textarea
+                    class="translation-textarea"
+                    id="linkedinTranslateImportInput"
+                    placeholder="Dán bản dịch tiếng Việt gộp cả khóa học vào đây (giữ nguyên các dòng &lt;&lt;&lt; BÀI n/N... &gt;&gt;&gt; và [n])..."
+                ></textarea>
+                <div class="cookie-actions">
+                    <button type="button" class="btn-secondary" id="linkedinTranslateImportBtn">📥 Nhập & Bắt đầu dịch cả khóa học</button>
+                </div>
+                <div class="checkbox-hint" id="linkedinTranslateImportStatus"></div>
+            </div>
+        </div>
+
+        <!-- LinkedIn Translate-Batch Card: theo doi tien do dich + long tieng CA KHOA HOC LinkedIn Learning -->
+        <div class="card" id="linkedinTranslateCoursesCard">
+            <h2 class="card-title">
+                <span class="card-icon" aria-hidden="true">🌐</span>
+                Khóa học LinkedIn Learning (dịch cả khóa)
+                <button type="button" class="btn-ghost btn-sm btn-title-action" id="refreshLinkedinTranslateCoursesBtn">🔄 Làm mới</button>
+            </h2>
+            <!-- Card list thay cho bang 7 cot: bang bi bop het co trong container
+                 hep cua trang (ten khoa hoc xuong dong doc tung chu + thanh cuon
+                 ngang). Card cho phep ten khoa hoc chiem tron chieu rong, va co
+                 cho cho thanh tien do — thu thuc su tra loi "12 bai da chay toi dau". -->
+            <div class="li-course-list" id="linkedinTranslateCoursesList">
+                <p class="courses-empty">Chưa xuất transcript khóa học LinkedIn Learning nào.</p>
+            </div>
+
+            <div id="linkedinTranslateCourseDetailPanel" class="course-detail-panel hidden">
+                <h3 id="linkedinTranslateCourseDetailTitle" class="course-detail-title"></h3>
+                <div id="linkedinTranslateCourseDetailCurrentStep" class="checkbox-hint hidden"></div>
+                <ol class="li-lecture-list" id="linkedinTranslateCourseDetailList"></ol>
+                <button type="button" class="btn-secondary course-resume-btn" id="resumeLinkedinTranslateCourseBtn">▶️ Tiếp tục xử lý</button>
+                <div id="linkedinTranslateCourseResumeStatus" class="checkbox-hint" aria-live="polite"></div>
+            </div>
+        </div>
+
         </section>
 
         <!-- ═══════════════ TAB: LỊCH SỬ ═══════════════ -->
         <section class="tab-panel" id="panel-history" role="tabpanel" aria-labelledby="tab-history" tabindex="0">
 
-        <!-- Recent Jobs Card: lich su xu ly video don le, song sot qua restart server -->
+        <!-- Ban long tieng DO DANG. Dat TREN bang lich su vi day la thu DUY NHAT
+             trong tab nay can nguoi dung hanh dong; de duoi 400+ dong lich su thi
+             khong ai cuon toi. Card tu an khi khong co ban nao hong. -->
+        <div class="card hidden" id="brokenSyncCard">
+            <h2 class="card-title">
+                <span class="card-icon" aria-hidden="true">🔧</span>
+                Bản lồng tiếng dở dang
+                <button type="button" class="btn-ghost btn-sm btn-title-action" id="refreshBrokenSyncBtn">🔄 Làm mới</button>
+            </h2>
+            <p class="checkbox-hint settings-card-intro" id="brokenSyncSummary"></p>
+            <div class="li-course-list" id="brokenSyncList"></div>
+        </div>
+
+        <!-- Recent Jobs Card: lich su xu ly video don le, song sot qua restart server.
+             Co hon 400 job -> BAT BUOC phai co tim kiem + loc + gioi han so dong,
+             neu khong bang tro thanh mot dong 400 dong khong tra cuu duoc gi. -->
         <div class="card" id="recentJobsCard">
             <h2 class="card-title">
                 <span class="card-icon" aria-hidden="true">🕘</span>
                 Lịch sử xử lý (video đơn lẻ)
                 <button type="button" class="btn-ghost btn-sm btn-title-action" id="refreshRecentJobsBtn">🔄 Làm mới</button>
             </h2>
+
+            <div class="history-toolbar">
+                <input type="search" id="historySearchInput" class="history-search"
+                       placeholder="🔎 Tìm theo link video..." autocomplete="off">
+                <div class="history-filters" role="group" aria-label="Lọc theo trạng thái">
+                    <button type="button" class="history-chip is-active" data-history-filter="all">Tất cả</button>
+                    <button type="button" class="history-chip" data-history-filter="done">✅ Xong</button>
+                    <button type="button" class="history-chip" data-history-filter="error">⚠️ Lỗi</button>
+                    <button type="button" class="history-chip" data-history-filter="running">⏳ Đang chạy</button>
+                </div>
+            </div>
+            <p class="checkbox-hint history-summary" id="historySummary" aria-live="polite"></p>
+
             <div class="table-scroll">
                 <table class="courses-table" id="recentJobsTable">
                     <thead>
@@ -1001,6 +1109,7 @@
                     </tbody>
                 </table>
             </div>
+            <button type="button" class="btn-ghost history-more hidden" id="historyMoreBtn"></button>
         </div>
 
         </section>
@@ -1035,6 +1144,83 @@
                         <tr class="skeleton-row"><td colspan="5"><span class="skeleton-bar"></span></td></tr>
                     </tbody>
                 </table>
+            </div>
+        </div>
+
+        </section>
+
+        <!-- ═══════════════ TAB: CÀI ĐẶT ═══════════════
+             Cấu hình TOÀN CỤC: cài một lần, lưu ra file, áp dụng cho MỌI job.
+             Trước đây nằm lẫn trong form tạo job (#manualControls) khiến người dùng
+             tưởng là tùy chọn riêng từng video. -->
+        <section class="tab-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0">
+
+        <div class="card" id="serverPerfCard">
+            <h2 class="card-title">
+                <span class="card-icon" aria-hidden="true">⚡</span>
+                Hiệu năng server (VieNeu)
+            </h2>
+            <p class="checkbox-hint settings-card-intro">
+                Áp dụng cho toàn bộ server, không riêng video nào. Lưu vào <code>config/tts_settings.json</code>.
+            </p>
+
+            <!-- TTS worker-count performance setting (server-wide, not per-job) -->
+            <div class="input-group" id="ttsWorkersGroup">
+                <label for="ttsWorkersSelect">⚙️ Số worker VieNeu</label>
+                <div class="select-wrapper">
+                    <select id="ttsWorkersSelect">
+                        <option value="">Đang tải...</option>
+                    </select>
+                </div>
+                <div class="checkbox-hint" id="ttsWorkersHint">
+                    Số worker VieNeu chạy song song. Nhiều worker hơn = nhanh hơn nhưng tốn RAM hơn.
+                </div>
+            </div>
+
+            <!-- ONNX threads performance setting (server-wide, not per-job) -->
+            <div class="input-group" id="onnxThreadsGroup">
+                <label for="onnxThreadsSelect">🧵 Số luồng ONNX (onnx_threads mỗi worker)</label>
+                <div class="select-wrapper">
+                    <select id="onnxThreadsSelect">
+                        <option value="">Đang tải...</option>
+                    </select>
+                </div>
+                <div class="checkbox-hint" id="onnxThreadsHint">
+                    Số luồng xử lý CPU của mỗi session ONNX. Nhiều luồng hơn có thể nhanh hơn nhưng cạnh tranh CPU cao hơn.
+                </div>
+            </div>
+        </div>
+
+        <div class="card" id="voiceLibraryCard">
+            <h2 class="card-title">
+                <span class="card-icon" aria-hidden="true">🎙</span>
+                Thư viện giọng
+            </h2>
+            <p class="checkbox-hint settings-card-intro">
+                Giọng trích xuất được dùng lại cho mọi job. Chọn giọng cho từng job ở tab "Tạo job".
+            </p>
+            <button type="button" id="btnOpenExtractor" class="btn-secondary">➕ Trích xuất giọng mới</button>
+        </div>
+
+        <div class="card" id="acronymGlossaryCard">
+            <h2 class="card-title">
+                <span class="card-icon" aria-hidden="true">🔤</span>
+                Từ điển phiên âm viết tắt
+            </h2>
+
+            <!-- Acronym pronunciation glossary (server-wide, not per-job) -->
+            <div class="input-group" id="acronymGlossaryGroup">
+                <div class="checkbox-hint">
+                    Sửa cách TTS đọc các từ viết tắt tiếng Anh còn sót lại trong bản dịch (VD: "AI" → "êi ai") để tránh đọc sai/nói nhịu. Lưu vào <code>custom_acronym_glossary.json</code>, áp dụng cho mọi job sau đó.
+                </div>
+                <div id="acronymGlossaryList" class="audition-grid-presets">
+                    <!-- Populated dynamically -->
+                </div>
+                <div class="acronym-glossary-form">
+                    <input type="text" id="acronymGlossaryAcronym" class="acronym-input-short" placeholder="Viết tắt (VD: API)">
+                    <input type="text" id="acronymGlossaryPhonetic" class="acronym-input-long" placeholder="Cách đọc (VD: ây pi ai)">
+                    <button type="button" id="btnSaveAcronymGlossary" class="btn-ghost">➕ Lưu</button>
+                </div>
             </div>
         </div>
 
@@ -1136,6 +1322,7 @@
         </div>
     </div>
 
+    <script src="/static/platforms.js?v=ux2"></script>
     <script src="/static/app.js?v=ux2"></script>
     <script src="/static/ui.js?v=ux2"></script>
 </body>

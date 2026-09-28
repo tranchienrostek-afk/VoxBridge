@@ -107,7 +107,7 @@ test('extension manifest matches Facebook pages', () => {
   );
   assert.ok(manifest.host_permissions.includes('https://*.facebook.com/*'));
   assert.ok(manifest.content_scripts[0].matches.includes('https://*.facebook.com/*'));
-  assert.equal(manifest.version, '0.5.5');
+  assert.equal(manifest.version, '0.7.0');
 });
 
 test('content script gates playback readiness and requests prioritize on unready seek', () => {
@@ -188,7 +188,7 @@ test('extension manifest version bumped for sidecar routing', () => {
   const manifest = JSON.parse(
     fs.readFileSync(path.join(__dirname, '../../extension/udemy-live-sync/manifest.json'), 'utf8'),
   );
-  assert.equal(manifest.version, '0.5.5');
+  assert.equal(manifest.version, '0.7.0');
 });
 
 test('resolver 404 backoff is short enough to pick up a just-started job', () => {
@@ -296,6 +296,7 @@ test('extension manifest matches Tier-1 and generic domains', () => {
     'https://*.twitter.com/*',
     'https://*.instagram.com/*',
     'https://*.linkedin.com/*',
+    'https://*.coursera.org/*',
   ];
   expected.forEach((domain) => {
     assert.ok(manifest.host_permissions.includes(domain), `Manifest host_permissions missing: ${domain}`);
@@ -303,14 +304,35 @@ test('extension manifest matches Tier-1 and generic domains', () => {
   });
 });
 
-test('content script MATCHER_TABLE supports all 7 profiles', () => {
+test('content script MATCHER_TABLE supports all 8 profiles', () => {
   assert.match(contentJs, /name:\s*'youtube'/);
   assert.match(contentJs, /name:\s*'udemy'/);
   assert.match(contentJs, /name:\s*'facebook'/);
   assert.match(contentJs, /name:\s*'twitter'/);
   assert.match(contentJs, /name:\s*'instagram'/);
   assert.match(contentJs, /name:\s*'linkedin'/);
+  assert.match(contentJs, /name:\s*'coursera'/);
   assert.match(contentJs, /name:\s*'generic'/);
+});
+
+test('coursera matcher only activates on lecture pages and builds id matching app/sources.py', () => {
+  // Trang gioi thieu khoa hoc (/learn/<course>, khong co /lecture/<id>) khong
+  // co video de dong bo — chi active dung dang URL bai giang, giong udemy/linkedin.
+  const start = contentJs.indexOf("name: 'coursera'");
+  const end = contentJs.indexOf("name: 'generic'");
+  assert.ok(start > -1 && end > start, 'coursera matcher block not found');
+  const courseraBlock = contentJs.slice(start, end);
+
+  assert.match(courseraBlock, /prefix:\s*'cs'/);
+  assert.match(courseraBlock, /coursera\.org/);
+  // extractId phai ghep course_slug + item_id giong extract_coursera_id phia server.
+  assert.match(courseraBlock, /\$\{match\[1\]\}_\$\{match\[2\]\}/);
+  // normalizeUrl phai tra ve rong khi khong phai dang /learn/<course>/lecture/<id>.
+  assert.match(courseraBlock, /return '';/);
+});
+
+test('content script builds a per-video storage key for Coursera', () => {
+  assert.match(contentJs, /cs:/);
 });
 
 
@@ -372,4 +394,97 @@ test('linkedin matcher strips numeric lecture id suffix (URL-variant unification
   // Ap dung o CA extractId lan normalizeUrl (id va URL gui di deu thong nhat)
   const occurrences = linkedinBlock.split(String.raw`-\d{6,}`).length - 1;
   assert.ok(occurrences >= 2, 'strip must apply in both extractId and normalizeUrl');
+});
+
+// ─────────────────────────────────────────────────────────────────────────
+// Panel bài trình bày (presentation_plan trong manifest live-sync)
+// ─────────────────────────────────────────────────────────────────────────
+
+test('content script wires the floating slides panel', () => {
+  assert.match(contentJs, /udemy-live-sync-slides-panel/);
+  assert.match(contentJs, /data-show-slides/);
+  assert.match(contentJs, /presentation_plan/);
+  assert.match(contentJs, /findActiveSlide/);
+  assert.match(contentJs, /renderSlidesPanel/);
+  assert.match(contentJs, /positionSlidesPanel/);
+  assert.match(contentJs, /updateSlidesToggleAvailability/);
+});
+
+test('slides panel reuses the subtitle clock instead of its own timer', () => {
+  // Panel vẽ trong renderSubtitle tick, dùng chính clock.timeSeconds của
+  // subtitleClock(video) — không tạo đồng hồ/interval riêng.
+  assert.match(contentJs, /renderSlidesPanel\(video, clock\.timeSeconds \* 1000\)/);
+  const slidesIntervalOwn = contentJs.match(/setInterval\([^)]*renderSlidesPanel/);
+  assert.equal(slidesIntervalOwn, null, 'slides panel must not own a separate interval');
+});
+
+test('slides panel survives fullscreen via the same subtitleHost reparenting', () => {
+  const fn = contentJs.match(/function ensureSlidesPanel\(video\) \{[\s\S]*?\n  \}/);
+  assert.ok(fn, 'ensureSlidesPanel not found');
+  assert.match(fn[0], /subtitleHost\(video\)/);
+});
+
+test('slides panel late-plan grace fetch exists and is cleaned up on disconnect', () => {
+  assert.match(contentJs, /schedulePresentationPlanGraceFetch/);
+  const disconnectFn = contentJs.match(/function disconnect\(reason[\s\S]*?\n  \}/);
+  assert.ok(disconnectFn, 'disconnect not found');
+  assert.match(disconnectFn[0], /presentationGraceTimer/);
+  assert.match(disconnectFn[0], /slidesPanel/);
+});
+
+test('panel.css layers the slides panel under subtitles and quiz', () => {
+  assert.match(panelCss, /\.udemy-live-sync-slides-panel/);
+  assert.match(panelCss, /2147483644/);
+  assert.match(panelCss, /\.udemy-live-sync-slides-bullet\.active/);
+});
+
+test('content script stops retrying once the extension context is invalidated', () => {
+  // Hoi quy that (log 09:49): sau khi Reload extension ma khong F5 tab, content
+  // script cu thanh "mo coi" — fetch van 200 (resolve/manifest OK) nhung moi
+  // chrome.* nem "Extension context invalidated". Truoc day connect:error ->
+  // disconnect -> idle-watch resolve lai sau 2s -> lap vo tan, moi vong tao
+  // them 1 blob URL. Phai dung han va bao nguoi dung tai lai trang.
+  assert.match(contentJs, /function isContextInvalidated/);
+  assert.match(contentJs, /function markContextDead/);
+  assert.match(contentJs, /contextDead: false/);
+  assert.match(contentJs, /Extension context invalidated/);
+
+  // Vong lap idle-watch va watchLectureChange deu phai bi chan.
+  const guards = contentJs.match(/if \(state\.contextDead\) return;/g) || [];
+  assert.ok(guards.length >= 3, `can it nhat 3 guard contextDead, thay ${guards.length}`);
+
+  // Nhanh loi cua connect phai thoat SOM, khong roi xuong scheduleAutoReconnect.
+  const catchBlock = contentJs.match(/debugLog\('connect:error'[\s\S]*?\n    \} finally \{/);
+  assert.ok(catchBlock, 'khong tim thay nhanh catch cua connect');
+  const idxMark = catchBlock[0].indexOf('markContextDead()');
+  const idxRetry = catchBlock[0].indexOf('scheduleAutoReconnect');
+  assert.ok(idxMark > -1 && idxMark < idxRetry, 'markContextDead phai chan truoc khi thu lai');
+});
+
+test('lecture resolver backs off on network errors, not just on 404', () => {
+  // Hoi quy that (log 11:33, tab Coursera): origin coursera.org chua nam trong
+  // CORS cua server nen moi fetch reject "Failed to fetch". Backoff cu chi ap
+  // cho 404, nen vong idle-watch 2s ban lai vo han — hon 1000 dong log trong
+  // mot phut. Loi mang phai co backoff rieng, tang dan va co tran.
+  assert.match(contentJs, /lectureResolveErrorUntil: 0,/);
+  assert.match(contentJs, /lectureResolveErrorStreak: 0,/);
+  assert.match(contentJs, /resolver:skip-error-backoff/);
+
+  const resolver = contentJs.match(
+    /async function resolveCurrentLecture\([\s\S]*?\n  \}/,
+  );
+  assert.ok(resolver, 'khong tim thay resolveCurrentLecture');
+  const body = resolver[0];
+
+  // Guard phai dung TRUOC khi bat dau fetch.
+  const idxGuard = body.indexOf('state.lectureResolveErrorUntil)');
+  const idxFetch = body.indexOf('deliveryFetch(');
+  assert.ok(idxGuard > -1 && idxGuard < idxFetch, 'guard backoff phai chan truoc fetch');
+
+  // Tang dan va co tran 30s.
+  assert.match(body, /Math\.min\(5000 \* Math\.pow\(2, state\.lectureResolveErrorStreak - 1\), 30000\)/);
+
+  // Reset ngay khi server tra loi lai — ca nhanh 404 lan nhanh thanh cong.
+  const resets = body.match(/state\.lectureResolveErrorStreak = 0;/g) || [];
+  assert.ok(resets.length >= 2, `can reset streak o ca 2 nhanh, thay ${resets.length}`);
 });

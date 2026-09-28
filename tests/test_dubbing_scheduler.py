@@ -26,6 +26,19 @@ def test_scheduler_bump_moves_indices_to_front_preserving_order():
     assert popped == [4, 2, 0, 1, 3, 5]
 
 
+def test_scheduler_remembers_bumped_indices_for_unthrottled_export():
+    """run_live_sync_job exports immediately when a bumped cue finishes —
+    a viewer is paused waiting on it — so bump() must remember what it moved
+    (only what was actually pending)."""
+    sched = TTSScheduler([0, 1, 2, 3, 4, 5])
+    sched.pop_next()  # 0 in flight: not movable
+    sched.bump([0, 4, 5])
+    assert sched.bumped == {4, 5}
+    sched.pop_next()  # 4
+    sched.bump([2])
+    assert sched.bumped == {2, 4, 5}
+
+
 def test_scheduler_bump_ignores_already_done_or_in_flight_indices():
     sched = TTSScheduler([0, 1, 2, 3])
     sched.pop_next()  # 0 is now "in flight" (removed from pending)

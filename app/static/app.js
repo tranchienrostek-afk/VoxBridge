@@ -57,6 +57,16 @@ const linkedinCookieHeader = $('linkedinCookieHeader');
 const linkedinCookieCheckBtn = $('linkedinCookieCheckBtn');
 const linkedinCookieLaunchBtn = $('linkedinCookieLaunchBtn');
 const linkedinCookieExportBtn = $('linkedinCookieExportBtn');
+const linkedinSubsZipBtn = $('linkedinSubsZipBtn');
+const linkedinSubsZipStatus = $('linkedinSubsZipStatus');
+const linkedinTranslateExportBtn = $('linkedinTranslateExportBtn');
+const linkedinTranslateExportStatus = $('linkedinTranslateExportStatus');
+const linkedinTranslateExportOutput = $('linkedinTranslateExportOutput');
+const linkedinTranslateExportActions = $('linkedinTranslateExportActions');
+const linkedinTranslateCopyBtn = $('linkedinTranslateCopyBtn');
+const linkedinTranslateImportInput = $('linkedinTranslateImportInput');
+const linkedinTranslateImportBtn = $('linkedinTranslateImportBtn');
+const linkedinTranslateImportStatus = $('linkedinTranslateImportStatus');
 
 const progressFill = $('progressFill');
 const progressPercent = $('progressPercent');
@@ -89,6 +99,8 @@ const downloadLink = $('downloadLink');
 const presentationPlayer = $('presentationPlayer');
 const presentationSource = $('presentationSource');
 const togglePresentationBtn = $('togglePresentationBtn');
+const importPresentationBtn = $('importPresentationBtn');
+const importPresentationInput = $('importPresentationInput');
 const exportCombinedBtn = $('exportCombinedBtn');
 const combinedDownloadLink = $('combinedDownloadLink');
 const createPresentationCheck = $('createPresentationCheck');
@@ -110,8 +122,23 @@ const courseDetailCurrentStep = $('courseDetailCurrentStep');
 const courseDetailTableBody = $('courseDetailTableBody');
 const resumeCourseBtn = $('resumeCourseBtn');
 const courseResumeStatus = $('courseResumeStatus');
+const linkedinTranslateCoursesList = $('linkedinTranslateCoursesList');
+const refreshLinkedinTranslateCoursesBtn = $('refreshLinkedinTranslateCoursesBtn');
+const linkedinTranslateCourseDetailPanel = $('linkedinTranslateCourseDetailPanel');
+const linkedinTranslateCourseDetailTitle = $('linkedinTranslateCourseDetailTitle');
+const linkedinTranslateCourseDetailCurrentStep = $('linkedinTranslateCourseDetailCurrentStep');
+const linkedinTranslateCourseDetailList = $('linkedinTranslateCourseDetailList');
+const resumeLinkedinTranslateCourseBtn = $('resumeLinkedinTranslateCourseBtn');
+const linkedinTranslateCourseResumeStatus = $('linkedinTranslateCourseResumeStatus');
 const recentJobsTableBody = $('recentJobsTableBody');
 const refreshRecentJobsBtn = $('refreshRecentJobsBtn');
+const historySearchInput = $('historySearchInput');
+const historySummary = $('historySummary');
+const historyMoreBtn = $('historyMoreBtn');
+const brokenSyncCard = $('brokenSyncCard');
+const brokenSyncList = $('brokenSyncList');
+const brokenSyncSummary = $('brokenSyncSummary');
+const refreshBrokenSyncBtn = $('refreshBrokenSyncBtn');
 const learningScoresTableBody = $('learningScoresTableBody');
 const refreshLearningScoresBtn = $('refreshLearningScoresBtn');
 const newJobBtn = $('newJobBtn');
@@ -124,8 +151,10 @@ const STAGES = ['downloading', 'transcribing', 'awaiting_translation', 'translat
 let gVoices = [];
 let outputModeTouched = false;
 let selectedCourseId = null;
+let selectedLinkedInTranslateCourseId = null;
 let presentationSync = null;
 let currentPresentationJobId = null;
+let currentImportJobId = null;
 let combinedPollTimer = null;
 
 const ACTIVE_JOB_STORAGE_KEY = 'udemy-dubber:active-job';
@@ -484,21 +513,58 @@ function updateOutputModeState() {
     if (!isLiveSync && processWholeCourseCheck) {
         processWholeCourseCheck.checked = false;
     }
-    if (createPresentationCheck) {
-        createPresentationCheck.disabled = isLiveSync;
-        if (isLiveSync) createPresentationCheck.checked = false;
-    }
+    // Live Sync giờ cũng hỗ trợ bài trình bày (slide plan nhúng trong
+    // manifest, extension vẽ panel nổi) — checkbox luôn dùng được; hint chỉ
+    // giải thích khác biệt về cách hiển thị ở Live Sync.
     if (presentationLiveSyncHint) {
         presentationLiveSyncHint.style.display = isLiveSync ? '' : 'none';
     }
+    const isCourseBatch = isLiveSync && processWholeCourseCheck && processWholeCourseCheck.checked;
+
     if (submitBtn) {
         const text = submitBtn.querySelector('.btn-text');
         if (text) {
-            const isCourseBatch = isLiveSync && processWholeCourseCheck && processWholeCourseCheck.checked;
             text.textContent = isCourseBatch
                 ? 'Xu ly toan bo khoa hoc'
                 : (isLiveSync ? 'Tao Live Sync Audio' : 'Bat dau Dich Video');
         }
+    }
+
+    // Che do "ca khoa hoc" POST sang /api/courses — endpoint do CHI khai bao 7
+    // tham so (course_url, cookie_ref, cookies, tts_engine, voice, content_mode,
+    // create_quiz). FastAPI AM THAM bo moi key khac, nen phu de / emphasis /
+    // clone giong / da nhan vat / bai trinh bay / cache nguoi dung chinh o day
+    // se khong co tac dung nao. Bao ro thay vi de no no-op im lang.
+    applyCourseBatchLimitations(isCourseBatch);
+}
+
+// Cac nhom bi /api/courses bo qua hoan toan. Khong disable tung input (se lam
+// truot gia tri nguoi dung da chon khi ho bo tick); chi lam mo + chan tuong tac
+// va gan mot dong giai thich, de bo tick la trang thai trung ve nguyen ven.
+const COURSE_BATCH_IGNORED_GROUPS = ['subtitleSection', 'advancedGroup'];
+const COURSE_BATCH_NOTE_ID = 'courseBatchLimitNote';
+
+function applyCourseBatchLimitations(isCourseBatch) {
+    COURSE_BATCH_IGNORED_GROUPS.forEach((groupId) => {
+        const group = $(groupId);
+        if (group) group.classList.toggle('group-ignored', isCourseBatch);
+    });
+
+    let note = $(COURSE_BATCH_NOTE_ID);
+    if (!isCourseBatch) {
+        if (note) note.remove();
+        return;
+    }
+    if (note) return;
+
+    note = document.createElement('div');
+    note.id = COURSE_BATCH_NOTE_ID;
+    note.className = 'course-batch-limit-note';
+    note.textContent = 'Chế độ "toàn bộ khóa học" chỉ dùng: giọng, engine TTS, chế độ nội dung và quiz. '
+        + 'Các tùy chọn phụ đề, bài trình bày, cache, nhấn nhá, clone giọng, đa nhân vật sẽ KHÔNG được áp dụng.';
+    const anchor = $('courseBatchGroup');
+    if (anchor && anchor.parentNode) {
+        anchor.parentNode.insertBefore(note, anchor.nextSibling);
     }
 }
 
@@ -554,6 +620,10 @@ if (multiVoiceCastCheckbox && dramaCastingSubOptions) {
 }
 
 let currentCookieRef = null;
+// Nền tảng đã sinh ra `currentCookieRef`. Trước đây chỉ có một ref dùng chung
+// cho mọi nền tảng và không xoá khi đổi link, nên cookies Udemy vẫn bị gửi kèm
+// khi người dùng chuyển sang link Facebook/YouTube.
+let currentCookiePlatform = null;
 let currentJobId = null;
 let currentSyncId = null;
 // Module-level so resetToForm() (called by cancel/new-job/retry) can always
@@ -647,6 +717,7 @@ async function exportCookies() {
         }
 
         currentCookieRef = data.cookie_ref;
+        currentCookiePlatform = 'udemy';
         fileText.textContent = `Đã tạo cookies.txt (${data.cookie_count} cookies)`;
         const domains = Array.isArray(data.domains) ? data.domains.join(', ') : 'Udemy';
         setCookieStatus(`✅ Sẵn sàng — đã đăng nhập. Dùng phiên ${domains}. Nội dung cookie không hiển thị trên dashboard.`, 'success');
@@ -741,6 +812,7 @@ async function exportInstagramCookies() {
         }
 
         currentCookieRef = data.cookie_ref;
+        currentCookiePlatform = 'instagram';
         fileText.textContent = `Đã tạo cookies.txt (${data.cookie_count} cookies)`;
         const domains = Array.isArray(data.domains) ? data.domains.join(', ') : 'Instagram';
         setCookieStatus(`✅ Sẵn sàng — đã đăng nhập. Dùng phiên ${domains}. Nội dung cookie không hiển thị trên dashboard.`, 'success');
@@ -836,6 +908,7 @@ async function exportLinkedinCookies() {
         }
 
         currentCookieRef = data.cookie_ref;
+        currentCookiePlatform = 'linkedin';
         fileText.textContent = `Đã tạo cookies.txt (${data.cookie_count} cookies)`;
         const domains = Array.isArray(data.domains) ? data.domains.join(', ') : 'LinkedIn';
         setCookieStatus(`✅ Sẵn sàng — đã đăng nhập. Dùng phiên ${domains}. Nội dung cookie không hiển thị trên dashboard.`, 'success');
@@ -908,6 +981,260 @@ if (linkedinCookieExportBtn) {
     linkedinCookieExportBtn.addEventListener('click', exportLinkedinCookies);
 }
 
+// Tải toàn bộ phụ đề tiếng Anh gốc (không qua AI dịch) của mọi bài giảng
+// trong khóa học LinkedIn Learning chứa URL đang dán — đóng gói .zip.
+async function downloadLinkedInCourseSubtitlesZip() {
+    if (!linkedinSubsZipBtn) return;
+    const url = urlInput.value.trim();
+    if (!url) {
+        if (linkedinSubsZipStatus) linkedinSubsZipStatus.textContent = 'Dán link bài học LinkedIn Learning trước đã.';
+        return;
+    }
+
+    linkedinSubsZipBtn.disabled = true;
+    const originalLabel = linkedinSubsZipBtn.textContent;
+    linkedinSubsZipBtn.textContent = '⏳ Đang gom phụ đề cả khóa học...';
+    if (linkedinSubsZipStatus) {
+        linkedinSubsZipStatus.textContent = 'Đang liệt kê bài giảng và tải phụ đề từng bài — có thể mất 1-2 phút với khóa học nhiều bài.';
+    }
+
+    try {
+        const formData = new FormData();
+        formData.append('url', url);
+        if (currentCookieRef) formData.append('cookie_ref', currentCookieRef);
+
+        const response = await fetch('/api/linkedin-learning/subtitles-zip', {
+            method: 'POST',
+            body: formData,
+        });
+
+        if (!response.ok) {
+            let detail = 'Tải phụ đề khóa học thất bại.';
+            try {
+                const data = await response.json();
+                if (data.detail) detail = data.detail;
+            } catch {
+                // giữ thông báo mặc định nếu response không phải JSON
+            }
+            if (linkedinSubsZipStatus) linkedinSubsZipStatus.textContent = detail;
+            toast(detail);
+            return;
+        }
+
+        const blob = await response.blob();
+        const disposition = response.headers.get('content-disposition') || '';
+        const match = disposition.match(/filename="([^"]+)"/);
+        const filename = match ? match[1] : 'linkedin_learning_subs.zip';
+
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(blobUrl);
+
+        if (linkedinSubsZipStatus) linkedinSubsZipStatus.textContent = `✅ Đã tải ${filename}`;
+        toast('Đã tải phụ đề cả khóa học!');
+    } catch (err) {
+        const msg = 'Không gọi được API tải phụ đề khóa học.';
+        if (linkedinSubsZipStatus) linkedinSubsZipStatus.textContent = msg;
+        toast(msg);
+    } finally {
+        linkedinSubsZipBtn.disabled = false;
+        linkedinSubsZipBtn.textContent = originalLabel;
+    }
+}
+
+if (linkedinSubsZipBtn) {
+    linkedinSubsZipBtn.addEventListener('click', downloadLinkedInCourseSubtitlesZip);
+}
+
+// Dịch cả khóa học LinkedIn Learning: xuất transcript gộp [n] liên tục có
+// mốc phân cách từng bài -> dán cho AI khác dịch -> dán lại -> hệ thống tự
+// động lồng tiếng mọi bài, không cần thao tác thủ công cho từng bài.
+let currentLinkedInTranslateCourseId = null;
+
+// Cho phép nhập bản dịch ngay cả khi chưa bấm "Xuất" trong phiên trang hiện
+// tại — currentLinkedInTranslateCourseId chỉ sống trong bộ nhớ JS nên tải
+// lại trang (hoặc dán 1 link bài khác trong CÙNG khóa học đã xuất trước đó)
+// sẽ mất giá trị này và chặn oan nút "Nhập". Tra cứu lại theo course URL đã
+// chuẩn hóa (không cần cookies/mạng) mỗi khi URL đổi sang dạng LinkedIn
+// Learning, cùng lúc với applyLatestCookieStatus.
+async function applyLatestLinkedInTranslateBatchStatus(url) {
+    try {
+        const response = await fetch(`/api/linkedin-learning/translate-batch/lookup?url=${encodeURIComponent(url)}`);
+        if (!response.ok) return; // chưa từng xuất khóa học này — giữ nguyên luồng "Xuất" bình thường
+        const summary = await response.json();
+        currentLinkedInTranslateCourseId = summary.course_id;
+        if (!linkedinTranslateExportStatus) return;
+        if (summary.translation_status === 'imported') {
+            linkedinTranslateExportStatus.textContent =
+                `✅ Khóa học "${summary.course_title || summary.course_id}" đã có bản dịch nhập trước đó ` +
+                `(${summary.done}/${summary.total_videos} bài xong) — có thể dán bản dịch mới để chạy lại, ` +
+                `hoặc xem tiến độ ở tab "Khóa học".`;
+        } else {
+            linkedinTranslateExportStatus.textContent =
+                `✅ Đã tìm thấy transcript xuất sẵn cho "${summary.course_title || summary.course_id}" ` +
+                `(${summary.total_segments} câu, ${summary.total_videos} bài) — nếu đã có bản dịch, dán thẳng vào ô ` +
+                `bên dưới và bấm "Nhập & Bắt đầu dịch cả khóa học" luôn, không cần xuất lại.`;
+        }
+    } catch (_err) {
+        // không tra được — giữ nguyên trạng thái hiện tại, user vẫn bấm "Xuất" thủ công được
+    }
+}
+
+async function exportLinkedInTranslateBatch() {
+    if (!linkedinTranslateExportBtn) return;
+    const url = urlInput.value.trim();
+    if (!url) {
+        if (linkedinTranslateExportStatus) linkedinTranslateExportStatus.textContent = 'Dán link bài học LinkedIn Learning trước đã.';
+        return;
+    }
+
+    linkedinTranslateExportBtn.disabled = true;
+    const originalLabel = linkedinTranslateExportBtn.textContent;
+    linkedinTranslateExportBtn.textContent = '⏳ Đang gom transcript cả khóa học...';
+    if (linkedinTranslateExportStatus) {
+        linkedinTranslateExportStatus.textContent = 'Đang liệt kê bài giảng và tải phụ đề từng bài — có thể mất 1-2 phút với khóa học nhiều bài.';
+    }
+
+    try {
+        const formData = new FormData();
+        formData.append('url', url);
+        if (currentCookieRef) formData.append('cookie_ref', currentCookieRef);
+
+        const response = await fetch('/api/linkedin-learning/translate-batch/export', {
+            method: 'POST',
+            body: formData,
+        });
+        const data = await response.json().catch(() => ({}));
+
+        if (!response.ok) {
+            const detail = data.detail || 'Xuất transcript khóa học thất bại.';
+            if (linkedinTranslateExportStatus) linkedinTranslateExportStatus.textContent = detail;
+            toast(detail);
+            return;
+        }
+
+        currentLinkedInTranslateCourseId = data.course_id;
+        if (linkedinTranslateExportOutput) {
+            linkedinTranslateExportOutput.value = data.export_text;
+            linkedinTranslateExportOutput.classList.remove('hidden');
+        }
+        if (linkedinTranslateExportActions) linkedinTranslateExportActions.classList.remove('hidden');
+        if (linkedinTranslateExportStatus) {
+            linkedinTranslateExportStatus.textContent =
+                `✅ Đã xuất ${data.total_segments} câu của ${data.total_lectures} bài — copy transcript và dán cho AI dịch, rồi dán bản dịch vào ô bên dưới.`;
+        }
+        toast('Đã xuất transcript cả khóa học!');
+    } catch (err) {
+        const msg = 'Không gọi được API xuất transcript khóa học.';
+        if (linkedinTranslateExportStatus) linkedinTranslateExportStatus.textContent = msg;
+        toast(msg);
+    } finally {
+        linkedinTranslateExportBtn.disabled = false;
+        linkedinTranslateExportBtn.textContent = originalLabel;
+    }
+}
+
+if (linkedinTranslateExportBtn) {
+    linkedinTranslateExportBtn.addEventListener('click', exportLinkedInTranslateBatch);
+}
+
+if (linkedinTranslateCopyBtn) {
+    linkedinTranslateCopyBtn.addEventListener('click', async () => {
+        if (!linkedinTranslateExportOutput) return;
+        try {
+            await navigator.clipboard.writeText(linkedinTranslateExportOutput.value);
+            linkedinTranslateCopyBtn.textContent = '✅ Đã copy!';
+            setTimeout(() => { linkedinTranslateCopyBtn.textContent = '📋 Copy transcript'; }, 2000);
+        } catch {
+            linkedinTranslateExportOutput.focus();
+            linkedinTranslateExportOutput.select();
+        }
+    });
+}
+
+function formatLinkedInTranslateCoverageReport(lectures) {
+    if (!Array.isArray(lectures) || !lectures.length) return '';
+    return lectures
+        .map((l) => `• ${l.title}: ${l.provided}/${l.expected} dòng${l.missing > 0 ? ` (thiếu ${l.missing})` : ''}`)
+        .join('\n');
+}
+
+async function importLinkedInTranslateBatch() {
+    if (!linkedinTranslateImportBtn) return;
+    if (!currentLinkedInTranslateCourseId) {
+        if (linkedinTranslateImportStatus) linkedinTranslateImportStatus.textContent = 'Hãy bấm "Xuất transcript dịch cả khóa học" trước đã.';
+        return;
+    }
+    const translation = (linkedinTranslateImportInput && linkedinTranslateImportInput.value || '').trim();
+    if (!translation) {
+        if (linkedinTranslateImportStatus) linkedinTranslateImportStatus.textContent = 'Dán bản dịch vào ô trên trước đã.';
+        return;
+    }
+
+    linkedinTranslateImportBtn.disabled = true;
+    const originalLabel = linkedinTranslateImportBtn.textContent;
+    linkedinTranslateImportBtn.textContent = '⏳ Đang kiểm tra & khởi động...';
+    if (linkedinTranslateImportStatus) linkedinTranslateImportStatus.textContent = 'Đang kiểm tra độ phủ bản dịch cho từng bài...';
+
+    try {
+        const response = await fetch(`/api/linkedin-learning/translate-batch/${encodeURIComponent(currentLinkedInTranslateCourseId)}/import`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ translation }),
+        });
+        const data = await response.json().catch(() => ({}));
+
+        if (response.status === 422) {
+            const detail = data.detail || {};
+            const report = formatLinkedInTranslateCoverageReport(detail.lectures);
+            if (linkedinTranslateImportStatus) {
+                linkedinTranslateImportStatus.textContent =
+                    `❌ ${detail.message || 'Bản dịch thiếu quá nhiều dòng.'}\n${report}`;
+            }
+            toast('Bản dịch thiếu quá nhiều dòng ở một số bài — chưa bắt đầu chạy.');
+            return;
+        }
+        if (!response.ok) {
+            const msg = (data && data.detail) || 'Nhập bản dịch thất bại.';
+            if (linkedinTranslateImportStatus) linkedinTranslateImportStatus.textContent = msg;
+            toast(msg);
+            return;
+        }
+
+        const report = formatLinkedInTranslateCoverageReport(data.lectures);
+        if (linkedinTranslateImportStatus) {
+            linkedinTranslateImportStatus.textContent =
+                `✅ Đã nhận bản dịch — đang lồng tiếng TOÀN BỘ ${data.total_lectures || ''} bài của khóa học tuần tự ở nền ` +
+                `(không chỉ 1 video). Xem tiến độ từng bài ở tab "Khóa học" → mục "Khóa học LinkedIn Learning (dịch cả khóa)".\n${report}`;
+        }
+        toast('Đã bắt đầu dịch & lồng tiếng cả khóa học!');
+        // Nap lai ngay dashboard + mo san chi tiet khoa hoc nay, de neu nguoi
+        // dung chuyen sang tab "Khoa hoc" la thay TAT CA cac bai dang chay
+        // ngay, khong phai doan "he thong chi dich 1 video" tu viec khong co
+        // gi de xem truoc day.
+        loadLinkedInTranslateCourses();
+        if (currentLinkedInTranslateCourseId) {
+            loadLinkedInTranslateCourseDetail(currentLinkedInTranslateCourseId);
+        }
+    } catch (err) {
+        const msg = 'Không gọi được API nhập bản dịch khóa học.';
+        if (linkedinTranslateImportStatus) linkedinTranslateImportStatus.textContent = msg;
+        toast(msg);
+    } finally {
+        linkedinTranslateImportBtn.disabled = false;
+        linkedinTranslateImportBtn.textContent = originalLabel;
+    }
+}
+
+if (linkedinTranslateImportBtn) {
+    linkedinTranslateImportBtn.addEventListener('click', importLinkedInTranslateBatch);
+}
+
 function setOutputMode(mode) {
     const option = document.querySelector(`input[name="output_mode"][value="${mode}"]`);
     if (!option) return;
@@ -918,7 +1245,7 @@ function setOutputMode(mode) {
 function autoSelectOutputModeForUrl(value) {
     if (outputModeTouched) return;
     const url = (value || '').trim();
-    if (isUdemyLink(url) || isYoutubeLink(url)) {
+    if (detectPlatform(url).supportsLiveSync) {
         setOutputMode('live_sync');
     }
 }
@@ -990,11 +1317,15 @@ if (localVideoUploadArea && localVideoInput) {
     });
 }
 
-// YouTube/Facebook links don't need cookies — hint the user.
-const isYoutubeLink = (v) => /(^|\.)youtube\.com\//i.test(v) || /(^|\.)youtu\.be\//i.test(v);
-const isFacebookLink = (v) => /(^|\.)facebook\.com\//i.test(v) || /(^|\.)fb\.watch\//i.test(v) || /(^|\.)fb\.com\//i.test(v);
-const isInstagramLink = (v) => /(^|\.)instagram\.com\//i.test(v);
-const isLinkedInLearningLink = (v) => /(^|\.)linkedin\.com\/learning(-login)?\//i.test(v);
+// Bang nen tang dung chung — MOT noi duy nhat quyet dinh URL thuoc nen tang
+// nao, thay cho 8 regex + 3 chuoi if/else doc lap tung o day (moi cho tu
+// ngam dinh mac dinh rieng, khien link la/chua nhan dien duoc "thua ke"
+// hanh vi cua Udemy — vd Coursera hien nham panel cookies Udemy).
+// Dinh nghia trong app/static/platforms.js, nap truoc app.js trong index.html.
+const { detectPlatform, isKnown } = window.VDPlatforms;
+const isUdemyLink = (v) => detectPlatform(v).name === 'udemy';
+const isYoutubeLink = (v) => detectPlatform(v).name === 'youtube';
+const isCourseraLink = (v) => detectPlatform(v).name === 'coursera';
 
 // Hỏi server xem cookies gần nhất của platform còn dùng được không.
 // Nếu còn — backend sẽ tự tái dùng khi tạo job, nên báo user khỏi tạo lại.
@@ -1019,38 +1350,42 @@ async function applyLatestCookieStatus(platform, label) {
     }
 }
 
+const COOKIE_HEADER_IDS = ['udemyCookieHeader', 'instagramCookieHeader', 'linkedinCookieHeader'];
+
+// Dong bo panel cookies + dong trang thai theo nen tang cua URL dang nhap.
+// O trong / URL chua nhan dien duoc ("empty"/"generic") -> AN HET panel cookie,
+// khong nen tang nao duoc mac dinh la Udemy nua.
+function syncCookiePanelForUrl(url) {
+    const p = detectPlatform(url);
+    for (const id of COOKIE_HEADER_IDS) {
+        const el = $(id);
+        if (el) el.classList.toggle('hidden', p.cookieHeaderId !== id);
+    }
+    setCookieStatus(p.cookieStatus.text, p.cookieStatus.tone);
+    if (p.latestKey) applyLatestCookieStatus(p.latestKey, p.label);
+    if (p.name === 'linkedin') applyLatestLinkedInTranslateBatchStatus(url);
+}
+
 urlInput.addEventListener('input', () => {
     autoSelectOutputModeForUrl(urlInput.value);
     const url = urlInput.value.trim();
 
-    if (isInstagramLink(url)) {
-        if (udemyCookieHeader) udemyCookieHeader.classList.add('hidden');
-        if (linkedinCookieHeader) linkedinCookieHeader.classList.add('hidden');
-        if (instagramCookieHeader) instagramCookieHeader.classList.remove('hidden');
-        setCookieStatus('Cần tạo cookies.txt cho Instagram hoặc upload file cookies.txt.', 'warning');
-        applyLatestCookieStatus('instagram', 'Instagram');
-    } else if (isLinkedInLearningLink(url)) {
-        if (udemyCookieHeader) udemyCookieHeader.classList.add('hidden');
-        if (instagramCookieHeader) instagramCookieHeader.classList.add('hidden');
-        if (linkedinCookieHeader) linkedinCookieHeader.classList.remove('hidden');
-        setCookieStatus('Cần tạo cookies.txt cho LinkedIn Learning hoặc upload file cookies.txt.', 'warning');
-        applyLatestCookieStatus('linkedin', 'LinkedIn');
-    } else {
-        if (instagramCookieHeader) instagramCookieHeader.classList.add('hidden');
-        if (linkedinCookieHeader) linkedinCookieHeader.classList.add('hidden');
-        if (udemyCookieHeader) udemyCookieHeader.classList.remove('hidden');
+    // Huy ket qua /api/cookies/latest/* con dang bay cua URL truoc — neu
+    // khong no co the ghi de dong "khong can cookies" cua YouTube/Facebook/
+    // Coursera bang ket qua tra ve tre cua URL cu.
+    latestCookieCheckToken++;
 
-        if (isYoutubeLink(url)) {
-            setCookieStatus('Link YouTube — không cần cookies. Bấm "Bắt đầu Dịch Video" là chạy.', 'success');
-        } else if (isFacebookLink(url)) {
-            setCookieStatus('Link Facebook — video công khai không cần cookies. Video riêng tư cần upload cookies.txt của Facebook.', 'success');
-        } else if (isUdemyLink(url)) {
-            setCookieStatus('Chưa kiểm tra phiên đăng nhập.', 'idle');
-            applyLatestCookieStatus('udemy', 'Udemy');
-        } else {
-            setCookieStatus('Chưa kiểm tra phiên đăng nhập.', 'idle');
-        }
+    // Doi sang nen tang khac (da nhan dien duoc) thi ref cookies cu khong
+    // con hop le — bo di de khong gui nham cookies Udemy cho job khac.
+    // Generic/empty (dang go do) KHONG bi coi la "nen tang khac" — tranh xoa
+    // ref dung khi nguoi dung moi go duoc nua chung URL Udemy.
+    const p = detectPlatform(url);
+    if (currentCookieRef && isKnown(p) && currentCookiePlatform && p.latestKey !== currentCookiePlatform) {
+        currentCookieRef = null;
+        currentCookiePlatform = null;
     }
+
+    syncCookiePanelForUrl(url);
 });
 
 function onFileSelected(file) {
@@ -1113,7 +1448,7 @@ dubForm.addEventListener('submit', async (e) => {
     const isCourseBatch = outputMode === 'live_sync'
         && processWholeCourseCheck
         && processWholeCourseCheck.checked;
-    if (isCourseBatch && !isUdemyLink(url)) {
+    if (isCourseBatch && !detectPlatform(url).supportsCourseBatch) {
         showError('Xu ly toan bo khoa hoc chi ho tro link Udemy.');
         return;
     }
@@ -1350,7 +1685,13 @@ function addTerminalLine(time, text, type = '') {
 function escapeHtml(str) {
     const div = document.createElement('div');
     div.textContent = str;
-    return div.innerHTML;
+    // textContent -> innerHTML only escapes &, <, > (quotes aren't special in
+    // text-node content). Every call site here also uses this inside quoted
+    // HTML attributes (href, data-*), so an unescaped " lets attacker-
+    // controlled data (e.g. a job's source URL, scraped from a course page)
+    // break out of the attribute. Escape quotes too — safe no-op for every
+    // existing plain-text usage.
+    return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function formatDuration(value, isEstimate = false) {
@@ -1372,15 +1713,21 @@ function formatDuration(value, isEstimate = false) {
 
 // ─── Translation Panel ───
 
+let transcriptSegmentCount = 0;
+
 function showTranslationPanel(transcriptEn) {
     // Build transcript text with [n] format.
     const lines = transcriptEn.map(seg => `[${seg.idx}] ${seg.text}`).join('\n');
     transcriptDisplay.textContent = lines;
+    transcriptSegmentCount = transcriptEn.length;
     translationPanel.classList.remove('hidden');
 }
 
 copyTranscriptBtn.addEventListener('click', async () => {
-    const text = transcriptDisplay.textContent;
+    // Chèn dòng hướng dẫn lên đầu bản copy để dán thẳng vào hệ thống dịch
+    // (Claude/ChatGPT...) là hiểu ngay ngữ cảnh, không cần dán prompt riêng.
+    const header = `Dịch ${transcriptSegmentCount} segments sau cho hệ thống TTS:`;
+    const text = `${header}\n\n${transcriptDisplay.textContent}`;
     try {
         await navigator.clipboard.writeText(text);
         copyTranscriptBtn.textContent = '✅ Đã copy!';
@@ -1597,6 +1944,11 @@ function updateCombinedLink(combinedFile) {
     }
 }
 
+function hideImportPresentationBtn() {
+    if (importPresentationBtn) importPresentationBtn.classList.add('hidden');
+    currentImportJobId = null;
+}
+
 function hidePresentationControls() {
     const videoPreview = document.querySelector('.video-preview');
     if (presentationSync) {
@@ -1692,6 +2044,65 @@ if (exportCombinedBtn) {
     });
 }
 
+if (importPresentationBtn && importPresentationInput) {
+    importPresentationBtn.addEventListener('click', () => {
+        if (!currentImportJobId) return;
+        importPresentationInput.click();
+    });
+
+    importPresentationInput.addEventListener('change', async () => {
+        const file = importPresentationInput.files && importPresentationInput.files[0];
+        importPresentationInput.value = '';
+        if (!file || !currentImportJobId) return;
+
+        const jobId = currentImportJobId;
+        const label = importPresentationBtn.querySelector('.btn-text');
+        const oldText = label ? label.textContent : '';
+        importPresentationBtn.disabled = true;
+        if (label) label.textContent = 'Đang tải lên...';
+
+        // Nhả file đang phát để server ghi đè được (Windows khóa file đang stream).
+        const prevSrc = presentationSource.getAttribute('src');
+        presentationPlayer.pause();
+        presentationSource.removeAttribute('src');
+        presentationPlayer.load();
+        const restorePrev = () => {
+            if (prevSrc) {
+                presentationSource.src = prevSrc;
+                presentationPlayer.load();
+            }
+        };
+
+        try {
+            const form = new FormData();
+            form.append('file', file);
+            const res = await fetch(`/api/jobs/${jobId}/presentation`, { method: 'POST', body: form });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                toast(data.detail || 'Nhập bài trình bày thất bại.');
+                if (label) label.textContent = oldText;
+                restorePrev();
+                return;
+            }
+            // Gắn video mới; cache-bust vì tên file giữ nguyên khi thay bài cũ.
+            presentationSource.src = `/api/downloads/${encodeURIComponent(data.presentation_file)}?v=${Date.now()}`;
+            presentationPlayer.load();
+            currentPresentationJobId = jobId;
+            if (togglePresentationBtn) togglePresentationBtn.classList.remove('hidden');
+            if (exportCombinedBtn) exportCombinedBtn.classList.remove('hidden');
+            updateCombinedLink(null); // video ghép cũ đã bị vô hiệu bởi bài trình bày mới
+            if (label) label.textContent = 'Thay bài trình bày';
+            toast('Đã nhập bài trình bày!');
+        } catch (err) {
+            toast('Không gọi được API nhập bài trình bày.');
+            if (label) label.textContent = oldText;
+            restorePrev();
+        } finally {
+            importPresentationBtn.disabled = false;
+        }
+    });
+}
+
 function showResult(data) {
     const container = document.querySelector('.container');
     if (container) container.classList.remove('wide-container');
@@ -1728,6 +2139,7 @@ function showResult(data) {
             if (el) el.classList.add('hidden');
         });
         hidePresentationControls();
+        hideImportPresentationBtn();
         return;
     }
 
@@ -1774,6 +2186,16 @@ function showResult(data) {
             }
         }
 
+        // Nút nhập bài trình bày dựng ngoài (skill sub-to-presentation)
+        currentImportJobId = data.id || null;
+        if (importPresentationBtn) {
+            importPresentationBtn.classList.toggle('hidden', !currentImportJobId);
+            const importLabel = importPresentationBtn.querySelector('.btn-text');
+            if (importLabel) {
+                importLabel.textContent = data.presentation_file ? 'Thay bài trình bày' : 'Nhập bài trình bày';
+            }
+        }
+
         // Show presentation-video toggle + export button when available
         if (data.presentation_file) {
             presentationSource.src = `/api/downloads/${encodeURIComponent(data.presentation_file)}`;
@@ -1787,6 +2209,7 @@ function showResult(data) {
         }
     } else {
         hidePresentationControls();
+        hideImportPresentationBtn();
     }
 }
 
@@ -1851,6 +2274,7 @@ function resetToForm() {
         currentPreviewAudio = null;
     }
     hidePresentationControls();
+    hideImportPresentationBtn();
 }
 
 newJobBtn.addEventListener('click', resetToForm);
@@ -1960,15 +2384,291 @@ async function loadCourses() {
     }
 }
 
+// Dashboard rieng cho tinh nang "Dich ca khoa hoc" LinkedIn Learning — mirror
+// cua renderCourses/loadCourses o tren nhung tro vao API rieng
+// (/api/linkedin-learning/translate-batch), KHONG dung chung state voi bang
+// Udemy phia tren. Day la noi nguoi dung THUC SU thay moi bai giang trong
+// khoa hoc dang duoc dich/long tieng tuan tu — truoc day sau khi bam "Nhap &
+// Bat dau" chi co dong status text noi "theo doi tien do o tab Khoa hoc" ma
+// KHONG CO gi de xem ca, khien nguoi dung tuong he thong chi xu ly 1 video
+// (video ma ho lo tay dan URL vao o chinh) thay vi ca khoa hoc.
+function renderLinkedInTranslateCourses(courses) {
+    if (!linkedinTranslateCoursesList) return;
+    if (!courses || courses.length === 0) {
+        linkedinTranslateCoursesList.innerHTML = '<p class="courses-empty">Chưa xuất transcript khóa học LinkedIn Learning nào.</p>';
+        return;
+    }
+
+    linkedinTranslateCoursesList.innerHTML = '';
+    courses.forEach(course => {
+        const card = document.createElement('article');
+        card.className = 'li-course-card';
+        const courseId = String(course.course_id || '');
+        const status = course.status || 'pending';
+        const done = Number(course.done || 0);
+        const total = Number(course.total_videos || 0);
+        const pending = Number(course.pending || 0);
+        const errors = Number(course.error || 0);
+        const resumeDisabled = status === 'running' || pending === 0;
+        const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+        const currentTitle = course.current_lecture_title || '';
+        const currentMsg = course.current_message || '';
+        const currentLine = currentTitle
+            ? `<p class="li-course-current">▶ <strong>${escapeHtml(currentTitle)}</strong>${currentMsg ? ' — ' + escapeHtml(currentMsg) : ''}</p>`
+            : '';
+
+        card.innerHTML = `
+            <header class="li-course-head">
+                <div class="li-course-ident">
+                    <h3 class="li-course-name">${escapeHtml(course.course_title || courseId || 'Khoa hoc')}</h3>
+                    <p class="li-course-slug">${escapeHtml(courseId)}</p>
+                </div>
+                ${courseStatusBadge(status)}
+            </header>
+
+            <div class="li-progress">
+                <div class="li-progress-track"><span class="li-progress-fill" style="width:${pct}%"></span></div>
+                <span class="li-progress-count">${done}/${total} bài</span>
+            </div>
+
+            <div class="li-course-stats">
+                <span class="li-stat li-stat-done">✅ ${done} xong</span>
+                <span class="li-stat li-stat-error"${errors === 0 ? ' data-zero="1"' : ''}>⚠️ ${errors} lỗi</span>
+                <span class="li-stat li-stat-pending">⏳ ${pending} chờ</span>
+                <span class="li-stat li-stat-seg">📝 ${Number(course.total_segments || 0)} câu</span>
+            </div>
+
+            ${currentLine}
+
+            <div class="li-course-actions">
+                <button type="button" class="btn-ghost btn-sm" data-li-course-action="detail" data-li-course-id="${escapeHtml(courseId)}">Chi tiết</button>
+                <button type="button" class="btn-secondary btn-sm" data-li-course-action="resume" data-li-course-id="${escapeHtml(courseId)}" ${resumeDisabled ? 'disabled' : ''}>▶️ Tiếp tục</button>
+                <button type="button" class="btn-secondary btn-sm" data-li-course-action="cancel" data-li-course-id="${escapeHtml(courseId)}" ${status !== 'running' ? 'disabled' : ''}>⏹ Hủy</button>
+            </div>
+        `;
+        if (status === 'running') card.classList.add('is-running');
+        if (selectedLinkedInTranslateCourseId && selectedLinkedInTranslateCourseId === courseId) {
+            card.classList.add('is-selected');
+        }
+        linkedinTranslateCoursesList.appendChild(card);
+    });
+}
+
+async function loadLinkedInTranslateCourses() {
+    if (!linkedinTranslateCoursesList) return;
+    try {
+        const response = await fetch('/api/linkedin-learning/translate-batch');
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Khong tai duoc danh sach khoa hoc LinkedIn');
+        }
+        renderLinkedInTranslateCourses(data.courses || []);
+    } catch (err) {
+        linkedinTranslateCoursesList.innerHTML = `<p class="courses-empty">Khong tai duoc danh sach khoa hoc LinkedIn: ${escapeHtml(err.message)}</p>`;
+    }
+}
+
+function renderLinkedInTranslateCourseDetail(course) {
+    if (!linkedinTranslateCourseDetailPanel || !linkedinTranslateCourseDetailTitle || !linkedinTranslateCourseDetailList) return;
+
+    const lectures = course.lectures || [];
+    const done = lectures.filter(item => item.status === 'done').length;
+    linkedinTranslateCourseDetailTitle.textContent = `${course.course_title || course.course_id} — ${done}/${lectures.length} bài đã lồng tiếng`;
+
+    if (linkedinTranslateCourseDetailCurrentStep) {
+        const running = lectures.find(item => item.status === 'running');
+        if (running) {
+            const label = running.title || running.lecture_id || 'Bai hoc';
+            const msg = running.current_message || 'Dang xu ly...';
+            linkedinTranslateCourseDetailCurrentStep.textContent = `▶ Đang xử lý: ${label} — ${msg}`;
+            linkedinTranslateCourseDetailCurrentStep.classList.remove('hidden');
+        } else {
+            linkedinTranslateCourseDetailCurrentStep.textContent = '';
+            linkedinTranslateCourseDetailCurrentStep.classList.add('hidden');
+        }
+    }
+
+    linkedinTranslateCourseDetailList.innerHTML = '';
+    lectures.forEach(lecture => {
+        const item = document.createElement('li');
+        const status = lecture.status || 'pending';
+        item.className = `li-lecture is-${status}`;
+        const links = [];
+        if (lecture.audio_url) {
+            links.push(`<a href="${escapeHtml(lecture.audio_url)}" target="_blank" rel="noreferrer">🔊 Audio</a>`);
+        }
+        if (lecture.manifest_url) {
+            links.push(`<a href="${escapeHtml(lecture.manifest_url)}" target="_blank" rel="noreferrer">Manifest</a>`);
+        }
+        if (lecture.url) {
+            links.push(`<a href="${escapeHtml(lecture.url)}" target="_blank" rel="noreferrer">LinkedIn ↗</a>`);
+        }
+        const liveLine = status === 'running' && lecture.current_message
+            ? `<p class="course-current-line">${escapeHtml(lecture.current_message)}</p>`
+            : '';
+        item.innerHTML = `
+            <span class="li-lecture-num">${escapeHtml(lecture.order || '')}</span>
+            <div class="li-lecture-body">
+                <p class="li-lecture-name">${escapeHtml(lecture.title || lecture.lecture_id || 'Bai hoc')}</p>
+                <p class="li-lecture-meta">${Number(lecture.segment_count || 0)} câu</p>
+                ${liveLine}
+                ${lecture.error ? `<p class="course-error-text">${escapeHtml(lecture.error)}</p>` : ''}
+                ${links.length ? `<div class="course-links">${links.join('')}</div>` : ''}
+            </div>
+            ${courseStatusBadge(status)}
+        `;
+        linkedinTranslateCourseDetailList.appendChild(item);
+    });
+
+    linkedinTranslateCourseDetailPanel.classList.remove('hidden');
+}
+
+async function loadLinkedInTranslateCourseDetail(courseId) {
+    if (!courseId) return;
+    selectedLinkedInTranslateCourseId = String(courseId);
+    try {
+        const response = await fetch(`/api/linkedin-learning/translate-batch/${encodeURIComponent(selectedLinkedInTranslateCourseId)}`);
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Khong tai duoc chi tiet khoa hoc LinkedIn');
+        }
+        renderLinkedInTranslateCourseDetail(data);
+    } catch (err) {
+        if (linkedinTranslateCourseDetailPanel && linkedinTranslateCourseDetailTitle && linkedinTranslateCourseDetailList) {
+            linkedinTranslateCourseDetailTitle.textContent = 'Khong tai duoc chi tiet khoa hoc';
+            linkedinTranslateCourseDetailList.innerHTML = `<li class="courses-empty">${escapeHtml(err.message)}</li>`;
+            linkedinTranslateCourseDetailPanel.classList.remove('hidden');
+        }
+    }
+}
+
+function setLinkedInTranslateCourseResumeStatus(message, type = '') {
+    if (!linkedinTranslateCourseResumeStatus) return;
+    linkedinTranslateCourseResumeStatus.textContent = message || '';
+    linkedinTranslateCourseResumeStatus.classList.remove('course-resume-ok', 'course-resume-error');
+    if (type === 'success') linkedinTranslateCourseResumeStatus.classList.add('course-resume-ok');
+    if (type === 'error') linkedinTranslateCourseResumeStatus.classList.add('course-resume-error');
+}
+
+async function resumeSelectedLinkedInTranslateCourse(courseId = selectedLinkedInTranslateCourseId) {
+    if (!courseId) return;
+    const targetCourseId = String(courseId);
+    if (resumeLinkedinTranslateCourseBtn) resumeLinkedinTranslateCourseBtn.disabled = true;
+    setLinkedInTranslateCourseResumeStatus('Da gui yeu cau, dang cho server xac nhan...');
+    try {
+        const response = await fetch(`/api/linkedin-learning/translate-batch/${encodeURIComponent(targetCourseId)}/resume`, {
+            method: 'POST',
+        });
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Khong resume duoc khoa hoc');
+        }
+        selectedLinkedInTranslateCourseId = targetCourseId;
+        setLinkedInTranslateCourseResumeStatus('Da nhan, dang tiep tuc xu ly...', 'success');
+        await loadLinkedInTranslateCourses();
+        await loadLinkedInTranslateCourseDetail(targetCourseId);
+    } catch (err) {
+        setLinkedInTranslateCourseResumeStatus(err.message, 'error');
+    } finally {
+        if (resumeLinkedinTranslateCourseBtn) resumeLinkedinTranslateCourseBtn.disabled = false;
+    }
+}
+
+async function cancelLinkedInTranslateCourseBatch(courseId) {
+    if (!courseId) return;
+    const targetCourseId = String(courseId);
+    try {
+        const response = await fetch(`/api/linkedin-learning/translate-batch/${encodeURIComponent(targetCourseId)}/cancel`, {
+            method: 'POST',
+        });
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || 'Khong huy duoc tien trinh khoa hoc');
+        }
+        setLinkedInTranslateCourseResumeStatus(data.message || 'Da gui yeu cau huy.', 'success');
+        await loadLinkedInTranslateCourses();
+    } catch (err) {
+        setLinkedInTranslateCourseResumeStatus(err.message, 'error');
+    }
+}
+
+if (linkedinTranslateCoursesList) {
+    linkedinTranslateCoursesList.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-li-course-action]');
+        if (!button) return;
+        const courseId = button.dataset.liCourseId;
+        if (button.dataset.liCourseAction === 'detail') {
+            loadLinkedInTranslateCourseDetail(courseId);
+        } else if (button.dataset.liCourseAction === 'resume') {
+            resumeSelectedLinkedInTranslateCourse(courseId);
+        } else if (button.dataset.liCourseAction === 'cancel') {
+            cancelLinkedInTranslateCourseBatch(courseId);
+        }
+    });
+}
+
+if (refreshLinkedinTranslateCoursesBtn) {
+    refreshLinkedinTranslateCoursesBtn.addEventListener('click', loadLinkedInTranslateCourses);
+}
+
+if (resumeLinkedinTranslateCourseBtn) {
+    resumeLinkedinTranslateCourseBtn.addEventListener('click', () => resumeSelectedLinkedInTranslateCourse());
+}
+
+loadLinkedInTranslateCourses();
+setInterval(loadLinkedInTranslateCourses, COURSE_POLL_MS);
+setInterval(() => {
+    if (selectedLinkedInTranslateCourseId && linkedinTranslateCourseDetailPanel && !linkedinTranslateCourseDetailPanel.classList.contains('hidden')) {
+        loadLinkedInTranslateCourseDetail(selectedLinkedInTranslateCourseId);
+    }
+}, COURSE_POLL_MS);
+
 function simplifiedJobStatus(status) {
     if (status === 'done' || status === 'error') return status;
     return 'running';
 }
 
+// Lich su co hon 400 job. Do ra het vao 1 bang (va ve lai toan bo moi 5 giay)
+// vua khong tra cuu duoc gi, vua lam mat vi tri cuon + xoa o tim kiem dang go.
+// Nen: giu toan bo du lieu trong bo nho, chi RENDER phan da loc va gioi han.
+const HISTORY_PAGE_SIZE = 25;
+let historyAllJobs = [];
+let historyFilter = 'all';
+let historySearch = '';
+let historyVisibleCount = HISTORY_PAGE_SIZE;
+let historyLastSignature = '';
+
+function historyMatches(job) {
+    if (historyFilter !== 'all' && simplifiedJobStatus(job.status) !== historyFilter) return false;
+    if (!historySearch) return true;
+    return String(job.url || '').toLowerCase().includes(historySearch);
+}
+
+function applyHistoryView() {
+    if (!recentJobsTableBody) return;
+    const matched = historyAllJobs.filter(historyMatches);
+    const shown = matched.slice(0, historyVisibleCount);
+    renderRecentJobs(shown);
+
+    if (historySummary) {
+        historySummary.textContent = historyAllJobs.length
+            ? `Hiển thị ${shown.length}/${matched.length} job` +
+              (matched.length !== historyAllJobs.length ? ` (lọc từ ${historyAllJobs.length})` : '')
+            : '';
+    }
+    if (historyMoreBtn) {
+        const remaining = matched.length - shown.length;
+        historyMoreBtn.classList.toggle('hidden', remaining <= 0);
+        historyMoreBtn.textContent = `Xem thêm ${Math.min(remaining, HISTORY_PAGE_SIZE)} job (còn ${remaining})`;
+    }
+}
+
 function renderRecentJobs(jobsList) {
     if (!recentJobsTableBody) return;
     if (!jobsList || jobsList.length === 0) {
-        recentJobsTableBody.innerHTML = '<tr><td colspan="5" class="courses-empty">Chua co job nao.</td></tr>';
+        recentJobsTableBody.innerHTML = historyAllJobs.length
+            ? '<tr><td colspan="5" class="courses-empty">Khong co job nao khop bo loc.</td></tr>'
+            : '<tr><td colspan="5" class="courses-empty">Chua co job nao.</td></tr>';
         return;
     }
 
@@ -1995,7 +2695,9 @@ function renderRecentJobs(jobsList) {
         }
         const actionBtn = actionBtns.join(' ');
         row.innerHTML = `
-            <td><small>${escapeHtml(job.url || '')}</small>${interruptedNote}</td>
+            <td><small>${job.source_url
+                ? `<a href="${escapeHtml(job.source_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(job.source_url)}</a>`
+                : escapeHtml(job.url || '')}</small>${interruptedNote}</td>
             <td>${courseStatusBadge(badgeStatus)}<br><small>${escapeHtml(job.message || '')}</small></td>
             <td>${Number(job.progress || 0)}%</td>
             <td><small>${escapeHtml(job.updated_at || job.created_at || '')}</small></td>
@@ -2013,10 +2715,43 @@ async function loadRecentJobs() {
         if (!response.ok) {
             throw new Error(data.detail || 'Khong tai duoc lich su xu ly');
         }
-        renderRecentJobs(data.jobs || []);
+        const jobs = data.jobs || [];
+        // Poll 5s: chi cham vao DOM khi du lieu THAT SU doi. Neu khong, moi lan
+        // poll se dung lai 25 hang -> mat vi tri cuon va nhap nhay khong can.
+        const signature = jobs.map(j => `${j.id}:${j.status}:${j.progress}:${j.updated_at}`).join('|');
+        if (signature === historyLastSignature) return;
+        historyLastSignature = signature;
+        historyAllJobs = jobs;
+        applyHistoryView();
     } catch (err) {
         recentJobsTableBody.innerHTML = `<tr><td colspan="5" class="courses-empty">Khong tai duoc lich su: ${escapeHtml(err.message)}</td></tr>`;
     }
+}
+
+if (historySearchInput) {
+    historySearchInput.addEventListener('input', () => {
+        historySearch = historySearchInput.value.trim().toLowerCase();
+        historyVisibleCount = HISTORY_PAGE_SIZE;  // doi bo loc thi ve lai trang dau
+        applyHistoryView();
+    });
+}
+
+document.querySelectorAll('[data-history-filter]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+        historyFilter = chip.dataset.historyFilter;
+        historyVisibleCount = HISTORY_PAGE_SIZE;
+        document.querySelectorAll('[data-history-filter]').forEach((c) => {
+            c.classList.toggle('is-active', c === chip);
+        });
+        applyHistoryView();
+    });
+});
+
+if (historyMoreBtn) {
+    historyMoreBtn.addEventListener('click', () => {
+        historyVisibleCount += HISTORY_PAGE_SIZE;
+        applyHistoryView();
+    });
 }
 
 async function redoJob(jobId) {
@@ -2025,6 +2760,27 @@ async function redoJob(jobId) {
         const snapshot = await response.json();
         if (!response.ok) {
             throw new Error(snapshot.detail || 'Khong lay duoc thong tin job cu');
+        }
+
+        // Job bi "gian doan" (server restart giua chung) co the la mot ban
+        // live-sync DO DANG con giu ban dich + cue TTS da cache tren dia (vd:
+        // 228/1977 cue). Kiem tra co artifact hong khop URL nay khong TRUOC
+        // khi tao job moi tu dau — neu co, di qua duong resumeBrokenSync (nhu
+        // nut "Lam lai" cua the "Ban dich con dang") de dung lai ca hai, thay
+        // vi bat nguoi dung dan lai toan bo ban dich va TTS lai tu dau.
+        const sourceUrl = snapshot.source_url || snapshot.url;
+        if (sourceUrl) {
+            try {
+                const artifactsRes = await fetch('/api/live-sync/artifacts');
+                const artifactsData = await artifactsRes.json();
+                const match = (artifactsData.artifacts || []).find(a => a.source_url === sourceUrl);
+                if (match) {
+                    await redoBrokenSync(match.sync_id, sourceUrl);
+                    return;
+                }
+            } catch (_err) {
+                // Khong doc duoc danh sach artifact -> roi xuong duong cu ben duoi.
+            }
         }
 
         const settings = snapshot.settings || {};
@@ -2117,6 +2873,176 @@ if (recentJobsTableBody) {
 
 if (refreshRecentJobsBtn) {
     refreshRecentJobsBtn.addEventListener('click', loadRecentJobs);
+}
+
+// ── Bản lồng tiếng dở dang ──────────────────────────────────────
+// Job bị mất điện/hủy giữa chừng để lại manifest "zombie" (ready < total).
+// Extension vẫn resolve ra nó, phát được một phần rồi im lặng — trước đây
+// không có chỗ nào trong UI cho biết điều đó. Bảng "Lịch sử" chỉ biết về JOB,
+// không biết độ hoàn chỉnh của ARTIFACT, nên cần danh sách riêng này.
+function formatBytes(n) {
+    const mb = Number(n || 0) / 1e6;
+    return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.round(Number(n || 0) / 1024)} KB`;
+}
+
+function renderBrokenSyncArtifacts(data) {
+    if (!brokenSyncCard || !brokenSyncList) return;
+    const items = (data && data.artifacts) || [];
+    if (!items.length) {
+        brokenSyncCard.classList.add('hidden');
+        return;
+    }
+    brokenSyncCard.classList.remove('hidden');
+    if (brokenSyncSummary) {
+        brokenSyncSummary.textContent =
+            `${items.length} bản chưa hoàn tất — chiếm ${formatBytes(data.reclaimable_bytes)}. `
+            + 'Extension sẽ phát được phần đầu rồi im lặng. Làm lại để hoàn tất, hoặc xóa để dọn.';
+    }
+
+    brokenSyncList.innerHTML = '';
+    items.forEach((a) => {
+        const card = document.createElement('article');
+        card.className = 'li-course-card';
+        const corrupt = a.health === 'corrupt';
+        const url = a.source_url || '';
+        card.innerHTML = `
+            <header class="li-course-head">
+                <div class="li-course-ident">
+                    <h3 class="li-course-name">${escapeHtml(a.lecture_id || a.sync_id)}</h3>
+                    <p class="li-course-slug">${escapeHtml(url || a.sync_id)}</p>
+                </div>
+                <span class="course-status-badge status-${corrupt ? 'error' : 'pending'}">
+                    ${corrupt ? 'Hỏng file' : 'Dở dang'}
+                </span>
+            </header>
+            <div class="li-progress">
+                <div class="li-progress-track"><span class="li-progress-fill" style="width:${Number(a.percent) || 0}%"></span></div>
+                <span class="li-progress-count">${a.segments_ready}/${a.segments_total} câu</span>
+            </div>
+            <div class="li-course-stats">
+                <span class="li-stat">${Number(a.percent) || 0}% hoàn tất</span>
+                <span class="li-stat">${formatBytes(a.audio_bytes)}</span>
+                ${Number(a.translated_cues) ? `<span class="li-stat li-stat-done">💾 giữ ${a.translated_cues} câu đã dịch</span>` : ''}
+                ${a.audio_exists ? '' : '<span class="li-stat li-stat-error">⚠️ mất file audio</span>'}
+            </div>
+            <div class="li-course-actions">
+                <button type="button" class="btn-secondary btn-sm" data-sync-action="redo"
+                        data-sync-id="${escapeHtml(a.sync_id)}" data-sync-url="${escapeHtml(url)}"
+                        ${corrupt ? 'disabled' : ''}>▶️ Làm lại</button>
+                <button type="button" class="btn-ghost btn-sm" data-sync-action="delete"
+                        data-sync-id="${escapeHtml(a.sync_id)}">🗑 Xóa</button>
+            </div>
+        `;
+        brokenSyncList.appendChild(card);
+    });
+}
+
+async function loadBrokenSyncArtifacts() {
+    if (!brokenSyncList) return;
+    try {
+        const response = await fetch('/api/live-sync/artifacts');
+        if (!response.ok) throw new Error('Khong tai duoc danh sach');
+        renderBrokenSyncArtifacts(await response.json());
+    } catch (_err) {
+        if (brokenSyncCard) brokenSyncCard.classList.add('hidden');
+    }
+}
+
+// "Làm lại" phải KHÔNG bắt nhập lại gì cả. Hai thứ tưởng đã mất thực ra vẫn còn:
+//   • Cấu hình (giọng/engine/chế độ) — trong job snapshot cũ, không phải manifest.
+//   • Bản dịch của MỌI cue — trong chính manifest dở dang (TTS dừng giữa chừng
+//     không làm mất bản dịch; thực tế gặp: 1977/1977 cue đã dịch, 228 kịp TTS).
+// Server trả cả hai qua /resume-plan; ta POST thẳng /api/jobs kèm
+// `resume_from_sync_id` để pipeline tự nạp lại bản dịch ở bước chờ dịch.
+async function redoBrokenSync(syncId, url) {
+    if (!syncId) return;
+    try {
+        const planRes = await fetch(`/api/live-sync/artifacts/${encodeURIComponent(syncId)}/resume-plan`);
+        const plan = await planRes.json();
+        if (!planRes.ok) throw new Error(plan.detail || 'Khong lay duoc thong tin chay lai');
+
+        const target = plan.source_url || url;
+        if (!target) throw new Error('Ban nay khong luu link goc — khong chay lai tu dong duoc.');
+
+        // Không khôi phục được cấu hình cũ thì KHÔNG đoán bừa: đưa người dùng
+        // về form với link điền sẵn để tự chọn, thà chậm còn hơn lồng sai giọng.
+        if (!plan.settings_recovered) {
+            if (window.uiShell) window.uiShell.goTo('workspace');
+            if (urlInput) {
+                urlInput.value = target;
+                urlInput.dispatchEvent(new Event('input'));
+            }
+            setOutputMode('live_sync');
+            outputModeTouched = true;
+            updateOutputModeState();
+            if (submitBtn) submitBtn.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            toast('Không tìm thấy cấu hình cũ — chọn giọng rồi bấm "Bắt đầu".');
+            return;
+        }
+
+        const s = plan.settings || {};
+        const formData = new FormData();
+        formData.append('url', target);
+        formData.append('output_mode', s.output_mode || 'live_sync');
+        formData.append('resume_from_sync_id', syncId);
+        // Dùng lại phụ đề/bản dịch đã tải được; rebuild để ghi đè bản dở dang
+        // thay vì đẻ thêm artifact thứ hai cho cùng video.
+        formData.append('use_cache', 'on');
+        formData.append('force_rebuild_live_sync', 'on');
+        if (s.tts_engine) formData.append('tts_engine', s.tts_engine);
+        if (s.voice) formData.append('voice', s.voice);
+        if (s.content_mode) formData.append('content_mode', s.content_mode);
+        if (s.ai_auto) formData.append('ai_auto', 'on');
+        if (s.auto_translate) formData.append('auto_translate', 'on');
+        if (s.create_presentation) formData.append('create_presentation', 'on');
+        if (typeof currentCookieRef !== 'undefined' && currentCookieRef) {
+            formData.append('cookie_ref', currentCookieRef);
+        }
+
+        const response = await fetch('/api/jobs', { method: 'POST', body: formData });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.detail || 'Loi tao job');
+
+        if (window.uiShell) window.uiShell.goTo('workspace');
+        currentJobId = payload.id;
+        saveActiveJob(payload.id);
+        showProgress();
+        startSSE(payload.id);
+        toast(plan.can_reuse_translation
+            ? `Đang chạy lại với giọng "${s.voice || 'mặc định'}" — dùng lại ${plan.translated_cues} câu đã dịch, không cần dán lại.`
+            : `Đang chạy lại với giọng "${s.voice || 'mặc định'}".`);
+    } catch (err) {
+        toast(err.message || 'Không chạy lại được bản này.');
+    }
+}
+
+async function deleteBrokenSync(syncId) {
+    if (!syncId) return;
+    try {
+        const response = await fetch(`/api/live-sync/artifacts/${encodeURIComponent(syncId)}`, { method: 'DELETE' });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || 'Khong xoa duoc');
+        toast(`Đã xóa, giải phóng ${formatBytes(data.freed_bytes)}.`);
+        await loadBrokenSyncArtifacts();
+    } catch (err) {
+        toast(err.message || 'Không xóa được bản lồng tiếng này.');
+    }
+}
+
+if (brokenSyncList) {
+    brokenSyncList.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-sync-action]');
+        if (!btn) return;
+        if (btn.dataset.syncAction === 'redo') {
+            redoBrokenSync(btn.dataset.syncId, btn.dataset.syncUrl);
+        } else if (btn.dataset.syncAction === 'delete') {
+            deleteBrokenSync(btn.dataset.syncId);
+        }
+    });
+}
+
+if (refreshBrokenSyncBtn) {
+    refreshBrokenSyncBtn.addEventListener('click', loadBrokenSyncArtifacts);
 }
 
 function renderBloomSummary(bloom) {
@@ -2483,6 +3409,10 @@ setInterval(() => {
 
 loadRecentJobs();
 setInterval(loadRecentJobs, COURSE_POLL_MS);
+// Quét bản dở dang cùng nhịp với lịch sử job: một job đang chạy sẽ tự khỏi
+// danh sách này ngay khi nó hoàn tất, không cần bấm làm mới.
+loadBrokenSyncArtifacts();
+setInterval(loadBrokenSyncArtifacts, COURSE_POLL_MS);
 loadLearningScores();
 setInterval(loadLearningScores, COURSE_POLL_MS);
 
@@ -2515,16 +3445,24 @@ urlInput.addEventListener('focus', async () => {
     if (urlInput.value) return;
     try {
         const text = await navigator.clipboard.readText();
-        if (text && text.includes('udemy.com')) {
+        if (text && detectPlatform(text).clipboardAutofill) {
             urlInput.value = text;
             urlInput.select();
+            // Set value truc tiep khong tu bat 'input' — bat tay de panel
+            // cookies/output-mode dong bo ngay, khong doi nguoi dung go them.
+            urlInput.dispatchEvent(new Event('input'));
         }
     } catch {
         // Clipboard access denied.
     }
 });
 
-checkCookieStatus();
+// O trong luc tai trang -> khong panel cookie nao (dung quy tac chung).
+// checkCookieStatus() (probe CDP toi fpt.udemy.com) chi chay khi o URL da
+// san co san mot link Udemy — truoc day no chay VO DIEU KIEN moi lan tai
+// trang, ke ca khi o trong hoac dang go link Coursera/YouTube/khac.
+syncCookiePanelForUrl(urlInput.value.trim());
+if (isUdemyLink(urlInput.value)) checkCookieStatus();
 
 // ─── Drama Voice Cast Review Panel ───
 
@@ -2723,8 +3661,7 @@ function debouncedInitPreview(url) {
     }, 1200);
 }
 
-const isUdemyLink = (v) => /(^|\.)udemy\.com\//i.test(v);
-const isValidLink = (v) => isYoutubeLink(v) || isUdemyLink(v) || isFacebookLink(v) || isInstagramLink(v);
+const isValidLink = (v) => detectPlatform(v).supportsPreview;
 
 // Add event listener to urlInput
 urlInput.addEventListener('input', () => {
@@ -2993,6 +3930,19 @@ if (btnOpenExtractor && voiceExtractorModal) {
     btnOpenExtractor.addEventListener('click', () => {
         voiceExtractorModal.classList.remove('hidden');
         resetExtractorModal();
+    });
+}
+
+// Loi tat tu o chon giong (tab Tao job) sang tab Cai dat, noi thuc su quan ly
+// thu vien giong. Bam thang vao nut tab co san thay vi goi API rieng — ui.js
+// da gan san handler cho moi .tab-btn[data-tab].
+const goToVoiceLibraryBtn = $('goToVoiceLibraryBtn');
+if (goToVoiceLibraryBtn) {
+    goToVoiceLibraryBtn.addEventListener('click', () => {
+        const settingsTab = $('tab-settings');
+        if (settingsTab) settingsTab.click();
+        const card = $('voiceLibraryCard');
+        if (card) card.scrollIntoView({ block: 'start', behavior: 'smooth' });
     });
 }
 

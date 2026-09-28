@@ -79,6 +79,9 @@ class TTSScheduler:
         self._pending: list[int] = list(indices)
         self.done: set[int] = set()
         self._processing: set[int] = set()
+        # Every index ever moved to the front by bump(): a viewer is waiting
+        # on it, so its caller should publish its audio without throttling.
+        self.bumped: set[int] = set()
 
     def pop_next(self) -> Optional[int]:
         if not self._pending:
@@ -102,6 +105,7 @@ class TTSScheduler:
         front_set = set(front)
         remaining = [i for i in self._pending if i not in front_set]
         self._pending = front + remaining
+        self.bumped.update(front)
         return front
 
     def is_pending(self, index: int) -> bool:
@@ -806,14 +810,14 @@ async def dub_video(
             segments = []
 
             if sub_file:
-                await emit("transcribing", 45, f"Tìm thấy phụ đề tiếng Anh: {os.path.basename(sub_file)}. Đang phân tích...")
+                await emit("transcribing", 45, f"Tìm thấy phụ đề: {os.path.basename(sub_file)}. Đang phân tích...")
                 segments = parse_subtitle_file(sub_file)
 
             if segments:
                 await emit(
                     "transcribing",
                     55,
-                    f"Đã tải {len(segments)} phân đoạn từ phụ đề tiếng Anh (bỏ qua nhận diện giọng nói).",
+                    f"Đã tải {len(segments)} phân đoạn từ phụ đề (bỏ qua nhận diện giọng nói).",
                 )
             else:
                 await emit("transcribing", 45, f"Không tìm thấy phụ đề, đang nhận diện giọng nói ({whisper_model}) bằng faster-whisper...")

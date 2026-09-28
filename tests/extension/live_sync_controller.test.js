@@ -388,3 +388,84 @@ test('findActiveSubtitleCue returns subtitle index and tolerates tiny boundary d
     index: -1,
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────
+// findActiveSlide — chọn slide/bullet đang hoạt động cho panel bài trình bày
+// ─────────────────────────────────────────────────────────────────────────
+
+const SLIDES = [
+  {
+    title: 'Slide A', start_ms: 1000, end_ms: 10000,
+    bullets: [
+      { text: 'a1', cue_start_ms: 1000, cue_end_ms: 4000 },
+      { text: 'a2', cue_start_ms: 6000, cue_end_ms: 9000 },
+    ],
+  },
+  {
+    title: 'Slide B', start_ms: 10000, end_ms: 20000,
+    bullets: [
+      { text: 'b1', cue_start_ms: 10000, cue_end_ms: 15000 },
+    ],
+  },
+];
+
+test('findActiveSlide returns null before the first slide starts', () => {
+  const { findActiveSlide } = require('../../extension/udemy-live-sync/sync-controller.js');
+  assert.equal(findActiveSlide(SLIDES, 0), null);
+  assert.equal(findActiveSlide(SLIDES, 999), null);
+});
+
+test('findActiveSlide picks the bullet whose cue covers the time', () => {
+  const { findActiveSlide } = require('../../extension/udemy-live-sync/sync-controller.js');
+  assert.deepEqual(findActiveSlide(SLIDES, 2000), { slideIndex: 0, bulletIndex: 0 });
+  assert.deepEqual(findActiveSlide(SLIDES, 7000), { slideIndex: 0, bulletIndex: 1 });
+});
+
+test('findActiveSlide is sticky in the gap between two bullets of one slide', () => {
+  const { findActiveSlide } = require('../../extension/udemy-live-sync/sync-controller.js');
+  // 4000-6000 là khoảng lặng giữa a1 và a2 → giữ a1, không nháy về null.
+  assert.deepEqual(findActiveSlide(SLIDES, 5000), { slideIndex: 0, bulletIndex: 0 });
+});
+
+test('findActiveSlide switches slides exactly at the new slide start_ms', () => {
+  const { findActiveSlide } = require('../../extension/udemy-live-sync/sync-controller.js');
+  assert.deepEqual(findActiveSlide(SLIDES, 9999), { slideIndex: 0, bulletIndex: 1 });
+  assert.deepEqual(findActiveSlide(SLIDES, 10000), { slideIndex: 1, bulletIndex: 0 });
+});
+
+test('findActiveSlide stays on the last slide/bullet after everything ends', () => {
+  const { findActiveSlide } = require('../../extension/udemy-live-sync/sync-controller.js');
+  assert.deepEqual(findActiveSlide(SLIDES, 99999), { slideIndex: 1, bulletIndex: 0 });
+});
+
+test('findActiveSlide handles empty/malformed input', () => {
+  const { findActiveSlide } = require('../../extension/udemy-live-sync/sync-controller.js');
+  assert.equal(findActiveSlide([], 1000), null);
+  assert.equal(findActiveSlide(null, 1000), null);
+  assert.equal(findActiveSlide(undefined, 1000), null);
+  // Slide không có bullets → bulletIndex null, panel chỉ hiện title.
+  assert.deepEqual(
+    findActiveSlide([{ title: 'X', start_ms: 0, end_ms: 5000 }], 100),
+    { slideIndex: 0, bulletIndex: null },
+  );
+});
+
+test('controller never plays audio past the end of a still-growing track', async () => {
+  // Server gio chi xuat audio den "bien" da doc toi trong luc dang doc; o khoang
+  // lang sau bien, target > duration. HTMLMediaElement.play() tren media da
+  // "ended" se tua ve 0 va phat lai tu dau — nguoi xem se nghe lai cau mo dau.
+  const video = fakeMedia();
+  const audio = fakeMedia();
+  audio.duration = 30;
+  const controller = createSyncController({ video, audio, driftThreshold: 0.3 });
+
+  video.paused = false;
+  video.currentTime = 45;
+  await controller.handlePlay();
+  assert.equal(audio.playCalls, 0);
+
+  // Ban xuat moi dai hon da toi -> phat binh thuong.
+  audio.duration = 120;
+  await controller.handleSeek();
+  assert.equal(audio.playCalls, 1);
+});

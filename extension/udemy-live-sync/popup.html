@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lồng tiếng Việt</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="head">
+    <img src="icons/icon32.png" alt="" width="24" height="24">
+    <div>
+      <h1>Lồng tiếng Việt</h1>
+      <p class="page" data-page>Đang đọc trang…</p>
+    </div>
+  </header>
+
+  <button type="button" class="dub" data-dub disabled>
+    <span class="dub-icon" aria-hidden="true">▶</span>
+    <span data-dub-label>Lồng tiếng</span>
+  </button>
+
+  <section class="status" data-status-box hidden>
+    <div class="status-line">
+      <span data-status-text></span>
+      <span class="status-eta" data-status-eta></span>
+    </div>
+    <div class="bar" aria-hidden="true"><div class="bar-fill" data-status-bar></div></div>
+  </section>
+
+  <p class="notice" data-notice hidden></p>
+
+  <section class="group">
+    <div class="row">
+      <span class="label">Giọng đọc</span>
+      <div class="segmented" role="radiogroup" aria-label="Giọng đọc">
+        <label><input type="radio" name="voice" value="female"><span>Nữ</span></label>
+        <label><input type="radio" name="voice" value="male"><span>Nam</span></label>
+      </div>
+    </div>
+    <label class="slider">
+      <span class="label">Giọng Việt <output data-dub-volume-label></output></span>
+      <input type="range" min="0" max="100" step="1" data-dub-volume>
+    </label>
+    <label class="slider">
+      <span class="label">Tiếng gốc khi đang đọc <output data-original-volume-label></output></span>
+      <input type="range" min="0" max="100" step="1" data-original-volume>
+    </label>
+    <label class="check">
+      <input type="checkbox" data-bilingual>
+      <span>Phụ đề song ngữ (tiếng gốc + tiếng Việt)</span>
+    </label>
+  </section>
+
+  <details class="group">
+    <summary>Tùy chỉnh phụ đề</summary>
+    <label class="slider">
+      <span class="label">Cỡ chữ <output data-size-label></output></span>
+      <input type="range" min="18" max="42" step="1" data-size>
+    </label>
+    <div class="row">
+      <span class="label">Màu chữ</span>
+      <div class="swatches" data-swatches>
+        <button type="button" data-color="#ffffff" style="--c:#ffffff" aria-label="Trắng"></button>
+        <button type="button" data-color="#ffdd00" style="--c:#ffdd00" aria-label="Vàng"></button>
+        <button type="button" data-color="#7dd3fc" style="--c:#7dd3fc" aria-label="Xanh dương"></button>
+        <button type="button" data-color="#86efac" style="--c:#86efac" aria-label="Xanh lá"></button>
+        <input type="color" data-color-custom aria-label="Màu khác">
+      </div>
+    </div>
+    <label class="slider">
+      <span class="label">Độ mờ nền <output data-bg-label></output></span>
+      <input type="range" min="0" max="100" step="1" data-bg>
+    </label>
+    <div class="row">
+      <label class="label" for="fontSelect">Font chữ</label>
+      <select id="fontSelect" data-font>
+        <option value="inter">Inter</option>
+        <option value="arial">Arial</option>
+        <option value="serif">Có chân (Georgia)</option>
+        <option value="rounded">Bo tròn</option>
+      </select>
+    </div>
+    <div class="row">
+      <label class="label" for="weightSelect">Độ đậm</label>
+      <select id="weightSelect" data-weight>
+        <option value="light">Nhạt</option>
+        <option value="medium">Vừa</option>
+        <option value="bold">Đậm</option>
+      </select>
+    </div>
+    <div class="preview" aria-hidden="true">
+      <div class="preview-sub" data-preview-sub>
+        <div class="preview-original" data-preview-original>This is how subtitles will look</div>
+        <div>Phụ đề sẽ trông như thế này</div>
+      </div>
+    </div>
+    <button type="button" class="reset" data-reset>Đặt lại mặc định</button>
+  </details>
+
+  <script src="viewer-prefs.js"></script>
+  <script src="quick-dub.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
