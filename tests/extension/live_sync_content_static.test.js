@@ -3,14 +3,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const contentJs = fs.readFileSync(
-  path.join(__dirname, '../../extension/udemy-live-sync/content.js'),
-  'utf8',
-);
-const panelCss = fs.readFileSync(
-  path.join(__dirname, '../../extension/udemy-live-sync/panel.css'),
-  'utf8',
-);
+// Normalize line endings: a Windows checkout (core.autocrlf=true) turns every
+// "\n" into "\r\n", which breaks the "\n  }" body-isolation regexes and the
+// fixed-length slice windows below (seen on a clean worktree of 3156f69).
+const readSource = (relPath) =>
+  fs.readFileSync(path.join(__dirname, relPath), 'utf8').replace(/\r\n/g, '\n');
+const contentJs = readSource('../../extension/udemy-live-sync/content.js');
+const panelCss = readSource('../../extension/udemy-live-sync/panel.css');
 
 test('content script exposes a visible subtitle test control and body fallback', () => {
   assert.match(contentJs, /data-test-subtitle/);

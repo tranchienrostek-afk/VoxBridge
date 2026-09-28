@@ -40,7 +40,13 @@ dubbing from the extension".
    the tail on realigned cues in the background and gate tail TTS on it;
    it changes what the guard sees for the tail and what the translation
    cache may store (save only once the tail guard finished).
-3. Commit only when the user asks, with an explicit file list (tree has many
+3. COMMITTED 2026-09-28 as 3156f69 (+ follow-up test/docs commit) with the
+   user's approval: all app/extension/tests/docs code in one commit, because
+   main.py imports the LinkedIn/resume/artifact modules and downloader.py
+   imports coursera.py (a one-click-only commit would not import). Left
+   uncommitted on purpose: browser profiles, logs/, scratch/,
+   validation/reports/, tts_quality_events.jsonl, the two product brief .md
+   files. Historical note for the old item: commit only when the user asks, with an explicit file list (tree has many
    unrelated dirty files): `app/{quick_dub,main,cache,live_sync,ai_director}.py`,
    `extension/udemy-live-sync/{popup.html,popup.js,popup.css,quick-dub.js,
    local-fetch.js,viewer-prefs.js,background.js,content.js,sync-controller.js,

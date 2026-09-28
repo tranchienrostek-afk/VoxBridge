@@ -231,8 +231,14 @@ the FastAPI job orchestrator + static dashboard (`app/static/`) server.
 
 ## Verification baseline
 
-- **2026-09-28 (mid-video audibility):** `pytest tests -q` → **1015+
-  passed**; node suites → 118 passed. Real server: 1h video
+- **2026-09-28 (mid-video audibility, committed 3156f69):** `pytest tests -q` →
+  **1015 passed** (main tree); clean worktree of 3156f69 → 1015 passed + 1
+  env-only failure (`test_preview.py`: ffmpeg.exe is gitignored, absent in a
+  clean checkout); node suites → 118 passed (a CRLF-checkout failure in
+  `live_sync_content_static.test.js` fixed by normalizing line endings).
+  Full 1h live-sync run to completion with the new accumulator: 572/572
+  ready, 570 voiced, 570 in_audio, 0 voiced-but-silent, file 3590s; the
+  only window overlap involves an unvoiced cue (source timing). Real server: 1h video
   (zjkBMFhNj_g), prioritize 50:00 right as TTS starts → voice present in
   the served mp3 at 50:10 after 85s (checked by downloading the file and
   measuring RMS, not just the manifest flag); in-order frontier at 0:42.

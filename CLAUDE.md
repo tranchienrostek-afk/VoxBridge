@@ -745,7 +745,7 @@ Suggested implementation order:
 
 ## ffmpeg resolution
 
-Both sides look for a bundled binary first, then fall back to PATH. The root `ffmpeg.exe` (~64 MB) is committed for Windows; the Docker image installs ffmpeg via apt instead. `app/main.py` probes `ffmpeg.exe` → `ffmpeg` → PATH.
+Both sides look for a bundled binary first, then fall back to PATH. The root `ffmpeg.exe` (~64 MB) is **gitignored** (not in the repo — a clean checkout/worktree has none, so `tests/test_preview.py` fails there with "ffmpeg could not be found"; copy it in or put ffmpeg on PATH); the Docker image installs ffmpeg via apt instead. `app/main.py` probes `ffmpeg.exe` → `ffmpeg` → PATH.
 
 ## Security Configuration (CORS Relaxation)
 
