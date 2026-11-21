@@ -233,6 +233,12 @@ def get_cached_tts_cue(
             import soundfile as sf
             info = sf.info(path)
             if info.duration > 0:
+                # Đánh dấu "vừa dùng" để tts_cache_gc không xoá cache của một
+                # video đang được lồng lại hoàn toàn từ cache (không ghi file mới).
+                try:
+                    os.utime(path, None)
+                except OSError:
+                    pass
                 return path
         except Exception as e:
             print(f"[WARN] Cached cue {path} is invalid ({e}). Deleting.", flush=True)

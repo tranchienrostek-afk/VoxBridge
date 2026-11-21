@@ -44,7 +44,7 @@ def test_first_voiced_cue_is_exported_immediately():
     đang phục vụ vẫn là bản placeholder chưa chứa câu nào, xuất ngay."""
     source = inspect.getsource(main.run_live_sync_job)
     done_body = source[source.index("async def on_segment_done"):]
-    due_block = done_body[:done_body.index("if not due:")]
+    due_block = done_body[:done_body.index("if not urgent and")]
     # Theo nội dung file (đã có câu nào chưa), không theo số phiên bản: câu xong
     # đầu tiên thường KHÔNG phải câu 0, bản xuất lúc đó vẫn rỗng.
     assert 'not audio_export_state["exported_indices"]' in due_block

@@ -186,6 +186,7 @@ def test_run_live_sync_job_saves_initial_manifest_before_tts_completes(monkeypat
     output_dir = tmp_path / "output"
     monkeypatch.setattr(main, "OUTPUT_DIR", str(output_dir))
     monkeypatch.setattr(main, "FFMPEG_EXE", "ffmpeg")
+    monkeypatch.setenv("LIVE_SYNC_START_SAVE_INTERVAL_S", "0.1")
 
     sub_file = tmp_path / "sub.vtt"
     sub_file.write_text("WEBVTT\n", encoding="utf-8")
@@ -219,10 +220,17 @@ def test_run_live_sync_job_saves_initial_manifest_before_tts_completes(monkeypat
             if kwargs.get("on_segment_start"):
                 await kwargs["on_segment_start"](i)
                 if i == 1:
-                    manifest_seen_before_tts["processing_snapshot"] = _live_sync_module.load_manifest(
-                        str(output_dir),
-                        manifest_seen_before_tts["sync_id"],
-                    )
+                    # Ghi manifest "đang xử lý" giờ được gộp và chạy nền
+                    # (không chặn TTS) — chỉ cần tới đĩa trong vài giây.
+                    for _ in range(60):
+                        await asyncio.sleep(0.05)
+                        snap = _live_sync_module.load_manifest(
+                            str(output_dir),
+                            manifest_seen_before_tts["sync_id"],
+                        )
+                        if snap and snap.get("segments_processing") == [1]:
+                            break
+                    manifest_seen_before_tts["processing_snapshot"] = snap
             path = tmp_path / f"seg_{i}.wav"
             from pydub import AudioSegment
             AudioSegment.silent(duration=200, frame_rate=24000).export(path, format="wav")
@@ -952,7 +960,21 @@ def test_run_live_sync_job_persists_manifest_only_fallback_when_final_audio_expo
         jobs_store.save_job_snapshot(str(output_dir), job)
 
     run_dir = str(tmp_path / "run")
-    asyncio.run(main.run_live_sync_job(job, run_dir, _fake_progress_cb))
+    import pytest
+    Path(run_dir).mkdir()
+    recovery_file = Path(run_dir) / "fitted-cue.wav"
+    recovery_file.write_bytes(b"keep for recovery")
+    with pytest.raises(RuntimeError, match="Khong xuat duoc audio live sync cuoi"):
+        asyncio.run(main.run_live_sync_job(job, run_dir, _fake_progress_cb))
+    assert job.status != "done"
+    assert recovery_file.read_bytes() == b"keep for recovery"
+    import json
+    events_path = output_dir / "live_sync" / key.sync_id / "export_events.jsonl"
+    events = [json.loads(line) for line in events_path.read_text().splitlines()]
+    failures = [event for event in events if event["phase"] == "finalize_error"]
+    assert [event["attempt"] for event in failures] == [1, 2, 3, 4, 5]
+    assert all(event["job_id"] == job.id for event in failures)
+    assert "locked by an active reader" in failures[-1]["traceback"]
 
     final = _live_sync_module.load_manifest(str(output_dir), key.sync_id)
     assert final is not None
@@ -2062,7 +2084,13 @@ def test_run_live_sync_job_publishes_prioritized_cue_without_throttle(monkeypatc
             await on_done(1, results[1])  # throttled: 1 cue since last export
             scheduler.bump([10])
             await on_done(10, results[10])
-            manifest = _live_sync_module_top.load_manifest(str(output_dir), sync_id)
+            # Xuất chạy nền: câu ưu tiên phải vào file trong vài giây (kể cả
+            # khi lúc nó xong đang có một lượt xuất khác dở dang).
+            for _ in range(100):
+                await asyncio.sleep(0.05)
+                manifest = _live_sync_module_top.load_manifest(str(output_dir), sync_id)
+                if manifest["segments"][10]["in_audio"]:
+                    break
             seen_mid_run["in_audio"] = manifest["segments"][10]["in_audio"]
             for i in range(n_segments):
                 if i not in (0, 1, 10):
@@ -2094,3 +2122,81 @@ def test_run_live_sync_job_publishes_prioritized_cue_without_throttle(monkeypatc
     asyncio.run(main.run_live_sync_job(job, str(tmp_path / "run"), _fake_progress_cb))
 
     assert seen_mid_run["in_audio"] is True
+
+
+def test_run_live_sync_job_tts_worker_is_not_blocked_by_slow_manifest_io(monkeypatch, tmp_path):
+    """Đo thật (job 35 phút, 2026-10-12): ghi manifest mỗi câu 3,3s + xuất mp3
+    9,6s/lần nằm NGAY trong worker TTS. Nay các callback chỉ lên lịch ghi nền
+    (gộp + thưa) và trả về ngay; manifest cuối vẫn đầy đủ."""
+    import time as _time
+
+    output_dir = tmp_path / "output"
+    monkeypatch.setattr(main, "OUTPUT_DIR", str(output_dir))
+    monkeypatch.setattr(main, "FFMPEG_EXE", "ffmpeg")
+    monkeypatch.setattr("app.dub_helpers.is_live_sync_packing_enabled", lambda: False)
+    monkeypatch.setenv("PUNCT_REALIGN_LIVE_SYNC", "0")
+
+    sub_file = tmp_path / "sub.vtt"
+    sub_file.write_text("WEBVTT\n", encoding="utf-8")
+    segments = [
+        {"start": float(i * 3), "end": float(i * 3 + 1.5),
+         "text": f"Hello there this is test segment number {i} speaking now."}
+        for i in range(20)
+    ]
+
+    async def fake_download_subtitles_only(**_kwargs):
+        return str(sub_file)
+
+    async def fake_acquire_guarded_translations(_job, segs, _content_mode, ai_mode=False, run_dir=None):
+        return [f"vi {i}" for i in range(len(segs))]
+
+    real_save_manifest = _live_sync_module_top.save_manifest
+
+    def slow_save_manifest(output_dir_arg, manifest):
+        _time.sleep(0.2)  # mô phỏng ghi chậm khi CPU/GIL bị TTS chiếm
+        return real_save_manifest(output_dir_arg, manifest)
+
+    callback_seconds = []
+
+    async def fake_synthesize_tts_parallel(**kwargs):
+        from pydub import AudioSegment
+        results = []
+        for i in range(len(kwargs["segments"])):
+            t0 = _time.monotonic()
+            await kwargs["on_segment_start"](i)
+            path = tmp_path / f"seg_{i}.wav"
+            AudioSegment.silent(duration=200, frame_rate=24000).export(path, format="wav")
+            res = (i * 3000, 1500, str(path), 0, {})
+            results.append(res)
+            await kwargs["on_segment_done"](i, res)
+            callback_seconds.append(_time.monotonic() - t0)
+        return results
+
+    async def fake_warm_vieneu_pool():
+        return None
+
+    monkeypatch.setattr("app.downloader.download_subtitles_only", fake_download_subtitles_only)
+    monkeypatch.setattr("app.dub_helpers.parse_subtitle_file", lambda _p: list(segments))
+    monkeypatch.setattr(main, "acquire_guarded_translations", fake_acquire_guarded_translations)
+    monkeypatch.setattr("app.live_sync.save_manifest", slow_save_manifest)
+    monkeypatch.setattr("app.dubbing.synthesize_tts_parallel", fake_synthesize_tts_parallel)
+    monkeypatch.setattr("app.dub_helpers.warm_vieneu_pool", fake_warm_vieneu_pool)
+
+    job = main.Job(
+        "job-nonblocking-io", "https://www.youtube.com/watch?v=nonblock1",
+        source="youtube", ai_auto=True, tts_engine="edge_tts",
+    )
+
+    async def _fake_progress_cb(stage, pct, msg, meta=None):
+        job.update(stage, pct, msg, meta)
+
+    asyncio.run(main.run_live_sync_job(job, str(tmp_path / "run"), _fake_progress_cb))
+
+    # Trước đây mỗi câu phải chờ >= 0,2s ghi manifest (+ xuất mp3) ngay trong worker.
+    assert max(callback_seconds) < 0.2
+    assert job.status == "done"
+    settings = main._live_sync_settings(job)
+    key = _live_sync_module_top.build_settings_key(job.download_url, settings, source=job.source)
+    final = _live_sync_module_top.load_manifest(str(output_dir), key.sync_id)
+    assert final["segments_ready"] == 20
+    assert final["segments_processing"] == []

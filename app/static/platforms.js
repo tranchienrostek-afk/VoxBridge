@@ -109,6 +109,25 @@
             clipboardAutofill: false,
         },
         {
+            name: 'deeplearning_ai',
+            test: (v) => new RegExp(B + 'deeplearning\\.ai\\/', 'i').test(v),
+            cookieHeaderId: null,
+            latestKey: null,
+            label: 'DeepLearning.AI',
+            cookieStatus: {
+                text: 'Link DeepLearning.AI — không cần cookies, có phụ đề tiếng Anh chính thức (bỏ qua Whisper).',
+                tone: 'success',
+            },
+            // app/deeplearning_ai.py giai HLS + phu de VTT tu HTML an danh; extension
+            // co profile 'deeplearning_ai' (manifest v0.11.0) nen bat Live Sync.
+            // Preview tat cung ly do voi Coursera: app/preview.py goi yt-dlp tren
+            // URL goc (khong qua resolver) va yt-dlp khong doc duoc trang nay.
+            supportsLiveSync: true,
+            supportsPreview: false,
+            supportsCourseBatch: false,
+            clipboardAutofill: false,
+        },
+        {
             name: 'coursera',
             test: (v) => new RegExp(B + 'coursera\\.org\\/', 'i').test(v),
             cookieHeaderId: null,

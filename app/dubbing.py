@@ -288,6 +288,20 @@ async def synthesize_tts_parallel(
     mode_str = "shared-session" if is_shared else "independent-engine"
     await emit("translating", 56, f"🤖 Bắt đầu TTS: {n} câu song song ({workers} workers, mode={mode_str})")
 
+    # Giám sát tốc độ (panel 📊 trên dashboard). Chỉ lượt TTS đầy đủ; lượt
+    # re-synth (only_indices) của vòng refine không được reset số đo.
+    from app import perf_monitor
+    track_perf = only_indices is None or auto_translate
+
+    def _cue_audio_s(seg) -> float:
+        try:
+            return max(0.0, float(seg.get("end", 0.0)) - float(seg.get("start", 0.0)))
+        except (TypeError, ValueError):
+            return 0.0
+
+    if track_perf:
+        perf_monitor.tracker.note_tts_started([_cue_audio_s(s) for s in segments])
+
     if auto_translate:
         # Genuinely pipelined: each segment's own task translates THEN
         # synthesizes, so segment 0's TTS starts as soon as segment 0 is
@@ -370,6 +384,8 @@ async def synthesize_tts_parallel(
                     video_id=video_id, active_subprocesses=active_subprocesses,
                 )
             completed_count += 1
+            if track_perf:
+                perf_monitor.tracker.note_cue_done(_cue_audio_s(pending_segs[i]))
             pct = int(56 + (completed_count / n) * 29)
             if completed_count % 10 == 0 or completed_count == n:
                 await emit("translating", pct, f"Đã xử lý {completed_count}/{n} phân đoạn")
@@ -377,7 +393,12 @@ async def synthesize_tts_parallel(
 
         translate_tasks = [asyncio.create_task(translate_only(i, seg)) for i, seg in enumerate(segments)]
         finalize_tasks = [asyncio.create_task(finalize_and_synth(i, seg)) for i, seg in enumerate(segments)]
-        results = list(await asyncio.gather(*finalize_tasks))
+        try:
+            results = list(await asyncio.gather(*finalize_tasks))
+        finally:
+            # Kể cả khi hủy/lỗi: job dở không được tính mãi là "đang TTS".
+            if track_perf:
+                perf_monitor.tracker.note_tts_finished()
         await asyncio.gather(*translate_tasks)  # surface any dangling exception
         if translations_out is not None:
             translations_out[:] = translations_auto
@@ -449,6 +470,8 @@ async def synthesize_tts_parallel(
                 out[i] = res
                 scheduler.mark_done(i)
                 completed_count += 1
+                if track_perf:
+                    perf_monitor.tracker.note_cue_done(_cue_audio_s(seg))
                 pct = int(56 + (completed_count / denom) * 29)
                 if completed_count % 10 == 0 or completed_count == denom:
                     await emit("translating", pct, f"Đã xử lý {completed_count}/{denom} phân đoạn")
@@ -466,6 +489,8 @@ async def synthesize_tts_parallel(
         finally:
             if scheduler_key:
                 unregister_scheduler(scheduler_key)
+            if track_perf:
+                perf_monitor.tracker.note_tts_finished()
         return out
 
 
@@ -885,6 +910,8 @@ async def dub_video(
                 translations, ai_cfg = None, {}
             # Áp cấu hình AI lên biến cục bộ (fail-open: field thiếu → giữ mặc định)
             if ai_cfg:
+                from app.ai_director import apply_user_voice_locks
+                ai_cfg = apply_user_voice_locks(ai_cfg, user_clone=clone_voice)
                 if ai_cfg.get("tts_engine"):
                     tts_engine = ai_cfg["tts_engine"]
                 if ai_cfg.get("voice") is not None:

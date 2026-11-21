@@ -469,3 +469,94 @@ test('controller never plays audio past the end of a still-growing track', async
   await controller.handleSeek();
   assert.equal(audio.playCalls, 1);
 });
+
+test('small drift is corrected by nudging audio rate, not by seeking (no audible skip)', async () => {
+  const video = fakeMedia();
+  const audio = fakeMedia();
+  const controller = createSyncController({ video, audio, driftThreshold: 0.3 });
+  video.paused = false;
+  video.currentTime = 100;
+  audio.currentTime = 100.6; // audio 0.6s ahead
+  await controller.correctDrift();
+  assert.equal(audio.currentTime, 100.6, 'must not seek for a small drift');
+  assert.ok(audio.playbackRate < 1, 'audio ahead -> slows down');
+
+  audio.currentTime = 99.5; // 0.5s behind
+  await controller.correctDrift();
+  assert.equal(audio.currentTime, 99.5);
+  assert.ok(audio.playbackRate > 1, 'audio behind -> speeds up');
+
+  audio.currentTime = 100.1; // back within threshold
+  await controller.correctDrift();
+  assert.equal(audio.playbackRate, 1);
+});
+
+test('large drift still hard-seeks and resets the rate', async () => {
+  const video = fakeMedia();
+  const audio = fakeMedia();
+  const controller = createSyncController({ video, audio, driftThreshold: 0.3 });
+  video.paused = false;
+  video.playbackRate = 1.25;
+  video.currentTime = 50;
+  audio.currentTime = 52.5;
+  await controller.correctDrift();
+  assert.equal(audio.currentTime, 50);
+  assert.equal(audio.playbackRate, 1.25);
+});
+
+test("'playing' after a rebuffer does not reseek an audio that is already in sync", async () => {
+  const video = fakeMedia();
+  const audio = fakeMedia();
+  const controller = createSyncController({ video, audio, driftThreshold: 0.3 });
+  video.paused = false;
+  video.currentTime = 40;
+  audio.currentTime = 40.1;
+  await controller.handlePlay();
+  assert.equal(audio.currentTime, 40.1);
+});
+
+
+test('video buffering pauses narration instead of letting it run ahead', async () => {
+  const video = fakeMedia();
+  const audio = fakeMedia();
+  const controller = createSyncController({ video, audio, driftThreshold: 0.3 });
+  video.paused = false;
+  video.currentTime = 100;
+  video.readyState = 2; // HAVE_CURRENT_DATA: picture frozen on a frame
+  audio.paused = false;
+  audio.currentTime = 100.1;
+  await controller.correctDrift();
+  assert.equal(audio.paused, true, 'narration must stop while the picture is frozen');
+  assert.equal(audio.currentTime, 100.1, 'must not seek while buffering');
+});
+
+test("resuming after a rebuffer does not rewind narration for a sub-second drift", async () => {
+  const video = fakeMedia();
+  const audio = fakeMedia();
+  const controller = createSyncController({ video, audio, driftThreshold: 0.3 });
+  video.paused = false;
+  video.readyState = 4;
+  video.currentTime = 100;
+  audio.currentTime = 100.6; // 0.6s ahead after the stall
+  await controller.handlePlay();
+  assert.equal(audio.currentTime, 100.6, 'no backward seek under hardSeekThreshold');
+});
+
+test('sustained nudge keeps its direction until drift is nearly gone (no rate flapping)', async () => {
+  const video = fakeMedia();
+  const audio = fakeMedia();
+  const controller = createSyncController({ video, audio, driftThreshold: 0.3 });
+  video.paused = false;
+  video.currentTime = 100;
+  audio.currentTime = 100.6;
+  await controller.correctDrift();
+  assert.ok(audio.playbackRate < 1);
+
+  audio.currentTime = 100.2; // inside the band, above half the threshold
+  await controller.correctDrift();
+  assert.ok(audio.playbackRate < 1, 'still correcting, must not snap back to 1');
+
+  audio.currentTime = 100.1;
+  await controller.correctDrift();
+  assert.equal(audio.playbackRate, 1, 'correction ends once nearly in sync');
+});

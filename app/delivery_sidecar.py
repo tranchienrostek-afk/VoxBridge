@@ -41,12 +41,17 @@ app = FastAPI(title="Live Sync Delivery Sidecar", version="1.0.0")
 
 # Kept in lockstep with app.main's CORS config — the extension performs the
 # same cross-origin fetches against this port.
-_cors_origins = ["http://127.0.0.1", "http://localhost"]
+_main_port = os.environ.get("LIVE_SYNC_MAIN_PORT", "8899")
+# + dashboard của server chính (khác cổng = khác origin) để panel 📊 đọc /api/perf.
+_cors_origins = [
+    "http://127.0.0.1", "http://localhost",
+    f"http://127.0.0.1:{_main_port}", f"http://localhost:{_main_port}",
+]
 _cors_origin_regex = (
     r"(chrome-extension://.*|https://.*\.udemy\.com|https://(.*\.)?youtube\.com"
     r"|https://(.*\.)?facebook\.com|https://(.*\.)?x\.com|https://(.*\.)?twitter\.com"
     r"|https://(.*\.)?instagram\.com|https://(.*\.)?linkedin\.com"
-    r"|https://(.*\.)?coursera\.org)"
+    r"|https://(.*\.)?coursera\.org|https://(.*\.)?deeplearning\.ai)"
 )
 if os.getenv("LIVE_SYNC_ANY_ORIGIN") == "1":
     _cors_origins = ["*"]
@@ -75,6 +80,22 @@ def _apply_no_cache(response: Response) -> None:
 @app.get("/healthz")
 async def healthz() -> dict:
     return {"ok": True, "role": "live-sync-delivery-sidecar"}
+
+
+@app.get("/api/perf/{job_id}")
+async def job_perf(job_id: str) -> Response:
+    """Snapshot số đo do server chính ghi mỗi 2s (app.perf_monitor) — phục vụ
+    từ đây vì cổng chính trả lời trễ nhiều giây khi đang TTS."""
+    from app.perf_monitor import perf_file_path
+
+    path = perf_file_path(OUTPUT_DIR, job_id)
+    if path is None or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="No perf snapshot")
+    with open(path, encoding="utf-8") as fh:
+        body = fh.read()
+    response = Response(content=body, media_type="application/json")
+    _apply_no_cache(response)
+    return response
 
 
 @app.get("/api/live-sync/resolve")

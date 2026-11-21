@@ -262,3 +262,77 @@ def test_parsed_vtt_is_consumable_by_pipeline(tmp_path):
     assert segs[0]["start"] == 0.0
     assert round(segs[0]["end"], 2) == 7.86
     assert "Hello and welcome" in segs[0]["text"]
+
+
+# --- Loi mang thoang qua (2026-10-12) ----------------------------------------
+# Mot job live sync bai "Bob Metcalfe" roi vao "Khong tai duoc phu de tu dong"
+# sau 10s, trong khi cung URL do goi lai ngay sau van tra phu de binh thuong.
+# _get_bytes phai thu lai loi tam thoi thay vi de 1 lan hong day job sang
+# Whisper/bang chon phu de.
+
+import io
+import urllib.error
+
+from app import coursera as coursera_mod
+
+
+class _FakeResp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _FlakyOpener:
+    def __init__(self, outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = 0
+
+    def open(self, req, timeout=None):
+        self.calls += 1
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return _FakeResp(outcome)
+
+
+def _http_error(code):
+    return urllib.error.HTTPError("https://x", code, "err", {}, io.BytesIO(b"busy"))
+
+
+@pytest.mark.parametrize(
+    "transient",
+    [
+        urllib.error.URLError("connection reset"),
+        TimeoutError("timed out"),
+        ConnectionResetError("reset by peer"),
+        _http_error(503),
+        _http_error(429),
+    ],
+)
+def test_get_bytes_retries_transient_failure(transient):
+    opener = _FlakyOpener([transient, b"WEBVTT ok"])
+    with patch("app.coursera._build_opener", return_value=opener), \
+         patch("app.coursera._sleep") as fake_sleep:
+        assert coursera_mod._get_bytes("https://x") == b"WEBVTT ok"
+    assert opener.calls == 2
+    assert fake_sleep.called
+
+
+def test_get_bytes_does_not_retry_permanent_http_error():
+    opener = _FlakyOpener([_http_error(404), b"never"])
+    with patch("app.coursera._build_opener", return_value=opener), \
+         patch("app.coursera._sleep"):
+        with pytest.raises(CourseraError, match="404"):
+            coursera_mod._get_bytes("https://x")
+    assert opener.calls == 1
+
+
+def test_get_bytes_gives_up_after_retry_budget_as_coursera_error():
+    opener = _FlakyOpener([TimeoutError("t")] * 10)
+    with patch("app.coursera._build_opener", return_value=opener), \
+         patch("app.coursera._sleep"):
+        with pytest.raises(CourseraError):
+            coursera_mod._get_bytes("https://x")
+    assert opener.calls == coursera_mod._MAX_ATTEMPTS

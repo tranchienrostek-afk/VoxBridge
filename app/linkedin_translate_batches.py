@@ -161,6 +161,7 @@ def set_lecture_status(
             if status != "running":
                 lecture["current_stage"] = None
                 lecture["current_message"] = None
+                lecture["current_progress"] = None
             break
     else:
         raise ValueError(f"Lecture {lecture_id} not found in course {course_id}")
@@ -181,6 +182,7 @@ def mark_lecture_running(output_dir: str, course_id: str, lecture_id: str) -> di
             lecture["error"] = None
             lecture["current_stage"] = "starting"
             lecture["current_message"] = "Dang bat dau xu ly..."
+            lecture["current_progress"] = 0.0
             lecture["updated_at"] = datetime.now().isoformat()
             break
     else:
@@ -197,9 +199,13 @@ def set_lecture_progress(
     lecture_id: str,
     stage: str,
     message: str,
+    progress: Optional[float] = None,
 ) -> Optional[dict]:
     """Persist a live progress update. Silently ignores unknown course/lecture
-    ids — progress callbacks must never crash the batch loop."""
+    ids — progress callbacks must never crash the batch loop.
+
+    `progress` (0-100, the job's own pct) lets the dashboard draw a per-video
+    bar; None keeps the previous value."""
     state = load_translate_batch(output_dir, course_id)
     if state is None:
         return None
@@ -209,6 +215,8 @@ def set_lecture_progress(
             if lecture.get("status") not in ("done", "error"):
                 lecture["current_stage"] = stage
                 lecture["current_message"] = message
+                if isinstance(progress, (int, float)):
+                    lecture["current_progress"] = max(0.0, min(100.0, float(progress)))
                 lecture["updated_at"] = datetime.now().isoformat()
                 save_translate_batch(output_dir, state)
             return state
@@ -240,6 +248,23 @@ def set_lecture_translation(
     return state
 
 
+def lecture_match_key(url: str) -> str:
+    """Khóa so khớp "cùng một video": id video của nguồn khi nguồn có bộ tách
+    id (YouTube/Facebook giữ id trong query `?v=` — bỏ query sẽ làm mọi video
+    trùng nhau), nếu không thì scheme+host+path (bỏ query tracking)."""
+    from app.progress import sanitize_url_for_display
+    from app.sources import resolve_profile
+
+    try:
+        profile = resolve_profile(url)
+        video_id = profile.extract_id(url) if profile.name not in ("generic", "local") else None
+    except Exception:
+        video_id = None
+    if video_id:
+        return f"{profile.name}:{video_id}"
+    return sanitize_url_for_display(url)
+
+
 def find_imported_lecture_translation(output_dir: str, url: str) -> Optional[dict]:
     """Find an already-imported per-lecture translation for ``url`` from ANY
     whole-course translate batch, matching on scheme+host+path (query
@@ -257,9 +282,7 @@ def find_imported_lecture_translation(output_dir: str, url: str) -> Optional[dic
     ``None`` if no course/lecture matches or that lecture has no imported
     translation yet.
     """
-    from app.progress import sanitize_url_for_display
-
-    target = sanitize_url_for_display(url or "")
+    target = lecture_match_key(url or "")
     if not target:
         return None
 
@@ -271,7 +294,7 @@ def find_imported_lecture_translation(output_dir: str, url: str) -> Optional[dic
         for lecture in state.get("lectures", []):
             if not lecture.get("translation_text"):
                 continue
-            if sanitize_url_for_display(lecture.get("url") or "") == target:
+            if lecture_match_key(lecture.get("url") or "") == target:
                 return lecture
     return None
 

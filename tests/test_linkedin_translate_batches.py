@@ -147,6 +147,27 @@ def test_set_lecture_progress_ignored_once_lecture_finished(tmp_path):
     assert lec["current_message"] is None
 
 
+def test_set_lecture_progress_persists_clamped_pct_and_clears_when_finished(tmp_path):
+    output_dir = str(tmp_path / "output")
+    state = batches.new_translate_batch_state(
+        course_id="1", course_url="u", course_title="X", cookie_ref=None,
+        settings=_settings(), lectures=[_lecture("100", 1, 1, 1)], total_segments=1,
+    )
+    batches.save_translate_batch(output_dir, state)
+    assert batches.mark_lecture_running(output_dir, "1", "100")["lectures"][0]["current_progress"] == 0.0
+
+    batches.set_lecture_progress(output_dir, "1", "100", "dubbing", "Dang long tieng...", 42)
+    assert batches.load_translate_batch(output_dir, "1")["lectures"][0]["current_progress"] == 42.0
+    # pct None (callback không gửi %) giữ giá trị cũ; pct vượt khung bị kẹp
+    batches.set_lecture_progress(output_dir, "1", "100", "dubbing", "...")
+    assert batches.load_translate_batch(output_dir, "1")["lectures"][0]["current_progress"] == 42.0
+    batches.set_lecture_progress(output_dir, "1", "100", "dubbing", "...", 250)
+    assert batches.load_translate_batch(output_dir, "1")["lectures"][0]["current_progress"] == 100.0
+
+    batches.set_lecture_status(output_dir, "1", "100", "done", sync_id="lil_100_abc")
+    assert batches.load_translate_batch(output_dir, "1")["lectures"][0]["current_progress"] is None
+
+
 def test_set_lecture_translation_persists_local_numbered_text(tmp_path):
     output_dir = str(tmp_path / "output")
     state = batches.new_translate_batch_state(

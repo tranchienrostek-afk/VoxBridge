@@ -151,6 +151,14 @@
     const monitorMs = Number.isFinite(Number(options.monitorMs))
       ? Number(options.monitorMs)
       : 750;
+    // Lệch nhỏ (driftThreshold..hardSeekThreshold) được kéo về bằng cách cho
+    // audio chạy nhanh/chậm NUDGE_RATE thay vì tua: mỗi lần tua một mp3 dài là
+    // một lần vấp tiếng nghe rõ ("xem cứ bị giật, nghe mp3 riêng thì không").
+    // Chrome giữ cao độ khi đổi playbackRate (preservesPitch mặc định bật).
+    const hardSeekThreshold = Number.isFinite(Number(options.hardSeekThreshold))
+      ? Number(options.hardSeekThreshold)
+      : Math.max(1.0, driftThreshold);
+    const NUDGE_RATE = 0.04;
     const intervals = {
       set: options.setInterval || (typeof setInterval !== 'undefined' ? setInterval.bind(globalThis) : null),
       clear: options.clearInterval || (typeof clearInterval !== 'undefined' ? clearInterval.bind(globalThis) : null),
@@ -168,6 +176,9 @@
     // auto-resume once ready" from the viewer pausing on their own, which
     // must never be overridden.
     let autoPausedVideo = false;
+    // Đang nudge tốc độ để bắt kịp; giữ hướng nudge tới khi lệch xuống dưới
+    // nửa ngưỡng, tránh đổi playbackRate liên tục quanh ngưỡng.
+    let nudging = false;
 
     function targetTime() {
       return Math.max(0, (Number(video.currentTime) || 0) + offsetSeconds);
@@ -189,6 +200,19 @@
 
     function setAudioToTarget() {
       audio.currentTime = targetTime();
+    }
+
+    // Hình không còn dữ liệu để chạy tiếp (đang khựng vì buffer). Dùng cả event
+    // 'waiting'/'stalled' lẫn readyState để bắt cả player dùng MSE.
+    function videoWaitingForData() {
+      if (video.paused || video.ended) return false;
+      const ready = Number(video.readyState);
+      return Number.isFinite(ready) && ready > 0 && ready < 3;
+    }
+
+    function pauseAudioForBuffer() {
+      if (!audio.pause) return;
+      if (!audio.paused) audio.pause();
     }
 
     function isSpeakingAt(timeSeconds) {
@@ -221,6 +245,7 @@
 
     function handleRateChange() {
       audio.playbackRate = Number(video.playbackRate) || 1;
+      nudging = false;
     }
 
     // Trong luc server con dang doc, file audio chi dai toi "bien" da doc
@@ -257,12 +282,18 @@
         return;
       }
       autoPausedVideo = false;
-      setAudioToTarget();
+      // 'playing' cũng bắn sau MỖI lần video tải chậm rồi chạy lại — chỉ tua
+      // audio khi thật sự lệch nhiều, không tua vô điều kiện (mỗi lần tua =
+      // vấp tiếng). Lệch nhỏ để correctDrift nudge tốc độ, không nghe thấy.
+      if (Math.abs((Number(audio.currentTime) || 0) - targetTime()) > hardSeekThreshold) {
+        setAudioToTarget();
+      }
       updateOriginalVolume();
       await ensureAudioPlaying();
     }
 
     function handlePause() {
+      nudging = false;
       if (audio.pause) {
         audio.pause();
       }
@@ -301,11 +332,29 @@
         // fire handlePlay and resync+resume audio — nothing else to do here.
         return;
       }
-      const drift = Math.abs((Number(audio.currentTime) || 0) - targetTime());
-      if (drift > driftThreshold) {
-        setAudioToTarget();
+      if (videoWaitingForData()) {
+        // Hình đang khựng vì buffer: giữ tiếng đúng mốc, không nudge/seek.
+        pauseAudioForBuffer();
+        updateOriginalVolume();
+        return;
       }
-      handleRateChange();
+      const signedDrift = (Number(audio.currentTime) || 0) - targetTime();
+      const drift = Math.abs(signedDrift);
+      const baseRate = Number(video.playbackRate) || 1;
+      if (drift > hardSeekThreshold) {
+        setAudioToTarget();
+        audio.playbackRate = baseRate;
+        nudging = false;
+      } else if (drift > driftThreshold) {
+        // audio đi trước → chậm lại một chút; đi sau → nhanh lên một chút.
+        audio.playbackRate = baseRate * (signedDrift > 0 ? 1 - NUDGE_RATE : 1 + NUDGE_RATE);
+        nudging = true;
+      } else if (nudging && drift > driftThreshold * 0.5) {
+        // Giữ hướng nudge hiện tại (xem chú thích ở khai báo `nudging`).
+      } else {
+        audio.playbackRate = baseRate;
+        nudging = false;
+      }
       updateOriginalVolume();
       await ensureAudioPlaying();
     }
@@ -339,6 +388,7 @@
       video.addEventListener('seeking', handleSeek);
       video.addEventListener('seeked', handleSeek);
       video.addEventListener('waiting', correctDrift);
+      video.addEventListener('stalled', correctDrift);
       video.addEventListener('canplay', correctDrift);
       video.addEventListener('ratechange', handleRateChange);
       video.addEventListener('timeupdate', correctDrift);
@@ -354,6 +404,7 @@
       video.removeEventListener('seeking', handleSeek);
       video.removeEventListener('seeked', handleSeek);
       video.removeEventListener('waiting', correctDrift);
+      video.removeEventListener('stalled', correctDrift);
       video.removeEventListener('canplay', correctDrift);
       video.removeEventListener('ratechange', handleRateChange);
       video.removeEventListener('timeupdate', correctDrift);
@@ -393,8 +444,38 @@
     };
   }
 
+  // Khi server con dang doc, file audio duoc xuat lai lien tuc. Thay file
+  // dang phat (src moi + load()) cat tieng mot nhip — nghe "giat" neu roi
+  // vao giua cau. Chi thay khi: audio dang dung, dang o khoang lang giua hai
+  // cau, cau sap toi CHI co trong file moi (cho them thi video bi chan), hoac
+  // da cho qua lau.
+  function shouldSwapAudioNow(options) {
+    const opts = options || {};
+    if (opts.audioPaused) return true;
+    const t = Number(opts.targetTime) || 0;
+    const guardSeconds = Number.isFinite(opts.gapSeconds) ? opts.gapSeconds : 0.35;
+    const needSeconds = Number.isFinite(opts.needSeconds) ? opts.needSeconds : 2;
+    const maxWaitMs = Number.isFinite(opts.maxWaitMs) ? opts.maxWaitMs : 15000;
+    const loadedHas = typeof opts.loadedHas === 'function' ? opts.loadedHas : () => true;
+    const pendingHas = typeof opts.pendingHas === 'function' ? opts.pendingHas : () => false;
+    const segments = Array.isArray(opts.segments) ? opts.segments : [];
+    let speakingSoon = false;
+    let neededSoon = false;
+    segments.forEach((segment, index) => {
+      if (!segment || segment.voiced === false) return;
+      const start = Number(segment.start);
+      const end = Number(segment.end);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= t) return;
+      if (start < t + guardSeconds) speakingSoon = true;
+      if (start < t + needSeconds && !loadedHas(index) && pendingHas(index)) neededSoon = true;
+    });
+    if (neededSoon || !speakingSoon) return true;
+    return (Number(opts.waitedMs) || 0) >= maxWaitMs;
+  }
+
   return {
     createSyncController,
+    shouldSwapAudioNow,
     findActiveSubtitle,
     findActiveSubtitleCue,
     findActiveSlide,

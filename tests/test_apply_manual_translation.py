@@ -81,6 +81,31 @@ def test_accepts_prepack_numbering_and_joins_via_packed_from():
     ]
 
 
+def test_few_extra_lines_beyond_packed_count_keep_packed_numbering():
+    """Regression (job 7713cbd1, 2026-11-03): export had 638 packed cues over
+    1495 original captions; the pasted translation had 641 lines (3 extra,
+    e.g. an AI that split a line). The old rule "max line > packed count =>
+    prepack numbering" flipped to 1495-line numbering, mapped the 641 packed
+    translations onto the WRONG original captions and Google-filled 854
+    lines. A paste whose size is close to the packed count is packed."""
+    packed_count, prepack_count = 638, 1495
+    segments_prepack = [{"text": f"Caption {j}."} for j in range(prepack_count)]
+    segments_en = [
+        {"idx": i + 1, "text": f"Cue {i}.", "packed_from": [i]} for i in range(packed_count)
+    ]
+    job = _make_translation_job("j8", segments_en, segments_prepack)
+    text = "\n".join(f"[{n}] Cau {n}." for n in range(1, 642))
+
+    result = dub_helpers.apply_manual_translation(job, text)
+
+    assert result["ok"] is True
+    assert result["used_prepack_numbering"] is False
+    assert result["missing"] == 0
+    assert job.transcript_vi[0] == "Cau 1."
+    assert job.transcript_vi[-1] == "Cau 638."
+    assert len(job.transcript_vi) == packed_count
+
+
 def test_missing_lines_defer_fill_and_still_set_resume_event():
     segments_en = [{"idx": i + 1, "text": f"Sentence {i}."} for i in range(5)]
     job = _make_translation_job("j6", segments_en)

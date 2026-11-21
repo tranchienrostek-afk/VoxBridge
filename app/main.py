@@ -131,7 +131,7 @@ cors_origin_regex = (
     r"(chrome-extension://.*|https://.*\.udemy\.com|https://(.*\.)?youtube\.com"
     r"|https://(.*\.)?facebook\.com|https://(.*\.)?x\.com|https://(.*\.)?twitter\.com"
     r"|https://(.*\.)?instagram\.com|https://(.*\.)?linkedin\.com"
-    r"|https://(.*\.)?coursera\.org)"
+    r"|https://(.*\.)?coursera\.org|https://(.*\.)?deeplearning\.ai)"
 )
 
 if os.getenv("LIVE_SYNC_ANY_ORIGIN") == "1":
@@ -234,9 +234,17 @@ def _spawn_delivery_sidecar() -> None:
         return
     if "PYTEST_CURRENT_TEST" in os.environ:
         return  # tests exercise the sidecar app directly, never as a child process
+    if _sidecar_alive():
+        # Sidecar cua lan chay truoc van song (server bi tat cung, con mo coi):
+        # dung lai no — spawn them chi lam process moi chet vi trung cong.
+        print(f"[INFO] Delivery sidecar da chay san o :{LIVE_SYNC_SIDECAR_PORT} — dung lai.", flush=True)
+        return
     try:
         env = dict(os.environ)
         env["OUTPUT_DIR"] = os.path.abspath(OUTPUT_DIR)
+        # stderr ra file: truoc day DEVNULL nen sidecar chet (2026-10-17) khong de lai dau vet.
+        os.makedirs("logs", exist_ok=True)
+        log = open(os.path.join("logs", "delivery_sidecar.log"), "ab")
         _sidecar_process = subprocess.Popen(
             [
                 sys.executable, "-m", "uvicorn", "app.delivery_sidecar:app",
@@ -245,8 +253,9 @@ def _spawn_delivery_sidecar() -> None:
             ],
             env=env,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=log,
         )
+        log.close()  # process con giu handle rieng
         print(
             f"[INFO] Delivery sidecar: http://127.0.0.1:{LIVE_SYNC_SIDECAR_PORT} "
             f"(manifest/audio cho extension, mien nhiem voi tai TTS)",
@@ -255,6 +264,63 @@ def _spawn_delivery_sidecar() -> None:
     except Exception as e:
         _sidecar_process = None
         print(f"[WARN] Khong khoi dong duoc delivery sidecar: {e} — extension se dung port chinh.", flush=True)
+
+
+SIDECAR_WATCHDOG_S = 30
+SIDECAR_MAX_RESPAWNS = 10
+
+
+def _sidecar_alive(timeout: float = 1.0) -> bool:
+    """Co sidecar CUA TA tra loi o cong sidecar khong (khong nham voi app khac)."""
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{LIVE_SYNC_SIDECAR_PORT}/healthz", timeout=timeout) as resp:
+            return json.loads(resp.read() or b"{}").get("role") == "live-sync-delivery-sidecar"
+    except Exception:
+        return False
+
+
+async def _sidecar_watchdog() -> None:
+    """Sidecar chet thi extension roi ve cong chinh — van chay nhung bi TTS lam
+    tre (lag 7s do that). Kiem tra dinh ky, chet thi bat lai (co tran so lan)."""
+    respawns = 0
+    loop = asyncio.get_running_loop()
+    while respawns < SIDECAR_MAX_RESPAWNS:
+        await asyncio.sleep(SIDECAR_WATCHDOG_S)
+        if await loop.run_in_executor(None, _sidecar_alive):
+            continue
+        code = _sidecar_process.poll() if _sidecar_process is not None else None
+        print(f"[WARN] Delivery sidecar khong tra loi (exit={code}) — bat lai, xem logs/delivery_sidecar.log", flush=True)
+        respawns += 1
+        await loop.run_in_executor(None, _spawn_delivery_sidecar)
+
+
+TTS_CACHE_GC_FIRST_DELAY_S = 600       # đợi server ổn định (VieNeu đang nạp) rồi mới quét
+TTS_CACHE_GC_INTERVAL_S = 6 * 3600
+
+
+def _active_job_urls() -> list[str]:
+    return [j.download_url for j in list(jobs.values())
+            if j.status not in _TERMINAL_JOB_STATUSES and getattr(j, "download_url", None)]
+
+
+async def _tts_cache_gc_loop() -> None:
+    """Tự dọn downloads/_cache/tts (xem app/tts_cache_gc.py). Lỗi không bao giờ
+    làm chết vòng lặp — lần sau quét lại."""
+    from app import tts_cache_gc
+
+    await asyncio.sleep(TTS_CACHE_GC_FIRST_DELAY_S)
+    while True:
+        try:
+            result = await asyncio.to_thread(
+                tts_cache_gc.sweep, DOWNLOADS_DIR, OUTPUT_DIR, _active_job_urls())
+            if result.removed:
+                print(f"[CACHE] Dọn cache giọng: xoá {result.removed} video, "
+                      f"giải phóng {result.freed_bytes / 1e9:.2f} GB, còn {result.kept_bytes / 1e9:.2f} GB", flush=True)
+        except Exception as exc:
+            print(f"[WARN] Dọn cache giọng lỗi: {exc}", flush=True)
+        await asyncio.sleep(TTS_CACHE_GC_INTERVAL_S)
 
 
 @app.on_event("startup")
@@ -268,7 +334,14 @@ async def _start_loop_lag_heartbeat() -> None:
     if os.environ.get("LIVE_SYNC_GIL_SWITCH", "1").strip() != "0":
         sys.setswitchinterval(0.001)
     asyncio.create_task(_loop_lag_heartbeat())
+    if "pytest" not in sys.modules:
+        from app import perf_monitor
+        perf_monitor.start(OUTPUT_DIR, lambda: loop_lag_stats["last_ms"])
     _spawn_delivery_sidecar()
+    if os.environ.get("LIVE_SYNC_SIDECAR", "1").strip() != "0" and "pytest" not in sys.modules:
+        asyncio.create_task(_sidecar_watchdog())
+    if "pytest" not in sys.modules:
+        asyncio.create_task(_tts_cache_gc_loop())
     if _should_prewarm_vieneu():
         asyncio.get_running_loop().run_in_executor(None, _prewarm_vieneu_engine)
 
@@ -359,9 +432,29 @@ app.include_router(_linkedin_course_router)
 
 from app.routes_linkedin_translate import router as _linkedin_translate_router  # noqa: E402
 app.include_router(_linkedin_translate_router)
+from app.routes_translate_list import router as _translate_list_router  # noqa: E402
+app.include_router(_translate_list_router)
 
 from app.routes_live_sync_artifacts import router as _live_sync_artifacts_router  # noqa: E402
 app.include_router(_live_sync_artifacts_router)
+
+from app.routes_youtube import router as _youtube_router  # noqa: E402
+app.include_router(_youtube_router)
+
+from app.routes_sketchnote import router as _sketchnote_router  # noqa: E402
+app.include_router(_sketchnote_router)
+
+from app.routes_batch_youtube import router as _batch_youtube_router  # noqa: E402
+app.include_router(_batch_youtube_router)
+
+from app.routes_highlight import router as _highlight_router  # noqa: E402
+app.include_router(_highlight_router)
+
+from app.routes_reading import router as _reading_router  # noqa: E402
+app.include_router(_reading_router)
+
+from app.routes_text_translate import router as _text_translate_router  # noqa: E402
+app.include_router(_text_translate_router)
 
 
 class Job:
@@ -401,6 +494,8 @@ class Job:
         self.create_presentation = create_presentation
         self.presentation_filename: Optional[str] = None
         self.combined_filename: Optional[str] = None
+        self.youtube_video_id: Optional[str] = None
+        self.youtube_url: Optional[str] = None
         self.cookies_file = cookies_file
         self.browser_name = browser_name
         self.user_agent = user_agent
@@ -502,6 +597,18 @@ class Job:
         self._event.set()
         self._event.clear()
 
+    def _live_eta_seconds(self) -> Optional[int]:
+        """Đang TTS → ETA theo tốc độ TTS thật (perf_monitor); ngoài ra giữ
+        ETA cũ. ETA cũ ngoại suy từ % tiến độ — % đó gồm cả lúc chờ dán bản
+        dịch nên báo "4-5 phút" khi thực tế còn ~25 phút."""
+        if self.status in ("done", "error", "cancelled"):
+            return self.eta_seconds
+        from app import perf_monitor
+        tts_eta = perf_monitor.tracker.job_eta_s(self.id)
+        if tts_eta is not None:
+            return int(round(tts_eta))
+        return self.eta_seconds
+
     def to_dict(self):
         d = {
             "id": self.id,
@@ -513,8 +620,8 @@ class Job:
             "message": self.message,
             "created_at": self.created_at,
             "elapsed_seconds": self.elapsed_seconds,
-            "eta_seconds": self.eta_seconds,
-            "eta_label": format_duration_vi(self.eta_seconds),
+            "eta_seconds": self._live_eta_seconds(),
+            "eta_label": format_duration_vi(self._live_eta_seconds()),
             "metrics": self.metrics,
             "output_file": self.video_filename,
             "subtitle_file": self.subtitle_filename or self.metrics.get("srt_file"),
@@ -522,6 +629,8 @@ class Job:
             "subtitle_styled_video_file": self.subtitle_styled_video_filename or self.metrics.get("styled_video_file"),
             "presentation_file": self.presentation_filename or self.metrics.get("presentation_file"),
             "combined_file": self.combined_filename or self.metrics.get("combined_file"),
+            "youtube_video_id": self.youtube_video_id,
+            "youtube_url": self.youtube_url,
             "error": self.error,
             "logs": self.logs,
             "multi_voice_cast": self.multi_voice_cast,
@@ -906,6 +1015,9 @@ async def _resolve_subtitle_gap(job: Job, progress_cb, job_download_dir: str) ->
 
 async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
     """Build or reuse a persistent narration track for the Udemy, YouTube, or Facebook browser companion."""
+    from app import perf_monitor
+    # Job con của lô dịch gọi thẳng hàm này (không qua run_job) — tự gắn id.
+    perf_monitor.CURRENT_JOB.set(job.id)
     from app import live_sync as _live_sync
     from app.downloader import download_subtitles_only
     from app.dub_helpers import (
@@ -1121,11 +1233,12 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
             # sang bai, hoac nguoi dung bam nut tao live sync chinh cho URL nay
             # thu cong) -> tu dong ap dung ngay, KHONG bat nguoi dung dan lai
             # ban dich cho rieng 1 video nay nua.
-            if job.source == "linkedin_learning":
-                from app.linkedin_translate_batches import find_imported_lecture_translation
-                lecture_match = find_imported_lecture_translation(OUTPUT_DIR, job.download_url)
-                if lecture_match and lecture_match.get("segment_count") == len(segments):
-                    apply_manual_translation(job, lecture_match["translation_text"])
+            # Mọi nguồn, không chỉ LinkedIn: lô "dịch theo danh sách link"
+            # (Coursera/YouTube/Udemy...) dùng chung kho bản dịch này.
+            from app.linkedin_translate_batches import find_imported_lecture_translation
+            lecture_match = find_imported_lecture_translation(OUTPUT_DIR, job.download_url)
+            if lecture_match and lecture_match.get("segment_count") == len(segments):
+                apply_manual_translation(job, lecture_match["translation_text"])
 
             # Chạy lại một bản dở dang: bản dịch của MỌI cue đã nằm sẵn trong
             # manifest cũ (thực tế gặp: 1977/1977 cue đã dịch, chỉ 228 kịp TTS).
@@ -1173,6 +1286,13 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
         # một video) là lý do resume tự động luôn thất bại trước bản vá này.
         packed_segment_count = len(segments)
         packed_translations = list(translations)
+        # Đo "có bản dịch → TTS xong": mốc 0 ở đây, in [TIMING-LS] ở từng chặng
+        # + tổng thời gian ghi manifest/xuất mp3 (chạy chen với TTS).
+        ls_t0 = time.monotonic()
+        ls_io = {"export_s": 0.0, "export_n": 0, "start_save_s": 0.0, "start_save_n": 0}
+
+        def _ls_mark(stage: str) -> None:
+            print(f"[TIMING-LS] {job.id} {stage}: {time.monotonic() - ls_t0:.1f}s", flush=True)
 
         from app.dub_helpers import is_live_sync_punct_realign_enabled, realign_segments_by_punctuation
         if is_live_sync_punct_realign_enabled():
@@ -1246,6 +1366,7 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
         if job.tts_engine == "vieneu":
             force_thread_pool()
             await asyncio.get_running_loop().run_in_executor(None, warm_vieneu_pool)
+        _ls_mark(f"pool_ready ({len(segments)} cues)")
 
         voice_name = _job_scoped_voice_name(job.voice, job.tts_engine, None, False)
 
@@ -1339,11 +1460,14 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                 next_version = int(audio_export_state["version"]) + 1
                 next_audio_filename = _versioned_audio_filename(next_version)
                 next_audio_path = target_dir / next_audio_filename
+                _exp_t0 = time.monotonic()
                 exported_ms = _live_sync.export_timeline_audio(
                     segments, results_so_far, str(next_audio_path),
                     accumulator=timeline_accumulator, force=force_export,
                     completed_indices=completed_for_export,
                 )
+                ls_io["export_s"] += time.monotonic() - _exp_t0
+                ls_io["export_n"] += 1
                 # None = single-flight skip: no file was written for
                 # next_audio_path, so recording it would leave the manifest
                 # pointing at a phantom file. The is_file() check also
@@ -1463,12 +1587,22 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
         # OR every K seconds (whichever comes first), so re-exporting doesn't
         # get called on every single segment for very long videos.
         live_results: list = [None] * len(segments)
-        export_state = {"time": time.monotonic(), "count": 0}
-        EXPORT_EVERY_N = 8
-        EXPORT_EVERY_SECONDS = 25.0
+        export_state = {"time": time.monotonic(), "last_cost": 0.0}
+        # Xuất mp3 tạm THƯA và KHÔNG chặn TTS (2026-10-12). Trước đây mỗi lần
+        # xuất được await ngay trong worker TTS: job 35 phút đo được 57 lần
+        # xuất x 9,6s + 337 lần ghi manifest x 3,3s đều nằm trên đường đi của
+        # TTS. Nay: tối thiểu 25s một lần, giãn theo chi phí lần xuất trước
+        # (file dài dần → xuất lâu dần), chạy nền đơn luồng (single-flight).
+        # Người dùng chấp nhận: dừng giữa chừng thì mất bản đang làm dở.
+        EXPORT_MIN_INTERVAL_S = float(os.environ.get("LIVE_SYNC_EXPORT_MIN_INTERVAL_S", "25"))
+        EXPORT_COST_FACTOR = 4.0
+        START_SAVE_MIN_INTERVAL_S = float(os.environ.get("LIVE_SYNC_START_SAVE_INTERVAL_S", "3"))
+        bg_io: dict = {
+            "export": None, "export_again": False,
+            "start_save": None, "start_save_dirty": False, "start_save_last": 0.0,
+        }
 
-        async def on_segment_start(idx):
-            processing_indices.add(idx)
+        def _consistent_snapshot():
             # snapshot + completed_snapshot MUST be taken from the LIVE
             # results list in the same instant (no await in between) so the
             # pair stays consistent: every idx in completed_snapshot already
@@ -1486,22 +1620,48 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                 1 for i, r in enumerate(snapshot)
                 if r or i in skippable_indices or i in completed_snapshot
             )
+            return snapshot, processing_snapshot, completed_snapshot, ready_count
+
+        async def _coalesced_start_save():
+            # Gộp mọi lần "bắt đầu câu" trong START_SAVE_MIN_INTERVAL_S thành
+            # MỘT lần ghi manifest (chỉ metadata "đang xử lý", không xuất audio).
+            # Lặp khi có câu mới bắt đầu SAU lúc chụp snapshot, để trạng thái
+            # mới nhất luôn tới được đĩa.
             try:
-                await loop.run_in_executor(
-                    None,
-                    lambda: _live_sync.save_manifest(
-                        OUTPUT_DIR,
-                        _build_manifest(
-                            snapshot,
-                            ready_count,
-                            export_audio=False,
-                            processing_snapshot=processing_snapshot,
-                            completed_snapshot=completed_snapshot,
-                        ),
-                    ),
-                )
-            except Exception as e:
-                print(f"[WARN] on_segment_start: Failed to save manifest: {e}", flush=True)
+                while bg_io["start_save_dirty"]:
+                    wait_s = START_SAVE_MIN_INTERVAL_S - (time.monotonic() - bg_io["start_save_last"])
+                    if wait_s > 0:
+                        await asyncio.sleep(wait_s)
+                    bg_io["start_save_dirty"] = False
+                    snapshot, processing_snapshot, completed_snapshot, ready_count = _consistent_snapshot()
+                    bg_io["start_save_last"] = time.monotonic()
+                    _ss_t0 = time.monotonic()
+                    try:
+                        await loop.run_in_executor(
+                            None,
+                            lambda: _live_sync.save_manifest(
+                                OUTPUT_DIR,
+                                _build_manifest(
+                                    snapshot,
+                                    ready_count,
+                                    export_audio=False,
+                                    processing_snapshot=processing_snapshot,
+                                    completed_snapshot=completed_snapshot,
+                                ),
+                            ),
+                        )
+                    except Exception as e:
+                        print(f"[WARN] on_segment_start: Failed to save manifest: {e}", flush=True)
+                    ls_io["start_save_s"] += time.monotonic() - _ss_t0
+                    ls_io["start_save_n"] += 1
+            finally:
+                bg_io["start_save"] = None
+
+        async def on_segment_start(idx):
+            processing_indices.add(idx)
+            bg_io["start_save_dirty"] = True
+            if bg_io["start_save"] is None:
+                bg_io["start_save"] = asyncio.create_task(_coalesced_start_save())
 
         def _was_prioritized(idx) -> bool:
             from app.dubbing import get_scheduler
@@ -1509,43 +1669,19 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
             scheduler = get_scheduler(key.sync_id)
             return scheduler is not None and idx in scheduler.bumped
 
-        async def on_segment_done(idx, res):
-            processing_indices.discard(idx)
-            live_results[idx] = res
-            completed_indices.add(idx)
-            export_state["count"] += 1
-            now = time.monotonic()
-            due = (
-                export_state["count"] >= EXPORT_EVERY_N
-                or (now - export_state["time"]) >= EXPORT_EVERY_SECONDS
-                # File đang phục vụ chưa chứa câu nào: xuất ngay ở mỗi câu xong
-                # cho tới khi có câu đầu tiên, thay vì chờ đủ 8 câu (đo: tiếng
-                # đầu vào file trễ ~65s so với lúc TTS bắt đầu). Không dùng số
-                # phiên bản: worker song song xong câu 3 trước câu 0, bộ đệm
-                # (đặt theo thứ tự) chưa đặt được gì → bản xuất đó vẫn rỗng.
-                # File lúc này chỉ dài tới biên (~1s) nên xuất gần như miễn phí.
-                or not audio_export_state["exported_indices"]
-                # A viewer is paused waiting on this cue (/prioritize bumped
-                # it — typically they started mid-video). The accumulator
-                # places it right away, so publish now instead of up to 25s
-                # later; exports are single-flight, so a burst costs nothing.
-                or _was_prioritized(idx)
-            )
-            if not due:
-                return
-            export_state["count"] = 0
-            export_state["time"] = now
-            snapshot = list(live_results)
-            # Snapshot completed_indices in the SAME instant as `snapshot` above —
-            # it must never drift ahead of what `snapshot` actually contains by
-            # the time this call's executor lambda finally runs (see the
-            # completed_snapshot comment in _build_manifest).
-            completed_snapshot = set(completed_indices)
-            processing_snapshot = set(processing_indices)
-            ready_count = sum(
-                1 for i, r in enumerate(snapshot)
-                if r or i in skippable_indices or i in completed_snapshot
-            )
+        async def _background_export():
+            # Lặp lại ngay khi trong lúc đang xuất có cue GẤP (người xem đang
+            # chờ câu đó, hoặc file chưa có câu nào) — không đợi hết khoảng giãn.
+            try:
+                while True:
+                    bg_io["export_again"] = False
+                    await _export_once(*_consistent_snapshot())
+                    if not bg_io["export_again"]:
+                        break
+            finally:
+                bg_io["export"] = None
+
+        async def _export_once(snapshot, processing_snapshot, completed_snapshot, ready_count):
             def _periodic_save():
                 # Refresh the active-stream stamp alongside each periodic
                 # save — the sidecar ignores stamps older than 5 minutes so a
@@ -1561,10 +1697,51 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                     ),
                 )
 
+            t0 = time.monotonic()
             try:
                 await loop.run_in_executor(None, _periodic_save)
             except Exception as e:
-                print(f"[WARN] on_segment_done: Failed to save manifest/audio for segment {idx}: {e}", flush=True)
+                print(f"[WARN] on_segment_done: Failed to save manifest/audio: {e}", flush=True)
+            finally:
+                export_state["last_cost"] = time.monotonic() - t0
+
+        async def on_segment_done(idx, res):
+            processing_indices.discard(idx)
+            live_results[idx] = res
+            completed_indices.add(idx)
+            # Gấp = (a) file đang phục vụ chưa chứa câu nào: xuất ở mỗi câu xong
+            # cho tới khi có câu đầu tiên (đo: tiếng đầu vào file trễ ~65s nếu
+            # chờ đủ 8 câu; worker song song xong câu 3 trước câu 0 nên không
+            # dùng số phiên bản; file lúc này chỉ dài ~1s nên xuất gần như miễn
+            # phí), hoặc (b) người xem đang dừng chờ đúng câu này (/prioritize
+            # bump — thường do mở giữa video): accumulator đặt nó ngay, phải
+            # công bố ngay thay vì chờ hết khoảng giãn.
+            urgent = not audio_export_state["exported_indices"] or _was_prioritized(idx)
+            if bg_io["export"] is not None:
+                if urgent:
+                    bg_io["export_again"] = True
+                return  # đang xuất dở — câu gấp được xuất ngay sau lượt này
+            now = time.monotonic()
+            interval = max(EXPORT_MIN_INTERVAL_S, EXPORT_COST_FACTOR * export_state["last_cost"])
+            if not urgent and (now - export_state["time"]) < interval:
+                return
+            export_state["time"] = now
+            # Snapshot được chụp bên trong task (không await xen giữa) — xem
+            # _consistent_snapshot.
+            bg_io["export"] = asyncio.create_task(_background_export())
+
+        async def _drain_background_io() -> None:
+            """Trước khi lưu bản cuối: đợi hết việc ghi nền đang dở (tối đa
+            ~START_SAVE_MIN_INTERVAL_S + một lần xuất). KHÔNG cancel: task bị
+            hủy giữa lúc thread executor đang ghi vẫn ghi xong SAU manifest
+            cuối và đè nó bằng bản cũ."""
+            for task in (bg_io["export"], bg_io["start_save"]):
+                if task is None:
+                    continue
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
 
         from app.cache import _video_id
         video_id = _video_id(job.download_url)
@@ -1590,6 +1767,13 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
             )
         finally:
             _live_sync.mark_stream_inactive(OUTPUT_DIR, key.sync_id)
+            await _drain_background_io()
+        _ls_mark("tts_done")
+        print(
+            f"[TIMING-LS] {job.id} io: export {ls_io['export_n']}x {ls_io['export_s']:.1f}s, "
+            f"start-save {ls_io['start_save_n']}x {ls_io['start_save_s']:.1f}s",
+            flush=True,
+        )
 
         # Final save — guarantees a fully up-to-date manifest+audio regardless
         # of the incremental throttle above.
@@ -1609,14 +1793,24 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
         )
         manifest = None
         max_final_attempts = 5
+        await progress_cb("merging", 95, "Dang ghep va kiem tra audio tong cho live sync...")
         for attempt in range(max_final_attempts):
+            attempted_audio = target_dir / _versioned_audio_filename(int(audio_export_state["version"]) + 1)
+            _live_sync.record_export_event(attempted_audio, "finalize_start", job_id=job.id,
+                                          attempt=attempt + 1, total=len(segments), ready=ready_count)
             try:
                 manifest = _build_manifest(
                     results, ready_count, force_export=True, completed_snapshot=final_completed
                 )
+                if manifest["audio_filename"] != attempted_audio.name:
+                    raise RuntimeError("Final audio export did not produce a new file")
                 _live_sync.save_manifest(OUTPUT_DIR, manifest)
+                _live_sync.record_export_event(attempted_audio, "finalize_complete", job_id=job.id,
+                                              attempt=attempt + 1, total=len(segments))
                 break
             except Exception as e:
+                _live_sync.record_export_event(attempted_audio, "finalize_error", job_id=job.id,
+                                              attempt=attempt + 1, error=e)
                 if attempt == max_final_attempts - 1:
                     print(f"[ERROR] Final save failed after {max_final_attempts} attempts: {e}", flush=True)
                     # Audio export keeps failing (e.g. the extension is
@@ -1637,7 +1831,15 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                     try:
                         _live_sync.save_manifest(OUTPUT_DIR, manifest)
                     except Exception as e2:
+                        _live_sync.record_export_event(attempted_audio, "manifest_fallback_error",
+                                                      job_id=job.id, error=e2)
                         print(f"[ERROR] Final manifest-only fallback save also failed: {e2}", flush=True)
+                    # Ready TTS cues can still be absent from the last served
+                    # audio. Reporting done would leave the extension waiting
+                    # forever and delete the fitted WAVs needed for recovery.
+                    raise RuntimeError(
+                        "Khong xuat duoc audio live sync cuoi; da giu file tam de khoi phuc."
+                    ) from e
                 else:
                     print(f"[WARN] Final save attempt {attempt + 1} failed: {e}. Retrying in 0.5s...", flush=True)
                     await asyncio.sleep(0.5)
@@ -1658,6 +1860,7 @@ async def run_live_sync_job(job: Job, run_dir: str, progress_cb) -> None:
                 except OSError:
                     pass
 
+        _ls_mark("final_saved")
         loaded = _live_sync.load_manifest(OUTPUT_DIR, key.sync_id) or manifest
         _set_live_sync_result(job, loaded, cache_hit=False)
 
@@ -1705,6 +1908,8 @@ def _mark_video_download_failed(job: Job, fallback_message: str, percent: int = 
 
 async def run_job(job: Job):
     """Execute the full download + dub pipeline."""
+    from app import perf_monitor
+    perf_monitor.CURRENT_JOB.set(job.id)
     _jobs_store = None
     try:
         from app import cache as _vcache
@@ -2033,6 +2238,8 @@ async def run_job(job: Job):
                 _timer.mark("translate_guard_done")
 
                 # Áp cấu hình AI (fail-open: field thiếu → giữ giá trị job).
+                from app.ai_director import apply_user_voice_locks
+                cfg = apply_user_voice_locks(cfg, user_clone=job.clone_voice)
                 ai_voice = cfg.get("voice") if cfg.get("voice") is not None else job.voice
                 ai_engine = cfg.get("tts_engine") or job.tts_engine
                 ai_clone = bool(cfg.get("clone_voice", job.clone_voice))
@@ -2787,6 +2994,12 @@ async def create_job(
         profile = resolve_profile(raw_url, source="local")
     else:
         raw_url = url.strip()
+        from app.sources import parse_coursera_supplement, parse_coursera_ungraded_widget
+        if parse_coursera_supplement(raw_url) or parse_coursera_ungraded_widget(raw_url):
+            raise HTTPException(
+                status_code=400,
+                detail="Đây là bài ĐỌC/widget tương tác Coursera (không có video). Dùng khung \"📖 Bài đọc Coursera\" ngay dưới ô URL: lấy chữ → dịch → đọc thành mp3.",
+            )
         profile = resolve_profile(raw_url)
         if profile.name != "local" and not raw_url.lower().startswith(("http://", "https://")):
             raise HTTPException(
@@ -3007,8 +3220,11 @@ async def quick_dub_status(url: str):
     """Popup extension hỏi tiến độ của video đang mở (job mới nhất theo URL)."""
     from app import quick_dub as _quick_dub
 
-    job = _quick_dub.latest_job_for_url(jobs, (url or "").strip())
-    return {"job": job.to_dict() if job else None}
+    clean_url = (url or "").strip()
+    job = _quick_dub.latest_job_for_url(jobs, clean_url)
+    if job:
+        return {"job": job.to_dict()}
+    return {"job": _quick_dub.latest_done_snapshot_for_url(OUTPUT_DIR, clean_url)}
 
 
 def _report_dead_job_task(task: "asyncio.Task", job: Job) -> None:
@@ -3327,12 +3543,53 @@ async def cancel_job(job_id: str):
     return {"status": "inactive", "message": "Tiến trình không chạy hoặc đã kết thúc."}
 
 
+_TERMINAL_JOB_STATUSES = {"done", "error", "cancelled"}
+
+
+@app.get("/api/jobs/active")
+async def list_active_jobs():
+    """Job chua ket thuc trong bo nho (ke ca dang CHO ban dich) + bai doc dang doc.
+
+    `jobs` chi song trong tien trinh: khoi dong lai server la mat het. Kiem tra
+    cho nay rong truoc khi khoi dong lai (2026-10-17: mot job awaiting_translation
+    bi mat vi chi kiem job cua MOT URL)."""
+    from app import routes_reading
+
+    active = [
+        {"id": j.id, "url": j.url, "status": j.status,
+         "output_mode": getattr(j, "output_mode", None), "created_at": j.created_at}
+        for j in jobs.values() if j.status not in _TERMINAL_JOB_STATUSES
+    ]
+    readings = [rid for rid, task in routes_reading._tasks.items() if not task.done()]
+    return {"jobs": active, "readings": readings, "idle": not active and not readings}
+
+
 @app.get("/api/jobs/{job_id}")
 async def get_job(job_id: str):
     """Get job status."""
     if job_id not in jobs:
         raise HTTPException(status_code=404, detail="Job not found")
     return jobs[job_id].to_dict()
+
+
+@app.get("/api/jobs/{job_id}/perf")
+async def get_job_perf(job_id: str):
+    """Panel 📊: CPU/RAM + tốc độ TTS theo thời gian + ETA + cảnh báo của job."""
+    from app import perf_monitor
+
+    if job_id not in jobs:
+        raise HTTPException(status_code=404, detail="Job not found")
+    payload = perf_monitor.build_perf_payload(job_id, loop_lag_ms=float(loop_lag_stats["last_ms"]))
+    payload["job_status"] = jobs[job_id].status
+    return payload
+
+
+@app.get("/api/system/perf")
+async def get_system_perf():
+    """CPU/RAM hiện tại khi không có job nào được chọn."""
+    from app import perf_monitor
+
+    return perf_monitor.build_perf_payload(None, loop_lag_ms=float(loop_lag_stats["last_ms"]))
 
 
 @app.get("/api/jobs/{job_id}/stream")

@@ -1,160 +1,160 @@
 1
 00:00:00,070 --> 00:00:05,074
-<font color="yellow">Nếu bạn loại bỏ Claude mã hóa, hãy sử dụng quy trình này để khám phá, lập kế hoạch, viết mã,</font>
+<font color="yellow"></font>
 
 2
 00:00:10,208 --> 00:00:16,909
-<font color="yellow">và cam kết. Nếu không có điều này, hầu hết mọi người sẽ nhảy thẳng tới Ashton Claude để viết mã, điều đó có nghĩa là nhiều hơn thế.</font>
+<font color="yellow"></font>
 
 3
 00:00:17,760 --> 00:00:22,908
-<font color="yellow">khóa học sửa chữa sau này. Cách nhanh nhất để xử lý bước một và hai là sử dụng chế độ kế hoạch.</font>
+<font color="yellow"></font>
 
 4
 00:00:25,160 --> 00:00:27,386
-<font color="yellow">Với chế độ kế hoạch, Claude không thể chỉnh sửa tệp.</font>
+<font color="yellow"></font>
 
 5
 00:00:27,405 --> 00:00:31,143
-<font color="yellow">Nó chỉ đọc các tập tin để thu thập nghiên cứu về cách giải quyết việc phát triển khai nó.</font>
+<font color="yellow"></font>
 
 6
 00:00:31,400 --> 00:00:36,347
-<font color="yellow">Để thực hiện chế độ kế hoạch, hãy nhấn shift và tab để đến khi bạn tìm thấy chế độ kế hoạch được tìm thấy bên dưới văn bản.</font>
+<font color="yellow"></font>
 
 7
 00:00:36,347 --> 00:00:40,893
-<font color="yellow">Tôi cần thêm chuyển đổi WebP vào quy trình tải lên hình ảnh của chúng tôi, tìm hiểu xem quy trình này ở đâu</font>
+<font color="yellow"></font>
 
 8
 00:00:40,893 --> 00:00:45,122
-<font color="yellow">sẽ xảy ra, chúng ta cần hoặc không cần các phần phụ thuộc mới và cách tiếp cận nó.</font>
+<font color="yellow"></font>
 
 9
 00:00:45,122 --> 00:00:50,517
-<font color="yellow">Và Claude sẽ đọc các tập tin liên kết, thực hiện một số tìm kiếm trên web và đưa ra kế hoạch hành động cho bạn.</font>
+<font color="yellow"></font>
 
 10
 00:00:50,517 --> 00:00:54,270
-<font color="yellow">Hãy chắc chắn rằng bạn xem xét nó và xác định xem nó có đáp ứng tiêu chí của bạn hay không.</font>
+<font color="yellow"></font>
 
 11
 00:00:54,800 --> 00:00:58,211
-<font color="yellow">Nếu không, tôi có thể yêu cầu nó bổ sung hoặc sửa đổi một số lĩnh vực.</font>
+<font color="yellow"></font>
 
 12
 00:00:59,760 --> 00:01:04,913
-<font color="yellow">Hoàn hảo. Và đây chính là nơi tốt nhất để sửa lỗi vì đó là trước khi bất kỳ mã nào được viết.</font>
+<font color="yellow"></font>
 
 13
 00:01:05,960 --> 00:01:10,022
-<font color="yellow">Bạn cũng có thể sử dụng phương pháp khám phá mà không cần phải có kế hoạch bằng cách yêu cầu khám phá Claude</font>
+<font color="yellow"></font>
 
 14
 00:01:10,022 --> 00:01:15,808
-<font color="yellow">cơ sở dữ liệu của bạn. Hiện tại, khi kế hoạch đã ổn định, bạn có thể chọn trình duyệt để chấp nhận kế hoạch và để Claude</font>
+<font color="yellow"></font>
 
 15
 00:01:16,960 --> 00:01:19,472
-<font color="yellow">giải quyết tất cả các mục trong danh sách đã được xác định mà nó cung cấp.</font>
+<font color="yellow"></font>
 
 16
 00:01:19,472 --> 00:01:23,331
-<font color="yellow">Bạn có thể xác định xem bạn có muốn Claude tự động chấp nhận các bản chỉnh sửa tệp hay không hoặc yêu cầu mọi người</font>
+<font color="yellow"></font>
 
 17
 00:01:23,347 --> 00:01:28,450
-<font color="yellow">lần duy nhất. Claude sẽ cố gắng hết sức để giải quyết vấn đề cơ sở hóa hóa của bạn trước khi xem xét kế hoạch đã hoàn thành.</font>
+<font color="yellow"></font>
 
 18
 00:01:28,450 --> 00:01:30,151
-<font color="yellow">Nhưng đôi khi bạn phải điều chỉnh cho đúng.</font>
+<font color="yellow"></font>
 
 19
 00:01:30,240 --> 00:01:33,554
-<font color="yellow">Đây là lợi ích của công việc với các chế độ kế hoạch sau khi hoàn thành các mục tiêu,</font>
+<font color="yellow"></font>
 
 20
 00:01:33,800 --> 00:01:37,732
-<font color="yellow">chúng tôi cũng có bối cảnh về cách nó đạt được kết quả để giúp nó hướng dẫn các bước tiếp theo</font>
+<font color="yellow"></font>
 
 21
 00:01:38,000 --> 00:01:42,372
-<font color="yellow">Thẩm phán quyết định. Để Claude tự động viết kết quả của mình, bạn phải xác định rõ điều gì</font>
+<font color="yellow"></font>
 
 22
 00:01:43,280 --> 00:01:46,615
-<font color="yellow">nó cho là đúng. Khi bạn viết kế hoạch, hãy chỉ định điều này.</font>
+<font color="yellow"></font>
 
 23
 00:01:49,360 --> 00:01:53,047
-<font color="yellow">Việc bổ sung thêm các công cụ giúp Claude hoàn thành mục tiêu của mình sẽ loại bỏ rất nhiều trở ngại</font>
+<font color="yellow"></font>
 
 24
 00:01:53,047 --> 00:01:58,126
-<font color="yellow">trở lại đi. Ví dụ: nếu bạn đang xây dựng giao diện người dùng web, hãy đảm bảo bạn có Claude và</font>
+<font color="yellow"></font>
 
 25
 00:01:58,130 --> 00:02:01,933
-<font color="yellow">Tiện ích mở rộng Chrome để mã hóa Claude có thể kiểm soát tab và kiểm tra giao diện người dùng</font>
+<font color="yellow"></font>
 
 26
 00:02:01,960 --> 00:02:08,174
-<font color="yellow">trước khi cho rằng nó đã hoàn thành. Trong dự án của bạn, hãy bao gồm một thử nghiệm để Claude có thể liên tục xác thực.</font>
+<font color="yellow"></font>
 
 27
 00:02:08,785 --> 00:02:10,890
-<font color="yellow">Claude thậm chí có thể viết bài kiểm tra cho bạn.</font>
+<font color="yellow"></font>
 
 28
 00:02:11,042 --> 00:02:14,207
-<font color="yellow">Trước khi chuyển thông tin này cho Claude, hãy đảm bảo rằng các bài kiểm tra là nguồn</font>
+<font color="yellow"></font>
 
 29
 00:02:14,247 --> 00:02:17,713
-<font color="yellow">sự thật cho bạn và nhóm của bạn để tránh bất kỳ thông tin sai sót nào.</font>
+<font color="yellow"></font>
 
 30
 00:02:17,880 --> 00:02:20,735
-<font color="yellow">Mẹo nhanh nếu bạn thấy Claude tiếp tục gặp phải vấn đề tương tự,</font>
+<font color="yellow"></font>
 
 31
 00:02:20,764 --> 00:02:23,855
-<font color="yellow">yêu cầu Claude lưu giải pháp vào tệp Claude MD của anh ấy.</font>
+<font color="yellow"></font>
 
 32
 00:02:25,040 --> 00:02:27,953
-<font color="yellow">Bây giờ, khi bạn đã tự kiểm tra và hài lòng với kết quả,</font>
+<font color="yellow"></font>
 
 33
 00:02:28,799 --> 00:02:30,260
-<font color="yellow">đã đến với bạn lúc Mã hóa.</font>
+<font color="yellow"></font>
 
 34
 00:02:30,268 --> 00:02:34,009
-<font color="yellow">Mẹo trước khi bạn kết thúc, hãy chạy mã đại lý để xem mã của bạn.</font>
+<font color="yellow"></font>
 
 35
 00:02:34,920 --> 00:02:38,297
-<font color="yellow">Sau đó, bạn nhờ Claude tạo một thông báo cam kết cho bạn theo phong cách của bạn.</font>
+<font color="yellow"></font>
 
 36
 00:02:38,297 --> 00:02:43,577
-<font color="yellow">Dọn dẹp và lặp lại. Nếu bạn muốn sử dụng mã Claude kết quả, hãy theo dõi phần khám phá, kế hoạch,</font>
+<font color="yellow"></font>
 
 37
 00:02:47,320 --> 00:02:52,836
-<font color="yellow">cam kết nối trong quá trình mã hóa và quy trình. Công việc thăm dò sẽ cung cấp những liên hệ phù hợp mà Claude cần cho dự án của bạn.</font>
+<font color="yellow"></font>
 
 38
 00:02:52,853 --> 00:02:57,173
-<font color="yellow">Kế hoạch sẽ tạo ra một kế hoạch hành động mà Claude sẽ sử dụng để xác định xem họ có thành công hay không.</font>
+<font color="yellow"></font>
 
 39
 00:02:57,173 --> 00:03:00,470
-<font color="yellow">Code là công việc của bạn và Claude làm lại trước khi quyết định cuối cùng</font>
+<font color="yellow"></font>
 
 40
 00:03:00,720 --> 00:03:06,333
-<font color="yellow">kết quả của kế hoạch. Cam kết giúp bạn xem xét và đưa ra mã của mình để bạn có thể bắt đầu các tính năng tiếp theo.</font>
+<font color="yellow"></font>
 

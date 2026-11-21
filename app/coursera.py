@@ -22,6 +22,7 @@ import asyncio
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -41,6 +42,11 @@ DEFAULT_USER_AGENT = (
 DEFAULT_MAX_HEIGHT = 720
 
 _TIMEOUT = 30
+# Loi tam thoi (mat ket noi, qua gio, 429/5xx) duoc thu lai: mot lan API hong
+# thoang qua tung day ca job live sync sang bang "Khong tai duoc phu de".
+_MAX_ATTEMPTS = 3
+_RETRY_DELAYS = (1.5, 4.0)
+_RETRYABLE_HTTP = {429, 500, 502, 503, 504}
 
 _RES_RE = re.compile(r"(\d+)\s*p", re.IGNORECASE)
 # Ngoai ky tu cam cua Windows, chan luon '%': stem nay duoc nhet vao template
@@ -118,18 +124,35 @@ def _get_bytes(
         },
     )
     opener = _build_opener(cookies_file)
-    try:
-        with opener.open(req, timeout=_TIMEOUT) as resp:
-            return resp.read()
-    except urllib.error.HTTPError as e:
-        detail = ""
+    for attempt in range(1, _MAX_ATTEMPTS + 1):
         try:
-            detail = e.read()[:200].decode("utf-8", "replace")
-        except Exception:
-            pass
-        raise CourseraError("HTTP %s khi goi Coursera API: %s" % (e.code, detail)) from e
-    except urllib.error.URLError as e:
-        raise CourseraError("Khong ket noi duoc Coursera: %s" % (e.reason,)) from e
+            with opener.open(req, timeout=_TIMEOUT) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read()[:200].decode("utf-8", "replace")
+            except Exception:
+                pass
+            error = CourseraError("HTTP %s khi goi Coursera API: %s" % (e.code, detail))
+            retryable = e.code in _RETRYABLE_HTTP
+            cause = e
+        except urllib.error.URLError as e:
+            error = CourseraError("Khong ket noi duoc Coursera: %s" % (e.reason,))
+            retryable, cause = True, e
+        except OSError as e:
+            # TimeoutError/ConnectionResetError khi dang doc body khong duoc
+            # urllib boc thanh URLError; truoc day no lot ra ngoai lam chet job.
+            error = CourseraError("Loi mang khi goi Coursera: %r" % (e,))
+            retryable, cause = True, e
+        if not retryable or attempt == _MAX_ATTEMPTS:
+            raise error from cause
+        _sleep(_RETRY_DELAYS[min(attempt - 1, len(_RETRY_DELAYS) - 1)])
+    raise AssertionError("unreachable")
+
+
+def _sleep(seconds: float) -> None:
+    time.sleep(seconds)
 
 
 def _get_json(url: str, cookies_file=None, user_agent=None) -> dict:
@@ -313,4 +336,100 @@ async def download_subtitle(
     return await loop.run_in_executor(
         None,
         lambda: download_subtitle_sync(lecture, output_dir, langs, cookies_file, user_agent),
+    )
+
+
+# --- Muc luc khoa hoc (module -> lesson -> bai giang video) ------------------
+# Dung cho tinh nang "dich theo danh sach / module": tu MOT link bai giang bat
+# ky, liet ke moi bai giang video cua khoa de nguoi dung chon ca module hoac
+# ca lesson thay vi dan tay tung link. Chi giu item `typeName == "lecture"`
+# (bai doc/quiz/ungraded plugin khong co video de long tieng). Item ma API
+# khong tra chi tiet (thuong la quiz bi khoa) bi bo qua im lang.
+
+_OUTLINE_FIELDS = (
+    "&includes=modules,lessons,items"
+    "&fields=moduleIds,"
+    "onDemandCourseMaterialModules.v1(name,slug,lessonIds),"
+    "onDemandCourseMaterialLessons.v1(name,slug,itemIds),"
+    "onDemandCourseMaterialItems.v2(name,slug,contentSummary,timeCommitment)"
+)
+
+
+def lecture_url(course_slug: str, item_id: str, item_slug: str) -> str:
+    return "%s/learn/%s/lecture/%s/%s" % (COURSERA_BASE, course_slug, item_id, item_slug or "")
+
+
+def parse_course_outline(materials: dict, course_slug: str) -> dict:
+    """JSON onDemandCourseMaterials.v2 -> {course_id, modules:[{name, lessons:[{name, lectures:[...]}]}]}.
+
+    Ham thuan (khong mang) de test duoc; giu nguyen thu tu module/lesson/item
+    cua Coursera. Lesson khong con bai giang video nao bi bo khoi ket qua."""
+    elements = materials.get("elements") or []
+    if not elements:
+        raise CourseraError("Khong tim thay khoa '%s'" % (course_slug,))
+    course = elements[0]
+    linked = materials.get("linked") or {}
+    modules_by_id = {m.get("id"): m for m in linked.get("onDemandCourseMaterialModules.v1") or []}
+    lessons_by_id = {l.get("id"): l for l in linked.get("onDemandCourseMaterialLessons.v1") or []}
+    items_by_id = {i.get("id"): i for i in linked.get("onDemandCourseMaterialItems.v2") or []}
+
+    modules = []
+    for module_number, module_id in enumerate(course.get("moduleIds") or [], start=1):
+        module = modules_by_id.get(module_id)
+        if not module:
+            continue
+        lessons = []
+        for lesson_id in module.get("lessonIds") or []:
+            lesson = lessons_by_id.get(lesson_id)
+            if not lesson:
+                continue
+            lectures = []
+            for item_id in lesson.get("itemIds") or []:
+                item = items_by_id.get(item_id)
+                if not item:
+                    continue
+                if ((item.get("contentSummary") or {}).get("typeName")) != "lecture":
+                    continue
+                lectures.append({
+                    "item_id": item_id,
+                    "title": item.get("name") or item_id,
+                    "url": lecture_url(course_slug, item_id, item.get("slug") or ""),
+                    "duration_ms": item.get("timeCommitment"),
+                })
+            if lectures:
+                lessons.append({"name": lesson.get("name") or lesson_id, "lectures": lectures})
+        modules.append({
+            "number": module_number,
+            "name": module.get("name") or module_id,
+            "lessons": lessons,
+        })
+    return {"course_slug": course_slug, "course_id": course.get("id"), "modules": modules}
+
+
+def fetch_course_outline_sync(
+    url: str,
+    cookies_file: Optional[str] = None,
+    user_agent: Optional[str] = None,
+) -> dict:
+    """Nhan link bai giang HOAC link khoa (/learn/<slug>...)."""
+    parsed = parse_coursera_lecture(url)
+    if parsed:
+        course_slug = parsed[0]
+    else:
+        match = re.search(r"/learn/([^/?#]+)", url or "")
+        if not match:
+            raise CourseraError("Khong nhan ra khoa Coursera tu link nay")
+        course_slug = match.group(1)
+    materials = _get_json(
+        COURSERA_BASE + "/api/onDemandCourseMaterials.v2/?q=slug&slug=" + course_slug + _OUTLINE_FIELDS,
+        cookies_file,
+        user_agent,
+    )
+    return parse_course_outline(materials, course_slug)
+
+
+async def fetch_course_outline(url: str, cookies_file=None, user_agent=None) -> dict:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        None, lambda: fetch_course_outline_sync(url, cookies_file, user_agent)
     )

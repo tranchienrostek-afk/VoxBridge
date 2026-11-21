@@ -95,11 +95,21 @@ Verified behaviours worth not re-discovering:
   character.
 - `sources.audio` is a real audio-only MP3, so the audio-first branch does not
   have to pull a 360p video just to extract speech.
+- **Transient API failures used to look like "no subtitles" (2026-10-12).** A
+  live-sync job for a lecture WITH 20+ official VTT tracks paused at
+  `awaiting_subtitle_choice` after 10s; the same URL worked minutes later. The
+  `CourseraError` was swallowed with no log, so the cause is unknowable. Now
+  `_get_bytes` retries connection errors / timeouts / 429 / 5xx (3 attempts,
+  1.5s + 4s backoff; 4xx like 404 fail at once), also wraps raw `OSError`
+  (timeouts during `read()` used to escape and kill the job), and
+  `download_subtitles_only` prints `[COURSERA] ...` with the reason whenever it
+  returns `None`. Look for that line before assuming a lecture has no subs.
 
 The backend needed no change to accept Coursera: `POST /api/jobs` auto-detects
 via `resolve_profile(raw_url)` and sets `source = profile.name`. Whole-course
 batch download is **not** supported (`app/course_curriculum.py` is Udemy-API
-specific), so Coursera is single-lecture only.
+specific); multi-lecture Coursera work goes through the URL-list / module
+translate batch instead (see "Translate by URL list / Coursera module").
 
 **Live Sync on Coursera (2026-09-18)** — the sentence that used to sit here
 ("the extension does not list `coursera.org` in its manifest, so Coursera is
@@ -131,6 +141,50 @@ shared TTS stage, same as every other source.
 `supportsPreview` stays **false** for Coursera on purpose — see the comment in
 `platforms.js`; `app/preview.py` still calls yt-dlp on the raw lecture URL
 without going through `app/coursera.py`.
+
+### DeepLearning.AI (2026-10-17, uncommitted)
+
+`learn.deeplearning.ai/courses/<course>/lesson/<id>/<slug>` works like Coursera:
+`app/deeplearning_ai.py` resolves the media, then hands a direct URL to the
+existing yt-dlp path. There are `profile.name == "deeplearning_ai"` branches
+next to the Coursera ones in `app/downloader.py`.
+
+- **No cookies needed.** The Next.js `__NEXT_DATA__` in the anonymous HTML
+  carries tRPC `getLessonVideo`. All three of its files return 206 without a
+  login:
+  - an HLS master (1080/720/360, audio muxed in; we pick ≤720p);
+  - `mp4360pUrl`, used for audio-only;
+  - the official English VTT.
+- **Trap:** `video.subtitle` is a JSON **string**, not an object. `tracks[]`
+  carries the same URL.
+- **The official VTT means Whisper is skipped.** Any failure in the subtitle
+  branch returns `None`, so the job degrades to Whisper instead of failing.
+- **Id and wiring.** The id is `<course>_<lessonId>`, prefix `dl`.
+  `deeplearning.ai` is in BOTH CORS regexes and in `COOKIE_DOMAIN_FOR_SOURCE`.
+  It also has a `platforms.js` entry (liveSync on, preview off) and an
+  extension v0.11.0 matcher.
+- **Measured on lesson sqkza:** resolve 0.76s, 68 cues, 720p video in 7.6s.
+  The one-click quick-dub was live-sync ready in 3m41s (41 cues, `tts_done`
+  172s). `/api/live-sync/resolve` matches the lesson URL with or without a
+  query string.
+- **Course outline for the "Khóa học" batch card (2026-10-19).**
+  `GET /api/course-outline?url=` serves Coursera AND DLAI in the same shape;
+  `/api/coursera/outline` is kept as an alias. DLAI reads `getCourseBySlug`
+  (`lessons` + `listing` = modules) from the anonymous lesson OR course page
+  (`deeplearning_ai.parse_course_outline`). It keeps only `video`/`video_notebook`
+  lessons that are not `locked`.
+  - A lesson URL with NO slug returns 404, but a wrong slug returns 200. The real
+    slug is `encodeURIComponent(name.lower(), spaces → "-")`
+    (`lesson_slug`). The course page only links some lessons (16 of 50).
+  - `already_done` matches by lesson id as well (`_done_keys`), so a history
+    URL with `:` instead of `%3A`, or with another slug, still counts.
+  - Measured: evaluating-ai-agents gave 15 videos and agentic-ai gave
+    5 modules / 31 videos, about 0.8s each.
+- **On-page live sync needs a logged-in browser.** An anonymous (headless) page
+  shows a "Log In to Continue" modal and renders NO `<video>`. The player is
+  Vidstack (`vds-video-layout`), so Playwright cannot test the extension there.
+  The media API is still anonymous, so the server side is unaffected. Whether a
+  logged-in page exposes a `<video>` is not verified yet.
 
 ### Frontend platform detection was the real bug (2026-09-17)
 
@@ -180,6 +234,153 @@ rediscovering:
   "unrecognized". `platforms.js` fixed the boundary to `(^|[./])` so `.`
   *or* `/` (right after the protocol separator) counts. Caught by
   `tests/static_js/platforms.test.js` before it shipped, not in production.
+
+### Coursera reading items → Vietnamese narration mp3 (2026-10-16, uncommitted)
+
+Coursera `/learn/<course>/supplement/<itemId>/<slug>` links are **readings**:
+CML text from `onDemandSupplements.v1/<courseId>~<itemId>?includes=asset`,
+with no video. A scan found that all 16/16 supplements of one course were
+text, table, code and img only, with **no audio**. So the requested "find the
+mp3" step can rarely find anything. The text is already in the API, which
+means no ASR and no timing are needed.
+
+Flow:
+1. Pasting such a URL into the main URL box shows `#readingPanel`
+   (`app/static/reading-dub.js`, UMD, tested in
+   `tests/static_js/reading_dub.test.js`).
+2. "Lấy chữ" → `POST /api/reading/export` (`app/routes_reading.py`) returns
+   English `[n]` lines, one per paragraph, heading, list item or table row.
+   - Table rows are read as "Col: value."
+   - `<code>` blocks are skipped.
+   - Embedded assets are resolved via `assets.v1`. Audio and video assets get
+     download links.
+3. The user pastes or uploads the translation → `POST /api/reading/{id}/dub`.
+   - `[n]` lines must match the export, and more than 20% missing blocks the
+     dub.
+   - A translation with no `[n]` is accepted as one paragraph per line (e.g.
+     from an external ASR tool).
+4. `app/reading_dub.py` reads the cues in sequence with the dashboard's
+   VieNeu voice, in chunks of 240 characters or less, with pauses of 180ms
+   within a line, 500ms between lines and 800ms after a heading. The output is
+   `OUTPUT_DIR/<title>_<itemId>_vi.mp3`.
+5. State is saved in `OUTPUT_DIR/readings/<id>.json`.
+
+Other behavior:
+- `POST /api/jobs` rejects reading URLs with a pointer to the panel.
+- Measured: a real fetch takes 1.0s (71 lines). 3 cues rendered to 13.4s of
+  audio in 10.5s, and Whisper confirmed `vi` with the text in order.
+- Not wired: cookies for paid courses (anonymous only).
+- Not verified: the audio-asset branch, since no real example exists yet.
+
+**Any text web page (2026-10-16, uncommitted).** A link that matches no video
+platform (`resolve_profile(url).name == "generic"`) gets the same panel, titled
+"📄 Trang web chữ". The page's own text becomes the English `[n]` lines: no
+video, subs or mp3 needed. `app/web_article.py` does this; tests are in
+`tests/test_web_article.py`.
+- Extraction: bs4 `html.parser` (`beautifulsoup4` was added to
+  requirements). It picks the `<article>`/`<main>` with the most `<p>` text,
+  preferring a nested one that keeps ≥80% of it, which drops the newsletter in
+  `<main>`. It drops nav/footer/form/`<pre>`.
+  - `<br>` splits paragraphs, using a private-use mark. Source newlines are
+    NOT breaks; the test caught this.
+  - Table cells with `<ul>`/`•` are joined with "; ".
+- The page title (often outside `<article>`) is read first, once.
+- Embedded `<video>`/`<audio>`/YouTube iframes/media links are listed as
+  `media`, the same as Coursera.
+- Fetch rejects non-global IPs, including after a redirect (SSRF: the server
+  runs on the user's machine).
+- `reading_id = rd-sha1("web~<url without #fragment>")`; the mp3 is
+  `<title>_<sha1(url)[:8]>_vi.mp3`.
+- Measured on anthropic.com/engineering/demystifying-evals-for-ai-agents: 133
+  lines in 0.6s, server-rendered, no JS needed. 3 cues gave a 13.6s mp3, and
+  Whisper confirmed `vi` p=1.0, in order.
+- Not handled: pages that need JS or a login to show text. The export returns
+  a 502 that says so.
+
+**Articulate Storyline labs (2026-10-22, uncommitted).** IBM Skills Network labs
+(`cf-courses-data...appdomain.cloud/.../index.html`) are Storyline 360 players.
+The HTML is empty, so the plain extractor only got the title plus "Internet
+connection lost". `fetch_article_sync` now detects Storyline (`<!-- Created
+using Storyline` / bootstrapper) and calls `app/storyline.py`. That reads
+`html5/data/js/data.js` (skipping `isMessageScene`) and then one `<slideId>.js`
+per slide.
+- Each file is `globalProvideData('<kind>', '<JSON in a single-quoted JS
+  string>')`: JS-unescape first, then `json.loads`.
+- Text comes from `textLib[].vartext.blocks[].spans` (one block = one
+  paragraph). Wingdings/Symbol spans are icons and are dropped.
+- Layers after 0 appear on click (descriptions, Correct!/Try again). A missing
+  slide file is a 403/404 from S3 and is skipped; any other fetch error fails
+  the export.
+- Lines: a `Slide N: <title>` heading, then the paragraphs. The export also
+  returns `export_markdown` (by slide, same `[n]` numbers as the .txt), and the
+  panel shows "💾 Tải bản theo slide (.md)" only when it is present.
+- Measured on the real lab: 18 slides → 189 lines, 0 media. The export takes
+  about 20s, almost all of it S3 latency (2–5s per file from this machine).
+
+**IBM Learning Sessions podcasts (2026-10-22, uncommitted).**
+`learning-sessions.skills.network/view?shareId=<id>` is an empty SPA. The
+data comes from an anonymous JSON API,
+`podcasts.skills.network/api/learning-sessions/sessions/share/<id>`.
+`app/learning_sessions.py` handles it, and `fetch_article_sync` checks it
+BEFORE fetching the page.
+- Lines are `Speaker: text`, one per `phases[].segments[]`
+  (`script.translations.en.text`).
+- The `media` entry is the whole-podcast mp3 (`assets.translations.en.mp3Url`).
+  It is a presigned S3 link valid for about 7h, so never persist it.
+- ~21 languages are available, but no `vi`.
+- Measured on nuo0alqc: 23 turns, 4:43 mp3, and the export took about 28s
+  (slow API from this machine).
+
+**"⚡ Đọc ngay" — streaming reading (2026-10-16, uncommitted).** The user asked
+for "dịch được 10/200 câu là đọc được luôn như video". The old flow waited for
+the WHOLE translation, then rendered every cue with `gather`, in no order,
+before any audio existed. That was measured live: 270 cues at about 4–5
+cues/min while the server was busy, so roughly 1h before the first sound.
+
+`POST /api/reading/{id}/live {voice, force?}` runs `app/reading_live.py::LiveReading`:
+- **Translation.** Batches are `FIRST_BATCH=8`, then 25 each; 3 run
+  concurrently. AI goes first, using a reading prompt with no word budget.
+  Google covers only the lines the AI missed. A line that fails both is skipped,
+  and if all lines fail the job errors.
+- **TTS.** Cues are rendered in order from a `cursor`. Each one becomes
+  `readings/<id>_live/lDDDD_PP.mp3`, served by `GET .../cue/<name>` (name is
+  regex-checked).
+- **Seeking.** `POST .../seek {line}` moves the cursor, so both translation and
+  TTS start from that line.
+- **Finishing.** At the end the cues are concatenated (`reading_dub.assemble_track`)
+  into the usual `_vi.mp3`. The snapshot and the auto-translation are persisted.
+  The dashboard fills the Bước 2 box with the translation, so the user can edit
+  it and re-dub.
+- **Replay.** A finished run with the same voice is replayed, not redone
+  (`force` re-runs it).
+
+Player (`reading-dub.js`):
+- The pure function `nextCuePosition(plan, line, pos)` returns the next cue,
+  `'wait'` (line not translated yet) or `'end'`. `plan[i]` is `null` (not
+  translated) or a chunk count.
+- Failed cues are skipped. Clicking a line jumps there and POSTs `/seek`. Polling
+  runs every 1.5s.
+
+Tests are in `tests/test_reading_live.py`. Test trap: `TestClient` without
+`with` kills background tasks between requests, so the API test captures the
+`create_task` coroutine and runs it itself.
+
+Measured on :8899 (2026-10-17, the 133-line Anthropic article, prewarmed
+server):
+- **First audio: 30.1s → 17.4s.** At 30.1s, 12 TTS workers started at once and
+  shared the CPU, so cue 0 finished late. Now only worker 0 runs until the first
+  cue is ready (`_tts_worker(index)`).
+- **The rest is translation.** gpt-5.4 takes 4.5–6.4s per call, whether the
+  batch is 1, 3 or 8 lines, so a smaller first batch does not help. Google was
+  slower, at 7.5s for one line.
+- **Throughput is below realtime.** VieNeu runs at about 0.85x realtime on this
+  machine: 69s of audio per 83s, and 39 min of audio took about 45 min. A long
+  reading therefore WILL stall.
+  - After an underrun, the player waits for `RESUME_BUFFER=3` contiguous ready
+    cues (`readyAhead`) before resuming, instead of stuttering cue by cue.
+  - A user jump resumes immediately.
+- **No stop button yet.** A run only ends when it finishes or the server
+  restarts.
 
 ## One-click dubbing from the extension (2026-09-27, ext v0.7.0)
 
@@ -258,10 +459,243 @@ user at `awaiting_translation`; dedups a running job per URL) and polls
   `LIVE_SYNC_PROGRESSIVE_MP3_Q`). **Measured:** 1h video, jump to 50:00 as
   TTS starts → voiced in the served file 85s later while the in-order
   frontier was at 0:42.
+- **Stutter only before 100% (2026-09-28, ext v0.7.1).** User: the voice
+  is smooth once dubbing finishes but "hơi giật" while still rendering.
+  Cause was the extension, not the audio: the streaming poll (every 5s)
+  called `reloadAudioSource()` whenever `segments_ready` grew — almost every
+  poll during TTS, even when `audio_filename` had not changed — and each
+  reload re-downloaded the whole blob, did `src=…; load()` (cuts the voice
+  until the next 750ms controller tick) and restored `currentTime` captured
+  BEFORE the multi-second download (rewinds the voice, then drift
+  correction jumps it forward). Now: fetch only when the manifest names a
+  new file (`hasUnloadedAudio`), download it while the old one keeps
+  playing, and swap at a silent moment decided by the pure
+  `shouldSwapAudioNow` (`sync-controller.js`: audio paused, no voiced cue
+  within 0.35s, a cue within 2s exists only in the new file, or 15s max
+  wait), positioned from the video clock at swap time, then
+  `controller.correctDrift()` so the controller still owns play/pause. The
+  readiness gate checks the cues of the LOADED file (`state.loadedAudio`),
+  since the newest manifest's `in_audio` may describe a file not swapped
+  in yet. Verify in the panel debug log: `audio:prefetch` / `audio:swapped`
+  once per server export, not every poll.
 - AI deployment is `AI_DEPLOYMENT=gpt-5.4` in `.env` (ai_client falls back
   to gpt-4o-mini silently if a deployment is missing — check
   `_state["deployment"]` after a call when verifying a model switch).
 - **Store/monetization plan (2026-09-28, planned, NOT implemented)**: Chrome+Edge store, hybrid (local engine + cloud account/credit/AI-translate proxy), public sources only, payOS, billed per video minute (15s rounding, 5-min trial) — full plan: `C:\Users\Admin\.claude\plans\l-n-k-ho-ch-c-desktop-folder-udemy-ng-inherited-pudding.md` (source brief: `Đóng gói lên extension.md`).
+
+## Publish to YouTube (2026-10-03, uncommitted)
+
+`POST /api/jobs/{id}/youtube`, poll `GET` same path (`app/routes_youtube.py`).
+Works for every `done` job, video AND live sync. The button lives in THREE
+places — the first version put it only on the dashboard result card and the
+user reported "chưa có nút này", because they dub from the extension popup
+and live-sync jobs had no "Xem lại" in Lịch sử, so that card was unreachable:
+1. **Extension popup** (ext v0.7.2): `describeYoutube` in `quick-dub.js`
+   (pure, tested) + `renderYoutube`/`onYoutubeClick` in `popup.js`; shown
+   when the open tab's job is `done`, becomes "▶ Xem trên YouTube" after.
+   `GET /api/quick-dub/status` now falls back to the newest `done` job in the
+   on-disk history (`quick_dub.latest_done_snapshot_for_url`) — the in-memory
+   `jobs` dict is empty after every server restart, which made the popup treat
+   already-dubbed videos as "nothing yet".
+2. **Lịch sử rows**: "📺 Đăng YouTube" (opens the result card, then uploads)
+   or "▶ YouTube" link (`youtube_url` is now in the jobs index summary);
+   live-sync jobs now get "▶️ Xem lại" too.
+3. Dashboard result card (`youtubeUploadBtn`, `startYoutubeUpload`).
+`_job_data` applies the same `_repair_stale_live_sync_entry` as Lịch sử, so a
+live-sync job interrupted by a restart but with a complete manifest (14 such
+snapshots on 2026-10-03) is publishable, not "chưa lồng tiếng xong".
+
+- **What gets uploaded** is a dedicated render `<stem>_youtube.mp4`
+  (live sync: `livesync_<sync_id>_youtube.mp4`) in `OUTPUT_DIR` = dubbed audio
+  + small Vietnamese-only subtitle burned bottom-center (font = 3.6% of frame
+  height, 26px@720p). Never `_present`/`_combined`/`_subbed` (user rule: no
+  slides, no quiz; `_subbed` may carry big/animated/bilingual user styles).
+  Video job: burn `.srt` into `_vi.mp4`, audio copied. Live sync job (no video
+  file exists): re-download source via `download_lecture` (video cache first),
+  mix the manifest's VI mp3 with `SIDECHAIN_FILTER`, burn cues from manifest
+  `translation`. Re-render only when the render is older than its sources.
+  ffmpeg runs with `cwd` = the .ass dir so the `ass=` path needs no escaping.
+- **Upload is delegated to the skill `youtube-upload` tool**
+  (`D:\desktop_folder\_math\tools\yt_upload_one.py` + its venv python, token
+  check `~/.claude/skills/youtube-upload/scripts/yt_check.py`), run as a
+  subprocess by `app/youtube_external.py` — the app never reads `_math/secrets`.
+  Env overrides: `YOUTUBE_UPLOAD_PYTHON/TOOL/CHECK`. The check runs BEFORE
+  every upload because the tool opens a browser and hangs if the token is dead.
+  A self-written OAuth backend was built then removed at the user's request
+  ("Có skill up video youtube rồi") — don't re-add it. Docker has no access to
+  that tool, so the button reports "không tìm thấy công cụ" there.
+- **"🔑 Đăng nhập lại YouTube" (2026-10-16, ext v0.10.3)** — NOT a re-added
+  OAuth backend. Behaviour:
+  - `POST /api/youtube/login` runs the skill tool's own login line
+    (`pipeline.youtube.get_service()` with cwd = tool repo root) as a
+    non-blocking subprocess. Only one runs at a time, and it is killed after
+    5 min.
+  - `GET` reports `running`/`done`/`error` (`youtube_external.start_login` /
+    `login_status`) and re-checks the token once the process exits.
+  - The button shows in the popup and on the dashboard only when a publish was
+    refused with `reason: "token_dead"`. Every pre-start refusal is now stored in
+    `_publish_tasks` (`_refuse`), because the popup's 2s poll used to turn a 409
+    into `idle` and the click looked like a silent background upload.
+  - Caveat: a token that is revoked but not yet expired makes `get_service()`
+    return without opening a browser. The status then says "Đăng nhập chưa
+    thành công".
+- Defaults: `private`, category 27, `defaultAudioLanguage=vi`, title
+  `[Lồng tiếng Việt] <title>` (≤100 chars, `<`/`>` stripped). `youtube_url` is
+  persisted on the Job + snapshot → a second click never re-uploads.
+- Measured: 6-min Coursera live-sync job → download + render 112s; Whisper on
+  the render's first 12s = `vi` p=1.0, text matches the burned cue.
+
+## Translate by URL list / Coursera module (2026-10-09, uncommitted)
+
+Dashboard tab "Khóa học" → card **"Dịch theo danh sách video / module"**
+(`app/static/translate-list.js`, UMD, tested by
+`tests/static_js/translate_list.test.js`). Paste many links (any web source,
+max 60) or pick lectures from a Coursera outline → ONE combined `[n]` file
+(download .txt or copy) → user translates once → import ONE file (paste or
+.txt) → every video is dubbed sequentially as live sync, unattended.
+
+- **Not a new pipeline.** It is the LinkedIn whole-course translate batch
+  generalized: same state store (`output/linkedin_translate_batches/`, ids
+  `list-<sha1>`), same import/coverage check (>20% missing lines in any video
+  blocks the whole batch), same orchestrator. The only LinkedIn-hard-coded
+  bits were the curriculum step and the child job's `source`; each lecture
+  now carries its own `source` (old lectures without it = LinkedIn).
+  Shared builder: `routes_linkedin_translate.build_batch_lectures` /
+  `batch_settings`. New routes in `app/routes_translate_list.py`:
+  `POST /api/translate-batch/export-urls`, `GET /api/coursera/outline`, and
+  generic aliases `/api/translate-batch/{id}/import|resume|cancel` (same
+  handlers as the `/api/linkedin-learning/...` ones).
+- Coursera outline = `onDemandCourseMaterials.v2` with
+  `includes=modules,lessons,items` (`coursera.parse_course_outline`, pure).
+  Only `typeName == "lecture"` items; items the API returns without details
+  (locked quizzes) are skipped. `already_done` = in job history OR `done` in
+  any batch — batch child jobs are synthetic and never reach Lịch sử, so
+  history alone made finished videos look undone.
+- Cookies per video: a `cookie_ref` is only used if it matches the video's
+  domain (`cookie_file_matches_source`); sources needing login fall back to
+  `find_usable_cookies`; Coursera audit/YouTube run anonymous.
+- `find_imported_lecture_translation` now applies to every source (was
+  LinkedIn only) and matches YouTube by video id (`lecture_match_key`) —
+  `sanitize_url_for_display` drops the query, which would make every
+  `watch?v=` URL the same video.
+- Re-exporting the same list keeps videos already `done` (same URL + same
+  segment count), so reloading the page and exporting again is safe.
+- Trap hit while building: a button in the card had no click handler; the
+  JS test now asserts every `*Btn` in the card is wired.
+- Measured: Module 2 "Physician Payment" remaining 5 Coursera videos → export
+  105 lines in seconds (official VTT, no Whisper).
+- **"🤖 Dịch bằng ChatGPT" (ext v0.8.0, 2026-10-09, NOT yet run against the
+  real chatgpt.com UI)**: the button opens `https://chatgpt.com/#dub-batch=<id>`;
+  content script `chatgpt-bridge.js` (+ pure `chatgpt-bridge-core.js`, tested
+  in `tests/extension/chatgpt_bridge.test.js`) shows a panel, and only the
+  user's "Bắt đầu" click runs it (a link alone must never auto-send). It pulls
+  `GET /api/translate-batch/{id}/chatgpt-chunks` (`app/chatgpt_bridge.py`:
+  ~100 lines/8000 chars per self-contained prompt; videos already `done` are
+  returned as `prefill_text`, not re-sent), types each prompt into the
+  composer, waits for the reply, re-asks only missing `[n]` lines (≤2 times),
+  saves progress in `chrome.storage.local`, then POSTs the normal import.
+  Needs `state["export_lines"]`, saved by every export since this change —
+  older batches get 409 "Xuất lại". **First real run (2026-10-10, ChatGPT Plus):**
+  composer + send worked, but the 2026-10 UI has NO `data-message-author-role` —
+  a reply is a `[data-chatgpt-selection-message-id]` block outside
+  `[data-user-message-bubble]`, and that id only appears once the reply is
+  COMPLETE; while streaming there is only `[data-talvt-turn-state="in_progress"]`
+  (→ `"complete"`), no stop-button testid. Old turns are virtualized, so new
+  replies are detected by message-id set, not by count. ~34s per 43-line chunk.
+  ALL ChatGPT DOM selectors live in
+  `SELECTORS` at the top of `chatgpt-dom.js` (shared DOM driver since ext
+  v0.9.0); when ChatGPT changes its UI, fix them there. Headless Playwright
+  gets a Cloudflare challenge on chatgpt.com, so it can only be verified in the
+  user's real logged-in Chrome.
+- **Sketchnote + lecture video (Bước 3, ext v0.9.0, 2026-10-10; ChatGPT part
+  NOT yet run against the real UI)**. One sketchnote image per batch video →
+  a NEW lecture video that keeps the dubbed Vietnamese voice exactly and shows
+  the image with a camera flying to each idea while the teacher talks about it.
+  - "🎨 Vẽ sketchnote bằng ChatGPT" opens `https://chatgpt.com/#dub-sketch=<id>`.
+    `chatgpt-sketchnote.js` asks for ONE image per lecture, using the prompt
+    from `app/sketchnote.py::build_prompt` (VI translation, or the EN source
+    lines). For each lecture it opens a new chat, waits for the image to stop
+    changing, and POSTs it as a data URL. Again, only the user's "Bắt đầu"
+    click starts it.
+    - If the image is cross-origin, `background.js` `chatgpt-fetch-image`
+      downloads it instead. It only does this for senders on chatgpt.com and
+      for hosts allowed by `isChatgptImageUrl` (chatgpt.com, *.oaiusercontent.com).
+    - Each lecture gets at most 2 attempts. Two consecutive failures stop the
+      run (they usually mean the ChatGPT image quota is exhausted).
+  - Images are saved as PNG in `OUTPUT_DIR/sketchnote_lectures/<batch>/`. The
+    dashboard grid also allows a manual 📤 upload per lecture and a 📋 copy of
+    the prompt.
+  - "🎬 Tạo video bài giảng" → `POST .../lecture-video-brief` writes
+    `brief.json` and returns a prompt for the user to paste into Claude Code.
+    Claude then follows the project skill
+    `.claude/skills/sketchnote-lecture-video`:
+    `cues` → `grid` → write a plan → `preview` → `render` → `combine`, all via
+    `python -m app.sketchnote_video`.
+    - The camera math is pure (`app/sketchnote_plan.py`). `normalize_plan`
+      fixes any hand-written plan instead of failing.
+    - The renderer uses Pillow `resize(box=float)` (subpixel, no zoompan
+      jitter) with 6 processes, piping frames to x264 `veryfast`. Then it does
+      a concat copy and muxes the original mp3 with `apad -t`.
+    - Measured: a 4-min lecture renders in ≈2 min at 1080p; video length =
+      voice length.
+  - Trap: ffmpeg concat lists on Windows need paths relative to the list file
+    with `/` (an absolute `C:/...` gets the list dir prepended).
+  - Trap: the stage must have integer size, or Pillow rejects a box 0.4 px
+    past the edge.
+
+## Batch YouTube publish + cleanup (2026-10-10, uncommitted)
+
+`POST /api/translate-batch/{id}/youtube {"privacy":"private","follow":true}` (`app/routes_batch_youtube.py`
++ pure `app/batch_youtube.py`). It exists because batch child jobs are synthetic and never reach
+Lịch sử, so the per-job YouTube button cannot reach them.
+
+How it works:
+- One global lock, one video at a time: render (`routes_youtube.render_publish_video`, live-sync
+  kind), upload, then record.
+- Records go to the lecture's `youtube_url` AND to `output/youtube_published.json` (dedup across
+  batches, keyed by `lecture_match_key`).
+- After each upload it deletes the render, `downloads/youtube_<sync_id>`, the cached source video and
+  `downloads/_cache/tts/<video_id>`. The TTS cue cache has NO eviction of its own; it reached 6.6 GB
+  before this.
+- The request is persisted in the batch state as `youtube_publish`, with the pinned `channel`.
+  - On server startup the publish queue auto-resumes.
+  - A channel mismatch refuses the upload.
+  - A quota/429 error waits 1h and retries.
+
+Limits and gaps:
+- Measured: 99 uploads in one day, then HTTP 429. That is the daily limit, NOT the ~6/day API
+  guess.
+- Dubbing (the translate-batch orchestrator) still does NOT auto-resume after a restart:
+  `POST /api/translate-batch/<id>/resume`.
+
+## Highlight presentation video from chosen sections (ext v0.10.0, 2026-10-10, uncommitted)
+
+The extension adds two floating buttons on a FINISHED live-sync dub (`highlight-panel.js` + pure
+`highlight-core.js`, wired through a read-only `globalThis.UdemyLiveSyncBridge` exposed at the end
+of `content.js`):
+
+- **"⭐ Đánh dấu đoạn này"** saves the current time to `chrome.storage` (`highlight:stars:<sync_id>`).
+- **"🎬 Video trình bày"** opens a fixed overlay. It lists the ~45s sections from
+  `GET /api/live-sync/{id}/sections` (`app/highlight_video.build_sections`: cut at sentence end,
+  20–75s, long pause = boundary, short tail merged). Starred sections are pre-ticked, and clicking a
+  time seeks.
+- Style:
+  - **slides**: `app/routes_highlight.py` cuts the EXACT dub mp3 to the chosen ranges (atrim + fade,
+    0.8s silence between ranges), then `presentation.generate_slide_plan`, Playwright PNGs, and a
+    mux → `OUTPUT_DIR/highlight_<sync_id>_<key>.mp4`, served by `/api/downloads`.
+  - **claude**: writes `highlights/<sync>/<key>/brief.json` (+ `cues.json`, `voice.mp3`) and returns
+    a prompt for the project skill `.claude/skills/highlight-presentation-video`.
+- The popup also has the button. It messages the tab with `highlight:open`.
+- `background.js PANEL_FILES` must include both new scripts, or generic sites lack the feature.
+
+Implementation notes:
+- One heavy render runs at a time (`asyncio.Lock`), because Playwright plus ffmpeg plus TTS caused an
+  OOM.
+- Intermediate files (frames, `slides.mp4`, tmp) are deleted even on failure.
+- The key includes the audio file name and mtime, so a re-dub never serves a stale video.
+
+Measured: a 6-section lecture, 3 sections chosen (2 adjacent → merged) → a 144.6s video in 313s while
+TTS was running. Duration matched exactly, and the Vietnamese slides highlighted the spoken bullet.
 
 ## Pipeline architecture
 
@@ -288,6 +722,7 @@ Shared download + dub flow, mirrored between root scripts and `app/`:
 - The old "multiple workers mix voices" symptom was not caused by parallelism itself. In single-voice preset mode, passing `codes=None` let VieNeu sample a speaker per sentence; each job must pass an explicit `voice_name` or resolved preset codes into every TTS submit.
 - Do not rely on mutable global `set_preset_voice()` for normal preset jobs. Keep global `_T_CODES` / `_W_CODES` as clone/fallback state only; preset web and CLI jobs should resolve voice codes per job.
 - Clone voice takes priority over preset voice. Clone jobs need source audio first, so web background pre-synthesis should be skipped when clone voice is requested.
+- **AI Auto used to silently cancel clone (fixed 2026-10-07).** The AI Director prompt shows `"clone_voice": false` as its example, the AI echoes it plus a preset voice, and both apply sites (`main.py` ai_auto branch, `dubbing.py` `ai_director_cb`) applied cfg verbatim → a user-ticked clone job was voiced by "Đức Trí". `ai_director.apply_user_voice_locks` now forces `clone_voice=True` + `tts_engine=vieneu` whenever the user asked for clone. Tell-tale in the log: with clone working, "Bắt đầu TTS … song song" must NOT appear before audio extraction; expect `[VOICE] … clone voice requires source audio` then `Đã clone giọng từ âm gốc`.
 - Local Windows defaults live in `start.bat`: `VIENEU_WORKERS=2` and `VIENEU_STRETCH_WORKERS=2`. Docker can run with a higher VieNeu worker count, but keep stretch concurrency conservative while ONNX engines are resident.
 - For this area, prefer focused verification first: `python -m pytest tests/test_dub_helpers.py -q`, then `python -m pytest tests -q`. Repo-root `pytest` can discover ad-hoc root scripts and hang or fail for reasons unrelated to the app tests.
 
@@ -746,6 +1181,38 @@ Suggested implementation order:
 ## ffmpeg resolution
 
 Both sides look for a bundled binary first, then fall back to PATH. The root `ffmpeg.exe` (~64 MB) is **gitignored** (not in the repo — a clean checkout/worktree has none, so `tests/test_preview.py` fails there with "ffmpeg could not be found"; copy it in or put ffmpeg on PATH); the Docker image installs ffmpeg via apt instead. `app/main.py` probes `ffmpeg.exe` → `ffmpeg` → PATH.
+
+## Delivery sidecar + safe restarts (2026-10-17)
+
+- **The sidecar can die silently.** After several hard restarts of :8899, the
+  delivery sidecar on :8898 was gone: no process, no trace, because its stderr
+  went to DEVNULL. The extension then fell back to :8899, which lags up to 7s
+  under TTS. **Cause found (2026-10-19):** `logs/delivery_sidecar.log` and the
+  main server log both end in `forrtl: error (200): program aborting due to
+  window-CLOSE event`. The Intel Fortran runtime (numpy/MKL) kills the process
+  when the console window hosting it is closed, and the sidecar shares that
+  console. Start the server detached (no console window) to avoid it.
+- **"Dub ready but can't hear it" on a mid-video start (2026-10-19).** This
+  was the Learning quiz, not live sync. It was on by default and paused video
+  AND dub every ~3 min. Opening at `&t=209s` fired the 180s question batch at
+  once. It is now opt-in. Old per-lecture saves with `enabled:true` but no
+  `optIn` are ignored, because they only recorded the old default.
+- **The fix, in `app/main.py`:**
+  - stderr now goes to `logs/delivery_sidecar.log`;
+  - `_spawn_delivery_sidecar` adopts a sidecar that already answers
+    `/healthz` with role `live-sync-delivery-sidecar` (an orphan of a killed
+    server), instead of spawning one that would die on the busy port;
+  - `_sidecar_watchdog` probes every 30s and respawns, at most 10 times.
+- **"❌ Không kết nối được" in the extension** comes from `background.js`
+  `startQuickDub`. It means the `fetch` to `/api/quick-dub` threw, i.e. the main
+  server did not accept the connection, usually during a restart. It is NOT a
+  live-sync or resolver failure. Check the server log for `POST /api/quick-dub`
+  at that time.
+- **Check before restarting the server.** The `jobs` dict is memory-only. A
+  restart killed an owner's `awaiting_translation` job ("❌ Job not found").
+  `GET /api/jobs/active` lists every non-terminal job, including those waiting
+  for a translation, plus running Đọc ngay readings. Restart only when it
+  reports `idle: true`.
 
 ## Security Configuration (CORS Relaxation)
 

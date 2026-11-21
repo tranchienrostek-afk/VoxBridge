@@ -43,7 +43,11 @@ def track_translate_batch_task(course_id: str, task: asyncio.Task) -> asyncio.Ta
     return task
 
 
-def _resolve_cookie_info(cookie_ref: Optional[str], cookie_refs: dict) -> tuple[Optional[str], Optional[str]]:
+def _resolve_cookie_info(
+    cookie_ref: Optional[str],
+    cookie_refs: dict,
+    source: str = "linkedin_learning",
+) -> tuple[Optional[str], Optional[str]]:
     """Explicit cookie_ref first; otherwise fall back to whatever LinkedIn
     cookies are currently usable on disk.
 
@@ -59,6 +63,9 @@ def _resolve_cookie_info(cookie_ref: Optional[str], cookie_refs: dict) -> tuple[
     a real run: export succeeded (its own cookie resolution already had this
     fallback), but every one of 12 lectures then failed at run time.
     """
+    if source != "linkedin_learning":
+        return _resolve_non_linkedin_cookies(cookie_ref, cookie_refs, source)
+
     if cookie_ref:
         info = cookie_refs.get(cookie_ref)
         if info and info.get("path"):
@@ -68,22 +75,60 @@ def _resolve_cookie_info(cookie_ref: Optional[str], cookie_refs: dict) -> tuple[
     return find_latest_usable_linkedin_cookies()
 
 
+def _resolve_non_linkedin_cookies(
+    cookie_ref: Optional[str], cookie_refs: dict, source: str
+) -> tuple[Optional[str], Optional[str]]:
+    """Lô "danh sách link" có thể trộn nguồn (Coursera, YouTube, Udemy...).
+
+    Cookie_ref chỉ được dùng khi đúng domain của nguồn bài đó — dashboard giữ
+    MỘT ref chung cho mọi nền tảng, nên ref Udemy cũ không được lọt sang bài
+    Coursera. Nguồn cần đăng nhập (Udemy...) rơi về cookies còn dùng được gần
+    nhất trên đĩa; nguồn không cần cookies (Coursera học thử, YouTube) chạy
+    ẩn danh."""
+    from app.cookies import cookie_file_matches_source
+
+    if cookie_ref:
+        info = cookie_refs.get(cookie_ref) or {}
+        path = info.get("path")
+        if path and cookie_file_matches_source(path, source):
+            return path, info.get("user_agent")
+
+    from app.cookie_registry import PLATFORM_FOR_SOURCE, find_usable_cookies
+    platform = PLATFORM_FOR_SOURCE.get(source)
+    if not platform:
+        return None, None
+    from app.main import COOKIES_DIR
+    usable = find_usable_cookies(COOKIES_DIR, platform)
+    if not usable:
+        return None, None
+    return usable.get("path"), usable.get("user_agent")
+
+
+def lecture_source(lecture: dict) -> str:
+    # Lô cũ (chỉ LinkedIn) không lưu "source" theo từng bài.
+    return lecture.get("source") or "linkedin_learning"
+
+
 def _synthetic_job_for_lecture(state: dict, lecture: dict, cookie_refs: dict):
     from app.main import Job  # local import to avoid a circular import at module load time
 
     settings = state["settings"]
-    cookies_file, user_agent = _resolve_cookie_info(state.get("cookie_ref"), cookie_refs)
+    source = lecture_source(lecture)
+    cookies_file, user_agent = _resolve_cookie_info(state.get("cookie_ref"), cookie_refs, source)
+    prefix = "li-translate" if source == "linkedin_learning" else "list-translate"
     return Job(
-        job_id=f"li-translate-{state['course_id']}-{lecture['lecture_id']}",
+        job_id=f"{prefix}-{state['course_id']}-{lecture['lecture_id']}",
         url=lecture["url"],
         cookies_file=cookies_file,
         user_agent=user_agent,
-        source="linkedin_learning",
+        source=source,
         tts_engine=settings["tts_engine"],
         voice=settings["voice"] or None,
         content_mode=settings["content_mode"],
         ai_auto=False,            # manual path — translation is already known, never AI-auto
-        auto_translate=False,
+        # Bài không lấy được phụ đề lúc xuất (0 dòng trong file) thì không có
+        # bản dịch nào để áp — chạy Whisper + dịch tự động thay vì ra bản câm.
+        auto_translate=not lecture.get("segment_count"),
         output_mode="live_sync",  # never download the full video
         force_rebuild_live_sync=False,
         use_cache=True,           # lets a cached subtitle (from export's own fetch) short-circuit re-download
@@ -121,7 +166,7 @@ async def run_lecture_translate_batch(output_dir: str, base_dir: str, course_id:
             translation_text = lecture.get("translation_text") or ""
 
             cached = _live_sync.get_cached_manifest(
-                output_dir, job.download_url, state["settings"], source="linkedin_learning"
+                output_dir, job.download_url, state["settings"], source=job.source
             )
             if cached:
                 batches.set_lecture_status(
@@ -139,7 +184,7 @@ async def run_lecture_translate_batch(output_dir: str, base_dir: str, course_id:
                 _expected=expected_count, _text=translation_text,
             ):
                 _job.update(stage, pct, msg, meta)
-                batches.set_lecture_progress(output_dir, course_id, _lecture_id, stage, msg)
+                batches.set_lecture_progress(output_dir, course_id, _lecture_id, stage, msg, pct)
 
                 if stage == "awaiting_subtitle_choice":
                     # run_live_sync_job has a SECOND pause point besides the
@@ -174,7 +219,7 @@ async def run_lecture_translate_batch(output_dir: str, base_dir: str, course_id:
                 actual_count = len(_job.transcript_en or [])
                 if actual_count != _expected:
                     print(
-                        f"[WARN] linkedin translate-batch {course_id}: lecture {_lecture_id} "
+                        f"[WARN] translate-batch {course_id}: lecture {_lecture_id} "
                         f"segment count drift (export={_expected}, now={actual_count}) — "
                         f"khong the ap dung ban dich da luu, bo qua bai nay.",
                         flush=True,
@@ -186,7 +231,7 @@ async def run_lecture_translate_batch(output_dir: str, base_dir: str, course_id:
                 result = apply_manual_translation(_job, _text)
                 if not result["ok"]:
                     print(
-                        f"[WARN] linkedin translate-batch {course_id}: lecture {_lecture_id} "
+                        f"[WARN] translate-batch {course_id}: lecture {_lecture_id} "
                         f"apply_manual_translation loi: {result['error']}",
                         flush=True,
                     )
@@ -224,7 +269,7 @@ async def run_lecture_translate_batch(output_dir: str, base_dir: str, course_id:
                     output_dir, course_id, lecture["lecture_id"], "error", error=str(exc)
                 )
                 print(
-                    f"[WARN] linkedin translate-batch {course_id}: lecture {lecture['lecture_id']} that bai: {exc}",
+                    f"[WARN] translate-batch {course_id}: lecture {lecture['lecture_id']} that bai: {exc}",
                     flush=True,
                 )
             finally:

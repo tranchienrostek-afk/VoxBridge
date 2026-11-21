@@ -42,7 +42,10 @@ test('rong va dang go do -> empty, khong phai generic', () => {
 
 test('URL khong khop nen tang nao -> generic, KHONG bi ep ve udemy', () => {
     assert.equal(detectPlatform('https://example.com/x').name, 'generic');
-    assert.equal(detectPlatform('https://learn.deeplearning.ai/courses/x').name, 'generic');
+    assert.equal(detectPlatform('https://www.anthropic.com/engineering/x').name, 'generic');
+    // deeplearning.ai co nen tang rieng tu 2026-10-17 (app/deeplearning_ai.py)
+    assert.equal(detectPlatform('https://learn.deeplearning.ai/courses/x/lesson/y/z').name, 'deeplearning_ai');
+    assert.equal(detectPlatform('https://notdeeplearning.ai/x').name, 'generic');
 });
 
 test('khong false-positive tren host gan giong', () => {
@@ -76,7 +79,7 @@ test('supportsLiveSync bat cho dung cac nen tang extension co trong manifest', (
     // content.js da co profile rieng — co lech giua hai ben, nguoi dung thay
     // "extension khong bat duoc video" ma khong hieu vi sao.
     const liveSync = PLATFORMS.filter((p) => p.supportsLiveSync).map((p) => p.name);
-    assert.deepEqual(liveSync.sort(), ['coursera', 'udemy', 'youtube']);
+    assert.deepEqual(liveSync.sort(), ['coursera', 'deeplearning_ai', 'udemy', 'youtube']);
 });
 
 test('supportsCourseBatch chi bat cho udemy', () => {

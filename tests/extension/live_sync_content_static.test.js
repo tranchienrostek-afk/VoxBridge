@@ -73,6 +73,18 @@ test('content script watches Udemy SPA lecture changes and stops stale audio', (
   assert.match(contentJs, /Chua co ban dich audio\/sub cho video nay/);
 });
 
+test('lecture change clears the previous sync id before re-resolving', () => {
+  // Bug: chuyên từ bài A sang bài B (YouTube SPA). resolve chỉ xoá syncInput
+  // khi 404; gặp lỗi mạng/timeout (server bận TTS) thì ID bài A còn nguyên và
+  // auto-reconnect phát lại bản lồng tiếng bài A trên trang bài B. watchLectureChange
+  // phải tự xoá syncInput ngay khi đổi bài, TRƯỚC khi disconnect/resolve.
+  const fnMatch = contentJs.match(/function watchLectureChange\(\) \{[\s\S]*?\n  \}/);
+  assert.ok(fnMatch, 'watchLectureChange function body not found');
+  const body = fnMatch[0];
+  assert.match(body, /syncInput\.value = '';/);
+  assert.match(body, /if \(previousLectureUrl\) \{[\s\S]*?syncInput\.value = '';[\s\S]*?disconnect\('lecture-change', false\);[\s\S]*?\}/);
+});
+
 test('content script resolves live sync data on YouTube watch pages', () => {
   assert.match(contentJs, /location\.hostname\.endsWith\('youtube\.com'\)/);
   assert.match(contentJs, /location\.pathname !== '\/watch'/);
@@ -106,7 +118,7 @@ test('extension manifest matches Facebook pages', () => {
   );
   assert.ok(manifest.host_permissions.includes('https://*.facebook.com/*'));
   assert.ok(manifest.content_scripts[0].matches.includes('https://*.facebook.com/*'));
-  assert.equal(manifest.version, '0.7.0');
+  assert.equal(manifest.version, '0.11.2');
 });
 
 test('content script gates playback readiness and requests prioritize on unready seek', () => {
@@ -129,8 +141,26 @@ test('content script never gates readiness on manifests that predate progressive
   assert.ok(fnMatch, 'isTimeReady function body not found');
   const body = fnMatch[0];
   assert.match(body, /isFullyStreamed\(manifest\)/);
-  const returnTrueBeforeLoop = /if \(isFullyStreamed\(manifest\)\) return true;[\s\S]*for \(const segment/;
-  assert.match(body, returnTrueBeforeLoop, 'isFullyStreamed check must run before the per-segment ready check');
+  // hasUnloadedAudio is false for such manifests (no newer file pending), so
+  // this still returns before any per-segment flag is read.
+  const returnTrueBeforeLoop = /if \(isAudioComplete\(manifest\) && !hasUnloadedAudio\(manifest\)\) return true;[\s\S]*for \(const \[index, segment\]/;
+  assert.match(body, returnTrueBeforeLoop, 'isAudioComplete check must run before the per-segment ready check');
+});
+
+test('"complete" means every voiced cue is in the served audio, not just ready >= total', () => {
+  // Regression (k6RMl, 2026-10-16): the server writes ready=27/27 while the
+  // served file still holds 4 cues (the final export is not written yet). A
+  // connect in that window used the ready count alone: no streaming poll was
+  // started and isTimeReady let playback run — the rest of the lecture stayed
+  // silent until the page was reloaded.
+  const helper = contentJs.match(/function isAudioComplete\(manifest\) \{[\s\S]*?\n  \}/);
+  assert.ok(helper, 'isAudioComplete function body not found');
+  assert.match(helper[0], /isFullyStreamed\(manifest\) && !hasPendingAudioExport\(manifest\)/);
+
+  const connect = contentJs.match(/async function connect\(options = \{\}\) \{[\s\S]*?\n  \}/);
+  assert.ok(connect, 'connect function body not found');
+  assert.match(connect[0], /if \(!isAudioComplete\(manifest\)\) \{\s*startStreamingPoll\(\);/);
+  assert.doesNotMatch(connect[0], /if \(!isFullyStreamed\(manifest\)\)/);
 });
 
 test('isTimeReady waits for voiced cues whose audio is not in the served file yet', () => {
@@ -187,7 +217,7 @@ test('extension manifest version bumped for sidecar routing', () => {
   const manifest = JSON.parse(
     fs.readFileSync(path.join(__dirname, '../../extension/udemy-live-sync/manifest.json'), 'utf8'),
   );
-  assert.equal(manifest.version, '0.7.0');
+  assert.equal(manifest.version, '0.11.2');
 });
 
 test('resolver 404 backoff is short enough to pick up a just-started job', () => {
@@ -274,6 +304,14 @@ test('content script runs learning quiz prompts during playback', () => {
   assert.match(panelCss, /\.udemy-live-sync-quiz-choice/);
 });
 
+test('learning quiz is opt-in: off by default and old auto-saved "on" is ignored', () => {
+  // Quiz pauses video + dub every ~3 min; default-on made a ready dub look broken.
+  assert.match(contentJs, /<input type="checkbox" data-learning-enabled>/);
+  assert.doesNotMatch(contentJs, /data-learning-enabled checked/);
+  assert.match(contentJs, /learning: \{ enabled: learningInput\.checked, optIn: true \}/);
+  assert.match(contentJs, /learningInput\.checked = data\.learning\.optIn === true && data\.learning\.enabled === true;/);
+});
+
 test('content script panel can be dragged, minimized, and persisted', () => {
   assert.match(contentJs, /PANEL_STATE_KEY/);
   assert.match(contentJs, /data-panel-drag-handle/);
@@ -296,6 +334,7 @@ test('extension manifest matches Tier-1 and generic domains', () => {
     'https://*.instagram.com/*',
     'https://*.linkedin.com/*',
     'https://*.coursera.org/*',
+    'https://*.deeplearning.ai/*',
   ];
   expected.forEach((domain) => {
     assert.ok(manifest.host_permissions.includes(domain), `Manifest host_permissions missing: ${domain}`);
@@ -486,4 +525,45 @@ test('lecture resolver backs off on network errors, not just on 404', () => {
   // Reset ngay khi server tra loi lai — ca nhanh 404 lan nhanh thanh cong.
   const resets = body.match(/state\.lectureResolveErrorStreak = 0;/g) || [];
   assert.ok(resets.length >= 2, `can reset streak o ca 2 nhanh, thay ${resets.length}`);
+});
+
+test('streaming poll fetches audio only when the server has a NEW file, not on every ready tick', () => {
+  // Stutter before 100%: every ~5s poll saw segments_ready grow and re-downloaded
+  // + restarted the (unchanged) audio file mid-word.
+  const pollMatch = contentJs.match(/function startStreamingPoll\(\) \{[\s\S]*?\n  \}/);
+  assert.ok(pollMatch, 'startStreamingPoll function body not found');
+  assert.match(pollMatch[0], /if \(hasUnloadedAudio\(fresh\)\) \{\n\s*reloadAudioSource\(\);/);
+  const reloadMatch = contentJs.match(/async function reloadAudioSource\(\) \{[\s\S]*?\n  \}/);
+  assert.ok(reloadMatch, 'reloadAudioSource function body not found');
+  assert.match(reloadMatch[0], /state\.loadedAudio\.filename === filename\) return;/);
+});
+
+test('audio swap waits for a silent moment, resumes at the video clock, and leaves play/pause to the controller', () => {
+  const swapMatch = contentJs.match(/function tryAudioSwap\(\) \{[\s\S]*?\n  \}/);
+  assert.ok(swapMatch, 'tryAudioSwap function body not found');
+  const body = swapMatch[0];
+  assert.match(body, /api\.shouldSwapAudioNow\(/);
+  assert.match(body, /audio\.currentTime = state\.controller\.targetTime\(\);/);
+  assert.match(body, /state\.controller\.correctDrift\(\);/);
+  assert.doesNotMatch(body, /\.play\(\)/);
+  assert.doesNotMatch(body, /resumeAt/);
+});
+
+test('readiness gate uses the cues of the audio file actually loaded, not the newest manifest', () => {
+  const fnMatch = contentJs.match(/function isTimeReady\(timeSeconds\) \{[\s\S]*?\n  \}/);
+  assert.ok(fnMatch, 'isTimeReady function body not found');
+  assert.match(fnMatch[0], /segment\.voiced && !loadedAudioHas\(index, segment\)/);
+  assert.match(contentJs, /state\.loadedAudio = \{ filename: manifest\.audio_filename \|\| '', inAudio: inAudioSet\(manifest\) \};/);
+});
+
+test('deeplearning_ai matcher only activates on lesson pages and builds id matching app/deeplearning_ai.py', () => {
+  const contentJs = fs.readFileSync(path.join(__dirname, '../../extension/udemy-live-sync/content.js'), 'utf8');
+  const start = contentJs.indexOf("name: 'deeplearning_ai'");
+  const end = contentJs.indexOf("name: 'generic'");
+  assert.ok(start > -1 && end > start, 'deeplearning_ai matcher block not found');
+  const block = contentJs.slice(start, end);
+  assert.match(block, /prefix:\s*'dl'/);
+  assert.match(block, /hosts:\s*\['deeplearning\.ai'\]/);
+  assert.match(block, /\$\{match\[1\]\}_\$\{match\[2\]\}/);
+  assert.match(block, /if \(!match\) return '';/);
 });

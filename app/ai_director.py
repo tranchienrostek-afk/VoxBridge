@@ -172,6 +172,18 @@ def _validate_config(raw: dict, voice_names: set[str]) -> dict:
     return cfg
 
 
+def apply_user_voice_locks(cfg: dict, user_clone: bool) -> dict:
+    """Lựa chọn clone giọng của người dùng luôn thắng AI Director.
+
+    Prompt gợi ý mẫu `"clone_voice": false` nên AI hay trả false kèm một giọng
+    preset; áp thẳng cfg sẽ lặng lẽ tắt clone mà người dùng đã bật. edge_tts
+    không clone được nên cũng khoá engine về vieneu. Trả dict mới.
+    """
+    if not user_clone:
+        return dict(cfg)
+    return {**cfg, "clone_voice": True, "tts_engine": "vieneu"}
+
+
 async def decide_config(segments: list[dict], voices: list[dict], metrics: dict) -> dict:
     """Hỏi AI Director chọn cấu hình. Trả dict đã validate (rỗng nếu AI không khả dụng)."""
     if not ai_client.is_available() or not segments:

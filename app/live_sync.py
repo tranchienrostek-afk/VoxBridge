@@ -4,11 +4,15 @@ from __future__ import annotations
 import bisect
 import hashlib
 import json
+import logging
 import math
 import os
 import re
+import shutil
+import subprocess
 import threading
 import time as _time
+import traceback
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -234,11 +238,7 @@ def save_manifest(output_dir: str | os.PathLike, manifest: dict[str, Any]) -> Pa
     return manifest_path
 
 
-def load_manifest(output_dir: str | os.PathLike, sync_id: str) -> Optional[dict[str, Any]]:
-    target_dir = artifact_dir(output_dir, sync_id)
-    if target_dir is None:
-        return None
-    manifest_path = target_dir / "manifest.json"
+def _read_manifest_json(manifest_path: Path) -> Optional[dict[str, Any]]:
     if not manifest_path.is_file():
         return None
     try:
@@ -258,7 +258,16 @@ def load_manifest(output_dir: str | os.PathLike, sync_id: str) -> Optional[dict[
             manifest, _ = json.JSONDecoder().raw_decode(text)
         except json.JSONDecodeError:
             return None
-    if not isinstance(manifest, dict):
+    return manifest if isinstance(manifest, dict) else None
+
+
+def load_manifest(output_dir: str | os.PathLike, sync_id: str) -> Optional[dict[str, Any]]:
+    target_dir = artifact_dir(output_dir, sync_id)
+    if target_dir is None:
+        return None
+    manifest_path = target_dir / "manifest.json"
+    manifest = _read_manifest_json(manifest_path)
+    if manifest is None:
         return None
 
     audio_filename = str(manifest.get("audio_filename") or "")
@@ -336,6 +345,14 @@ def _manifest_matches_url(manifest: dict[str, Any], url: str) -> bool:
     if manifest_lecture != wanted_lecture:
         return False
 
+    # Cung NEN TANG la du: youtu.be, m.youtube.com, youtube.com va www.youtube.com
+    # la cung mot video. Van so host cho cac nen tang rieng theo to chuc
+    # (Udemy Business: moi tenant mot subdomain, id bai giang chi duy nhat trong tenant).
+    from app.sources import resolve_profile
+    wanted_profile = resolve_profile(url).name
+    manifest_profile = resolve_profile(source_url).name if source_url else ""
+    if wanted_profile == "youtube" and manifest_profile in ("youtube", ""):
+        return True
     wanted_host = source_host(url)
     manifest_host = source_host(source_url)
     return not manifest_host or not wanted_host or manifest_host == wanted_host
@@ -362,16 +379,54 @@ def _scan_manifests_for_url(
     for child in root.iterdir():
         if not child.is_dir():
             continue
+        summary = _url_summary(child)
+        if summary is None or not _manifest_matches_url(summary, url):
+            continue
         manifest = load_manifest(output_dir, child.name)
         if manifest and _manifest_matches_url(manifest, url):
             matches.append((_manifest_mtime(manifest), manifest))
     return matches
 
 
+# Per-artifact-dir URL fields, keyed by the manifest file's (mtime_ns, size).
+# The extension resolves every few seconds and a full parse of ~500 manifests
+# (some hundreds of KB) took ~5s — longer than its 3s sidecar timeout, so every
+# resolve was aborted and retried on the TTS-busy main server. Only manifests
+# whose URL fields match are fully loaded (and validated) now.
+_URL_SUMMARY_CACHE: dict[str, tuple[tuple[int, int], Optional[dict[str, str]]]] = {}
+
+
+def _url_summary(child: Path) -> Optional[dict[str, str]]:
+    try:
+        stat = (child / "manifest.json").stat()
+    except OSError:
+        return None
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    key = str(child)
+    cached = _URL_SUMMARY_CACHE.get(key)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    # Raw JSON only: validity (audio file present, safe paths) is checked by
+    # load_manifest for the few dirs that match, so it is never cached stale.
+    manifest = _read_manifest_json(child / "manifest.json")
+    summary = None if manifest is None else {
+        "source_url": str(manifest.get("source_url") or ""),
+        "lecture_id": str(manifest.get("lecture_id") or ""),
+    }
+    _URL_SUMMARY_CACHE[key] = (stamp, summary)
+    return summary
+
+
 def manifest_is_complete(manifest: dict[str, Any]) -> bool:
-    """True when every segment is ready — or the manifest predates progressive
-    delivery and carries no counters at all (those are complete by
-    construction; they were only ever saved once, at the end)."""
+    """Complete only when ready cues are also present in the served audio.
+
+    Older manifests without progressive flags remain complete by default.
+    """
+    if any(
+        segment.get("voiced") and segment.get("in_audio") is False
+        for segment in (manifest.get("segments") or [])
+    ):
+        return False
     total = manifest.get("segments_total")
     ready = manifest.get("segments_ready")
     if total is None or ready is None:
@@ -470,7 +525,10 @@ def resolve_manifests_for_urls(
     root = live_sync_root(output_dir)
     if root.is_dir():
         for child in root.iterdir():
-            if child.is_dir():
+            if not child.is_dir():
+                continue
+            summary = _url_summary(child)
+            if summary is not None and any(url and _manifest_matches_url(summary, url) for url in urls):
                 _add(load_manifest(output_dir, child.name), child.name)
 
     def rank(item: tuple[float, dict[str, Any]]) -> tuple[int, float]:
@@ -599,8 +657,58 @@ def _segment_end_ms(segments: list[dict[str, Any]]) -> int:
     return int(end_seconds * 1000)
 
 
+_EXPORT_EVENT_LOCK = threading.Lock()
+
+
+def record_export_event(output_path: str | os.PathLike, phase: str, *, error=None, **details) -> None:
+    """Keep export evidence beside the audio, including after job cleanup/restart."""
+    out = Path(output_path)
+    event = {"time": _time.time(), "phase": phase, "filename": out.name,
+             "pid": os.getpid(), "thread_id": threading.get_ident(), **details}
+    try:
+        event["disk_free_bytes"] = shutil.disk_usage(out.parent).free
+    except OSError:
+        event["disk_free_bytes"] = None
+    try:
+        import psutil
+        event["ram_available_bytes"] = psutil.virtual_memory().available
+        event["process_rss_bytes"] = psutil.Process().memory_info().rss
+    except Exception:
+        pass
+    if error is not None:
+        event.update(error_type=type(error).__name__, message=str(error)[-32768:],
+                     errno=getattr(error, "errno", None), winerror=getattr(error, "winerror", None),
+                     stderr=str(getattr(error, "stderr", "") or "")[-32768:],
+                     traceback="".join(traceback.format_exception(type(error), error, error.__traceback__))[-65536:])
+    try:
+        with _EXPORT_EVENT_LOCK:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with (out.parent / "export_events.jsonl").open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(event, ensure_ascii=True) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+    except Exception:
+        # A full/unwritable artifact disk must not mask the original failure.
+        logging.getLogger(__name__).warning("Cannot persist export event: %s", event, exc_info=True)
+
+
+def _validate_exported_audio(path: Path, expected_duration_ms: int) -> None:
+    probe = getattr(AudioSegment, "ffprobe", "ffprobe")
+    result = subprocess.run(
+        [probe, "-v", "error", "-select_streams", "a:0", "-show_entries",
+         "format=duration:stream=codec_type", "-of", "json", str(path)],
+        capture_output=True, text=True, timeout=30, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    metadata = json.loads(result.stdout)
+    actual = float(metadata["format"]["duration"])
+    if not metadata.get("streams") or not math.isfinite(actual) or abs(actual * 1000 - expected_duration_ms) > 150:
+        raise RuntimeError(f"Audio duration mismatch: expected {expected_duration_ms}ms, got {actual}s")
+
+
 def _atomic_export_audio(
-    segment: AudioSegment, out: Path, fmt: str, parameters: Optional[list[str]] = None
+    segment: AudioSegment, out: Path, fmt: str, parameters: Optional[list[str]] = None,
+    expected_duration_ms: Optional[int] = None,
 ) -> None:
     """Export *segment* to *out* via a uniquely-named temp file + atomic replace.
 
@@ -618,7 +726,21 @@ def _atomic_export_audio(
     """
     out.parent.mkdir(parents=True, exist_ok=True)
     temp_out = out.with_suffix(out.suffix + f".{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
-    segment.export(temp_out, format=fmt, parameters=parameters)
+    record_export_event(out, "encode_start", duration_ms=len(segment), pcm_bytes=len(segment.raw_data))
+    try:
+        segment.export(temp_out, format=fmt, parameters=parameters)
+    except Exception as exc:
+        record_export_event(out, "export_error", stage="encode", error=exc)
+        raise
+    record_export_event(out, "encode_complete", bytes_written=temp_out.stat().st_size)
+    if expected_duration_ms is not None:
+        record_export_event(out, "validation_start", expected_duration_ms=expected_duration_ms)
+        try:
+            _validate_exported_audio(temp_out, expected_duration_ms)
+        except Exception as exc:
+            record_export_event(out, "export_error", stage="validation", error=exc)
+            raise
+        record_export_event(out, "validation_complete", expected_duration_ms=expected_duration_ms)
 
     # PermissionError (WinError 5 "Access is denied") happens when another
     # handle has *out* open — the dominant real case is /api/live-sync/.../
@@ -634,9 +756,12 @@ def _atomic_export_audio(
     for attempt in range(max_attempts):
         try:
             temp_out.replace(out)
+            record_export_event(out, "replace_complete", attempt=attempt + 1)
             return
         except PermissionError as e:
+            record_export_event(out, "replace_retry", attempt=attempt + 1, error=e)
             if attempt == max_attempts - 1:
+                record_export_event(out, "export_error", stage="replace", error=e)
                 try:
                     temp_out.unlink(missing_ok=True)
                 except Exception:
@@ -644,6 +769,7 @@ def _atomic_export_audio(
                 raise e
             _time.sleep(min(0.2 * (attempt + 1), 1.0))
         except Exception as e:
+            record_export_event(out, "export_error", stage="replace", error=e)
             try:
                 temp_out.unlink(missing_ok=True)
             except Exception:
@@ -996,6 +1122,9 @@ class TimelineAccumulator:
         acquired = self._export_lock.acquire(blocking=force)
         if not acquired:
             return None
+        out = Path(output_path)
+        stage = "snapshot"
+        record_export_event(out, "snapshot_start", final=force, buffer_bytes=self._buffer.nbytes)
         try:
             with self._buffer_lock:
                 # Progressive exports stop at the furthest placed clip (see
@@ -1005,22 +1134,31 @@ class TimelineAccumulator:
                 # the full length. Return value stays the FULL duration so
                 # the manifest's duration_seconds does not shrink.
                 buffer = self._buffer if force else self._buffer[: self._frontier_samples()]
-                clipped = np.clip(buffer, -32768, 32767).astype(np.int16)
+                clipped = np.empty(buffer.shape, dtype=np.int16)
+                np.clip(buffer, -32768, 32767, out=clipped)
                 # What THIS file contains, captured with the buffer copy. Read
                 # after the encode instead, it also listed clips other workers
                 # placed during the (tens of seconds, under TTS load) encode —
                 # the manifest then claimed in_audio for sound the served file
                 # did not have (seen live 2026-09-28: cue 468 "in" a 961s file).
                 contents = frozenset(self._placed_windows)
+            stage = "pcm"
+            record_export_event(out, "snapshot_complete", final=force, pcm_bytes=clipped.nbytes,
+                                exported_cues=len(contents))
             segment = AudioSegment(
                 data=clipped.tobytes(), sample_width=2,
                 frame_rate=self._frame_rate, channels=1,
             )
-            out = Path(output_path)
+            stage = "encode_or_replace"
             fmt = out.suffix.lower().lstrip(".") or "mp3"
-            _atomic_export_audio(segment, out, fmt, parameters=_progressive_encode_params(fmt, force))
+            _atomic_export_audio(segment, out, fmt, parameters=_progressive_encode_params(fmt, force),
+                                 expected_duration_ms=len(segment) if force else None)
             self._exported_contents[str(out)] = contents
+            record_export_event(out, "export_complete", final=force, exported_cues=len(contents))
             return self.duration_ms
+        except Exception as exc:
+            record_export_event(out, "export_error", stage=stage, final=force, error=exc)
+            raise
         finally:
             self._export_lock.release()
 
@@ -1056,8 +1194,8 @@ def export_timeline_audio(
     (masking the skip behind ``accumulator.duration_ms`` used to let
     _build_manifest record a phantom audio file that was never written,
     which then forced inconsistent-snapshot exports from on_segment_start).
-    ``force=True`` also force-seals undecodable-but-completed cues so the
-    final save can never stall — see TimelineAccumulator.add_new_clips.
+    ``force=True`` rejects missing/undecodable voiced cues, retaining them for
+    retry rather than silently sealing away their audio.
 
     *completed_indices*, when given, is forwarded to the accumulator so a
     permanently-failed cue doesn't stall the sequential placement walk — see
@@ -1065,8 +1203,15 @@ def export_timeline_audio(
     """
     if accumulator is not None:
         accumulator.add_new_clips(
-            results, completed_indices=completed_indices, force_seal=force
+            results, completed_indices=completed_indices
         )
+        if force:
+            missing = {i for i, result in enumerate(results) if result} - set(accumulator.placed_windows)
+            if missing:
+                error = RuntimeError(f"Missing voiced cues in final audio: {sorted(missing)}")
+                record_export_event(output_path, "export_error", stage="coverage", final=True,
+                                    missing_indices=sorted(missing), error=error)
+                raise error
         return accumulator.export_to(output_path, force=force)
 
     max_end_ms = _segment_end_ms(segments)

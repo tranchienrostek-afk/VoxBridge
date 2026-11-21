@@ -1,8 +1,9 @@
-importScripts('quick-dub.js', 'local-fetch.js', 'viewer-prefs.js');
+importScripts('quick-dub.js', 'local-fetch.js', 'viewer-prefs.js', 'chatgpt-bridge-core.js');
 
 const QD = self.UdemyQuickDub;
 const LF = self.UdemyLocalFetch;
 const Prefs = self.UdemyViewerPrefs;
+const Bridge = self.UdemyChatgptBridge;
 const PENDING_KEY = 'quickDub:pending';
 const PORT_KEY = 'quickDub:port';
 const POLL_ALARM = 'quick-dub-poll';
@@ -10,7 +11,7 @@ const START_COMMAND = 'quick-dub-start';
 const MENU_DUB_PAGE = 'quick-dub-page';
 const MENU_DUB_LINK = 'quick-dub-link';
 const MENU_OPEN_PANEL = 'open-live-sync-panel';
-const PANEL_FILES = ['sync-controller.js', 'local-fetch.js', 'viewer-prefs.js', 'content.js'];
+const PANEL_FILES = ['sync-controller.js', 'local-fetch.js', 'viewer-prefs.js', 'content.js', 'highlight-core.js', 'highlight-panel.js'];
 // Cho content script vua nap dang ky listener truoc khi bao "quick-dub:started".
 const PANEL_BOOT_DELAY_MS = 400;
 
@@ -22,6 +23,21 @@ chrome.runtime.onInstalled.addListener(() => {
     chrome.contextMenus.create({ id: MENU_OPEN_PANEL, title: 'Mở bảng Live Sync trên trang này', contexts: ['action'] });
   });
 });
+
+// Nap lai/cap nhat extension lam moi tab dang mo thanh "mo coi": bom lai bang
+// vao cac tab thuoc trang duoc phep de khong ai phai F5.
+async function reinjectOpenTabs() {
+  const matches = (chrome.runtime.getManifest().content_scripts || [])[0]?.matches || [];
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({ url: matches });
+  } catch {
+    return;
+  }
+  await Promise.all(tabs.filter((tab) => tab.id && !tab.discarded).map((tab) => injectPanel(tab.id)));
+}
+chrome.runtime.onInstalled.addListener(() => { reinjectOpenTabs(); });
+chrome.runtime.onStartup.addListener(() => { reinjectOpenTabs(); });
 
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (command !== START_COMMAND) return;
@@ -69,8 +85,34 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     startQuickDub(message.tabId, message.url, { fromPopup: true }).then(sendResponse);
     return true;
   }
+  if (message.type === 'chatgpt-fetch-image') {
+    fetchChatgptImage(message.url, sender).then(sendResponse);
+    return true;
+  }
   return false;
 });
+
+// Anh sketchnote ChatGPT ve co the nam o mien khac (files.oaiusercontent.com):
+// content script khong fetch/ve canvas duoc -> background tai ho. Chi nhan yeu
+// cau tu tab chatgpt.com va chi tai tu may chu anh cua ChatGPT.
+const MAX_SKETCH_IMAGE_BYTES = 20 * 1024 * 1024;
+
+async function fetchChatgptImage(url, sender) {
+  let fromHost = '';
+  try { fromHost = new URL(sender && sender.url).hostname; } catch { /* khong co url */ }
+  if (fromHost !== 'chatgpt.com' || !Bridge.isChatgptImageUrl(url)) return { error: 'blocked' };
+  try {
+    const response = await fetch(url, { credentials: 'include' });
+    if (!response.ok) return { error: `HTTP ${response.status}` };
+    const blob = await response.blob();
+    if (!blob.type.startsWith('image/')) return { error: 'không phải ảnh' };
+    if (blob.size > MAX_SKETCH_IMAGE_BYTES) return { error: 'ảnh quá lớn' };
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    return { dataUrl: `data:${blob.type};base64,${LF.bytesToBase64(bytes)}` };
+  } catch (err) {
+    return { error: String((err && err.message) || err) };
+  }
+}
 
 async function injectPanel(tabId) {
   try {
@@ -87,7 +129,7 @@ async function injectPanel(tabId) {
 async function ensurePanel(tabId) {
   try {
     const reply = await chrome.tabs.sendMessage(tabId, { type: 'live-sync:ping' });
-    if (reply && reply.ok) return true;
+    if (reply && reply.ok && reply.panel !== false) return true;
   } catch {
     // Chua co content script tren trang nay.
   }

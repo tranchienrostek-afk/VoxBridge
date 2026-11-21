@@ -1,7 +1,9 @@
+import json
 import os
 from pathlib import Path
 
 import numpy as np
+import pytest
 from pydub import AudioSegment
 
 from app import live_sync
@@ -271,6 +273,55 @@ def test_resolve_manifest_by_youtube_url_uses_saved_source_url(tmp_path):
     assert resolved["sync_id"] == "yt_abc123XYZ_abc"
 
 
+@pytest.mark.parametrize("variant", [
+    "https://youtu.be/abc123XYZ",
+    "https://m.youtube.com/watch?v=abc123XYZ",
+    "https://youtube.com/watch?v=abc123XYZ",
+    "https://www.youtube.com/embed/abc123XYZ",
+    "https://www.youtube.com/live/abc123XYZ?feature=share",
+    "https://www.youtube.com/shorts/abc123XYZ",
+])
+def test_resolve_youtube_url_variants_find_the_same_dub(tmp_path, variant):
+    """Regression (2026-11-21): resolve required the same HOST, so youtu.be, m.
+    and bare youtube.com 404'd although the dub existed; /embed and /live had
+    no extractable id at all."""
+    output_dir = tmp_path / "output"
+    audio_path = output_dir / "live_sync" / "yt_abc123XYZ_abc" / "audio.mp3"
+    audio_path.parent.mkdir(parents=True)
+    audio_path.write_bytes(b"audio-bytes")
+    live_sync.save_manifest(str(output_dir), {
+        "sync_id": "yt_abc123XYZ_abc",
+        "lecture_id": "abc123XYZ",
+        "audio_filename": "audio.mp3",
+        "settings_hash": "abc",
+        "source_url": "https://www.youtube.com/watch?v=abc123XYZ",
+        "segments": [],
+    })
+
+    resolved = live_sync.resolve_manifest_for_url(str(output_dir), variant)
+
+    assert resolved is not None and resolved["sync_id"] == "yt_abc123XYZ_abc"
+
+
+def test_resolve_does_not_cross_platforms_with_the_same_id(tmp_path):
+    output_dir = tmp_path / "output"
+    audio_path = output_dir / "live_sync" / "yt_55907463_abc" / "audio.mp3"
+    audio_path.parent.mkdir(parents=True)
+    audio_path.write_bytes(b"audio-bytes")
+    live_sync.save_manifest(str(output_dir), {
+        "sync_id": "yt_55907463_abc",
+        "lecture_id": "55907463",
+        "audio_filename": "audio.mp3",
+        "settings_hash": "abc",
+        "source_url": "https://www.youtube.com/watch?v=55907463",
+        "segments": [],
+    })
+
+    assert live_sync.resolve_manifest_for_url(
+        str(output_dir), "https://fpt.udemy.com/course/x/learn/lecture/55907463"
+    ) is None
+
+
 def test_resolve_manifest_by_youtube_url_returns_none_for_unknown_video(tmp_path):
     assert live_sync.resolve_manifest_for_url(
         str(tmp_path / "output"),
@@ -471,6 +522,116 @@ def test_atomic_export_audio_gives_up_after_max_attempts(tmp_path, monkeypatch):
     with pytest.raises(PermissionError):
         _live_sync._atomic_export_audio(clip, out, "wav")
     assert not out.exists()
+
+
+def test_export_failure_persists_stage_traceback_and_resource_context(tmp_path, monkeypatch):
+    import pytest
+    from pydub.exceptions import CouldntEncodeError
+
+    def failed_encode(*args, **kwargs):
+        raise CouldntEncodeError("ffmpeg exit 1: No space left on device")
+
+    monkeypatch.setattr(AudioSegment, "export", failed_encode)
+    out = tmp_path / "audio_000001.mp3"
+    with pytest.raises(CouldntEncodeError):
+        live_sync._atomic_export_audio(AudioSegment.silent(duration=100), out, "mp3")
+    events = [json.loads(line) for line in (tmp_path / "export_events.jsonl").read_text().splitlines()]
+    failure = next(event for event in events if event["phase"] == "export_error")
+    assert failure["stage"] == "encode"
+    assert failure["filename"] == out.name
+    assert failure["error_type"] == "CouldntEncodeError"
+    assert "No space left on device" in failure["traceback"]
+    assert failure["disk_free_bytes"] >= 0
+
+
+def test_export_snapshot_clips_directly_into_int16_without_mutating_timeline(tmp_path, monkeypatch):
+    acc = live_sync.TimelineAccumulator([{"start": 0, "end": 0.001}])
+    samples = np.array([-40000, -32768, -1, 0, 32767, 40000], dtype=np.int32)
+    acc._buffer = samples.copy()
+    real_clip = np.clip
+
+    def bounded_clip(values, low, high, **kwargs):
+        assert kwargs.get("out") is not None, "Do not allocate a full int32 clipping temporary"
+        assert kwargs["out"].dtype == np.int16
+        return real_clip(values, low, high, **kwargs)
+
+    monkeypatch.setattr(live_sync.np, "clip", bounded_clip)
+    out = tmp_path / "snapshot.wav"
+    acc.export_to(out, force=True)
+    np.testing.assert_array_equal(acc._buffer, samples)
+    actual = np.array(AudioSegment.from_file(out).get_array_of_samples())
+    np.testing.assert_array_equal(actual, [-32768, -32768, -1, 0, 32767, 32767])
+
+
+def test_snapshot_memory_failure_is_traced_and_export_lock_is_released(tmp_path, monkeypatch):
+    import pytest
+    acc = live_sync.TimelineAccumulator([{"start": 0, "end": 0.1}])
+    real_empty = np.empty
+
+    def no_memory(*args, **kwargs):
+        raise MemoryError("simulated PCM allocation failure")
+
+    monkeypatch.setattr(live_sync.np, "empty", no_memory)
+    out = tmp_path / "audio.wav"
+    with pytest.raises(MemoryError):
+        acc.export_to(out, force=True)
+    events = [json.loads(line) for line in (tmp_path / "export_events.jsonl").read_text().splitlines()]
+    failure = events[-1]
+    assert failure["phase"] == "export_error"
+    assert failure["stage"] == "snapshot"
+    assert failure["error_type"] == "MemoryError"
+    assert failure["final"] is True
+    monkeypatch.setattr(live_sync.np, "empty", real_empty)
+    assert acc.export_to(out, force=True) is not None
+
+
+def test_unwritable_export_journal_does_not_break_audio(tmp_path, monkeypatch, caplog):
+    real_open = Path.open
+
+    def journal_denied(self, *args, **kwargs):
+        if self.name == "export_events.jsonl":
+            raise PermissionError("diagnostic file locked")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", journal_denied)
+    out = tmp_path / "audio.wav"
+    live_sync._atomic_export_audio(AudioSegment.silent(duration=100), out, "wav")
+    assert out.is_file()
+    assert "Cannot persist export event" in caplog.text
+
+
+def test_final_export_rejects_missing_voiced_cue_and_can_retry(tmp_path):
+    import pytest
+    clip = tmp_path / "late.wav"
+    segments = [{"start": 0, "end": 1}]
+    results = [(0, 1000, str(clip), 0, {})]
+    acc = live_sync.TimelineAccumulator(segments)
+    out = tmp_path / "final.wav"
+    with pytest.raises(RuntimeError, match="Missing voiced cues"):
+        live_sync.export_timeline_audio(segments, results, out, accumulator=acc,
+                                       force=True, completed_indices={0})
+    assert not out.exists()
+    AudioSegment.silent(duration=1000, frame_rate=24000).export(clip, format="wav")
+    live_sync.export_timeline_audio(segments, results, out, accumulator=acc,
+                                   force=True, completed_indices={0})
+    assert acc.exported_indices_for(out) == frozenset({0})
+
+
+def test_final_export_checks_encoded_duration_before_publishing(tmp_path, monkeypatch):
+    import pytest
+    original_export = AudioSegment.export
+
+    def truncated_export(self, *args, **kwargs):
+        return original_export(self[:100], *args, **kwargs)
+
+    monkeypatch.setattr(AudioSegment, "export", truncated_export)
+    out = tmp_path / "final.wav"
+    acc = live_sync.TimelineAccumulator([{"start": 0, "end": 2}])
+    with pytest.raises(RuntimeError, match="Audio duration mismatch"):
+        acc.export_to(out, force=True)
+    assert not out.exists(), "Invalid final audio must never become the published file"
+    events = [json.loads(line) for line in (tmp_path / "export_events.jsonl").read_text().splitlines()]
+    assert any(event.get("stage") == "validation" for event in events)
 
 
 def test_export_timeline_audio_can_be_called_repeatedly_as_results_grow(tmp_path):
@@ -1046,6 +1207,7 @@ def test_cors_origin_regex_covers_every_extension_platform():
         "https://www.instagram.com",
         "https://www.linkedin.com",
         "https://www.coursera.org",
+        "https://learn.deeplearning.ai",
         "chrome-extension://abcdefghijklmnop",
     ]
 
@@ -1130,3 +1292,55 @@ def test_progressive_mp3_exports_use_fast_encoder_but_final_keeps_default(monkey
     assert live_sync._progressive_encode_params("wav", final=False) is None
     monkeypatch.setenv("LIVE_SYNC_PROGRESSIVE_MP3_Q", "")
     assert live_sync._progressive_encode_params("mp3", final=False) is None
+
+
+def test_manifest_complete_requires_voiced_cues_in_served_audio():
+    manifest = {
+        "segments_total": 2, "segments_ready": 2,
+        "segments": [{"voiced": True, "in_audio": True},
+                     {"voiced": True, "in_audio": False}],
+    }
+    assert live_sync.manifest_is_complete(manifest) is False
+    manifest["segments"][1]["in_audio"] = True
+    assert live_sync.manifest_is_complete(manifest) is True
+    manifest["segments"][1].update(voiced=False, in_audio=False)
+    assert live_sync.manifest_is_complete(manifest) is True
+    assert live_sync.manifest_is_complete({"segments": [{"voiced": True}]}) is True
+
+
+def test_resolve_rescan_parses_only_matching_manifests(tmp_path, monkeypatch):
+    """The extension resolves every few seconds; with ~500 saved dubs a full
+    parse of every manifest took ~5s, longer than the extension's 3s sidecar
+    timeout, so every resolve fell back to the (TTS-busy) main server. After
+    the first scan, only manifests that match the URL may be fully loaded."""
+    output_dir = tmp_path / "output"
+    _write_ranked_manifest(output_dir, "yt_abc123XYZ_full", ready=10, total=10)
+    for i in range(5):
+        _write_ranked_manifest(output_dir, f"yt_other{i}XYZ_full", ready=1, total=1, lecture_id=f"other{i}XYZ")
+    url = "https://www.youtube.com/watch?v=abc123XYZ"
+    assert live_sync.resolve_manifest_for_url(str(output_dir), url)["sync_id"] == "yt_abc123XYZ_full"
+
+    loaded: list[str] = []
+    real_load = live_sync.load_manifest
+
+    def counting_load(out, sync_id):
+        loaded.append(sync_id)
+        return real_load(out, sync_id)
+
+    monkeypatch.setattr(live_sync, "load_manifest", counting_load)
+    resolved = live_sync.resolve_manifest_for_url(str(output_dir), url)
+
+    assert resolved["sync_id"] == "yt_abc123XYZ_full"
+    assert set(loaded) == {"yt_abc123XYZ_full"}
+
+
+def test_resolve_rescan_sees_manifest_rewritten_for_another_url(tmp_path):
+    output_dir = tmp_path / "output"
+    _write_ranked_manifest(output_dir, "yt_late_full", ready=1, total=1, lecture_id="zzzOTHERzzz")
+    url = "https://www.youtube.com/watch?v=abc123XYZ"
+    assert live_sync.resolve_manifest_for_url(str(output_dir), url) is None
+
+    _write_ranked_manifest(output_dir, "yt_late_full", ready=1, total=1, mtime=3_000_000)
+    (output_dir / "live_sync" / "index.json").unlink()  # force the directory-scan path
+
+    assert live_sync.resolve_manifest_for_url(str(output_dir), url)["sync_id"] == "yt_late_full"

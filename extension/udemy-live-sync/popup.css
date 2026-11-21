@@ -89,6 +89,23 @@ h1 {
 .dub:disabled { cursor: default; opacity: 0.55; }
 .dub-icon { font-size: 14px; }
 
+.youtube {
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.youtube:hover:not(:disabled) { border-color: var(--accent); }
+.youtube:focus-visible { outline: 3px solid var(--bar); outline-offset: 2px; }
+.youtube:disabled { cursor: default; opacity: 0.7; }
+.youtube-note { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+
 .status {
   margin-top: 10px;
   padding: 10px;

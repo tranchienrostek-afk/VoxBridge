@@ -156,9 +156,38 @@
     };
   }
 
+  // Nut "Dang len YouTube" trong popup: chi hien khi video dang mo da long
+  // tieng xong. task = ket qua GET/POST /api/jobs/{id}/youtube (co the null).
+  function describeYoutube(job, task) {
+    if (!job || job.status !== 'done' || !job.id) return { visible: false };
+    const doneUrl = (task && task.status === 'done' && task.url) || job.youtube_url;
+    if (doneUrl) {
+      return {
+        visible: true, mode: 'open', url: doneUrl, disabled: false, label: '▶ Xem trên YouTube', note: '',
+        // Đã lên YouTube mà bản dựng còn trên máy → nút "🗑 Xoá file trên máy".
+        cleanup: Boolean(task && task.local_files),
+      };
+    }
+    if (task && task.status === 'running') {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(task.progress) || 0)));
+      return {
+        visible: true, mode: 'busy', disabled: true, cleanup: false,
+        label: `Đang đăng YouTube… ${pct}%`, note: task.message ? String(task.message) : '',
+      };
+    }
+    const failed = Boolean(task && task.status === 'error');
+    return {
+      visible: true, mode: 'upload', disabled: false, label: '📺 Đăng lên YouTube', cleanup: false,
+      note: failed ? `Lỗi lần trước: ${task.error || 'không rõ'}` : '',
+      // Token YouTube chết → hiện nút "🔑 Đăng nhập lại YouTube".
+      login: failed && task.reason === 'token_dead',
+    };
+  }
+
   return {
     DEFAULT_PORT,
     describeJob,
+    describeYoutube,
     COOKIE_HOSTS,
     isDubbableUrl,
     needsCookies,

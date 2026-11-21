@@ -93,6 +93,7 @@ COOKIE_DOMAIN_FOR_SOURCE = {
     # cookie_ref Udemy cu con sot lai tren dashboard se bi dinh nham vao
     # job Coursera.
     "coursera": "coursera.org",
+    "deeplearning_ai": "deeplearning.ai",
 }
 
 

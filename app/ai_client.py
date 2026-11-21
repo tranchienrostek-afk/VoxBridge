@@ -136,10 +136,14 @@ def _is_transient(err: Exception) -> bool:
     )
 
 
-async def _complete(system: str, user: str, *, json_mode: bool) -> Optional[str]:
+async def _complete(
+    system: str, user: str, *, json_mode: bool, model: Optional[str] = None
+) -> Optional[str]:
     """Gọi chat completion, tự fallback deployment + bỏ param không hỗ trợ.
 
     Trả về nội dung text của message, hoặc None nếu mọi nỗ lực thất bại.
+    `model` ép dùng đúng một deployment cho riêng lần gọi này: không fallback
+    ngầm sang gpt-4o-mini và không đổi deployment chính của cả server.
     """
     if not is_available():
         return None
@@ -150,9 +154,12 @@ async def _complete(system: str, user: str, *, json_mode: bool) -> Optional[str]
     ]
 
     # Thử lần lượt: deployment hiện tại, rồi fallback nếu thiếu deployment.
-    deployments = [_state["deployment"]]
-    if _FALLBACK_DEPLOYMENT not in deployments:
-        deployments.append(_FALLBACK_DEPLOYMENT)
+    if model:
+        deployments = [model]
+    else:
+        deployments = [_state["deployment"]]
+        if _FALLBACK_DEPLOYMENT not in deployments:
+            deployments.append(_FALLBACK_DEPLOYMENT)
 
     for dep in deployments:
         # Lần 1 có response_format (json) nếu json_mode; lần 2 bỏ đi nếu bị từ chối.
@@ -167,7 +174,7 @@ async def _complete(system: str, user: str, *, json_mode: bool) -> Optional[str]
                     resp = await client.chat.completions.create(**kwargs)
                     content = resp.choices[0].message.content if resp.choices else None
                     if content:
-                        if _state["deployment"] != dep:
+                        if not model and _state["deployment"] != dep:
                             print(f"[AI] Chuyển sang deployment: {dep}", flush=True)
                             _state["deployment"] = dep
                         return content
@@ -228,6 +235,6 @@ async def chat_json(system: str, user: str) -> Optional[dict]:
     return _extract_json(text)
 
 
-async def chat_text(system: str, user: str) -> Optional[str]:
+async def chat_text(system: str, user: str, *, model: Optional[str] = None) -> Optional[str]:
     """Hỏi model và trả text thô (hoặc None nếu lỗi)."""
-    return await _complete(system, user, json_mode=False)
+    return await _complete(system, user, json_mode=False, model=model)

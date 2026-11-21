@@ -66,7 +66,13 @@ def _live_sync_urls(sync_id: Optional[str]) -> dict:
     }
 
 
-async def _segment_one_lecture(url: str, cookies_file: Optional[str], user_agent: Optional[str], ffmpeg_exe: str) -> list[dict]:
+async def _segment_one_lecture(
+    url: str,
+    cookies_file: Optional[str],
+    user_agent: Optional[str],
+    ffmpeg_exe: str,
+    source: str = "linkedin_learning",
+) -> list[dict]:
     """Tải phụ đề 1 bài rồi phân đoạn ĐÚNG các bước run_live_sync_job thực
     hiện trước khi dịch — để số [n] lúc export khớp số segment thực tế lúc
     import chạy thật. Trả [] nếu bài này không có phụ đề (bị bỏ qua, không
@@ -85,7 +91,7 @@ async def _segment_one_lecture(url: str, cookies_file: Optional[str], user_agent
     with tempfile.TemporaryDirectory(prefix="li_translate_export_") as tmp_dir:
         sub_file = await download_subtitles_only(
             url=url, output_dir=tmp_dir, ffmpeg_path=ffmpeg_exe,
-            cookies_file=cookies_file, user_agent=user_agent, source="linkedin_learning",
+            cookies_file=cookies_file, user_agent=user_agent, source=source,
         )
         if not sub_file:
             return []
@@ -99,9 +105,75 @@ async def _segment_one_lecture(url: str, cookies_file: Optional[str], user_agent
         return segments
 
 
+
+def batch_settings(tts_engine_in, voice_in, content_mode_in, create_quiz_in) -> dict:
+    """Chuẩn hóa thiết lập giọng/chế độ của một lô — giá trị lạ rơi về mặc định."""
+    from app.dub_helpers import list_preset_voices
+
+    engine = tts_engine_in if tts_engine_in in ("vieneu", "edge_tts") else "vieneu"
+    valid_voices = {v["name"] for v in list_preset_voices()}
+    chosen_voice = voice_in if (voice_in and voice_in in valid_voices) else None
+    valid_modes = {"default", "education", "coding", "documentary", "drama"}
+    chosen_mode = content_mode_in if (content_mode_in and content_mode_in in valid_modes) else "default"
+    return {
+        "target_language": "vi",
+        "tts_engine": engine,
+        "voice": chosen_voice or "",
+        "content_mode": chosen_mode,
+        "translation_mode": "manual_batch",
+        "quiz_enabled": create_quiz_in != "off",
+    }
+
+
+def new_lecture_entry(item: dict, start: int, count: int) -> dict:
+    return {
+        "lecture_id": item["lecture_id"],
+        "title": item["title"],
+        "order": item["order"],
+        "chapter": item.get("chapter"),
+        "url": item["url"],
+        "source": item.get("source") or "linkedin_learning",
+        "global_start_index": start,
+        "global_end_index": start + count - 1,
+        "segment_count": count,
+        "status": "pending",
+        "sync_id": None,
+        "error": None,
+        "current_stage": None,
+        "current_message": None,
+        "updated_at": None,
+        "translation_text": None,
+    }
+
+
+async def build_batch_lectures(items: list[dict], segmenter) -> tuple[list[dict], list[str], int]:
+    """Phân đoạn từng bài theo thứ tự, đánh số [n] LIÊN TỤC xuyên các bài và
+    chèn dòng mốc "<<< BÀI i/N ... >>>" trước mỗi bài có phụ đề.
+
+    Dùng chung cho "dịch cả khóa LinkedIn" và "dịch theo danh sách link"
+    — cùng định dạng file nên cùng một endpoint import cắt lại được.
+    Trả (lectures, body_lines, total_segments)."""
+    lectures: list[dict] = []
+    body_parts: list[str] = []
+    global_index = 0
+    total = len(items)
+    for item in items:
+        segments = await segmenter(item)
+        start = global_index + 1
+        count = len(segments)
+        lectures.append(new_lecture_entry(item, start, count))
+        if count > 0:
+            body_parts.append(_MARKER_TPL.format(
+                order=item["order"], total=total, title=item["title"],
+                start=start, end=global_index + count, count=count,
+            ))
+            body_parts.extend(f"[{start + i}] {seg['text'].strip()}" for i, seg in enumerate(segments))
+        global_index += count
+    return lectures, body_parts, global_index
+
+
 @router.post("/api/linkedin-learning/translate-batch/export")
 async def export_translate_batch(request: Request):
-    from app.dub_helpers import list_preset_voices
     from app.main import FFMPEG_EXE
 
     form = await request.form()
@@ -125,46 +197,17 @@ async def export_translate_batch(request: Request):
     if not curriculum.items:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài giảng nào trong khóa học này.")
 
-    engine = tts_engine_in if tts_engine_in in ("vieneu", "edge_tts") else "vieneu"
-    valid_voices = {v["name"] for v in list_preset_voices()}
-    chosen_voice = voice_in if (voice_in and voice_in in valid_voices) else None
-    valid_modes = {"default", "education", "coding", "documentary", "drama"}
-    chosen_mode = content_mode_in if (content_mode_in and content_mode_in in valid_modes) else "default"
-    quiz_enabled = create_quiz_in != "off"
+    items = [
+        {"lecture_id": item.lecture_id, "title": item.title, "order": item.order,
+         "chapter": item.chapter, "url": item.url, "source": "linkedin_learning"}
+        for item in curriculum.items
+    ]
 
-    lectures: list[dict] = []
-    body_parts: list[str] = []
-    global_index = 0
-    total = len(curriculum.items)
+    async def _segmenter(item: dict) -> list[dict]:
+        return await _segment_one_lecture(item["url"], cookies_file, user_agent, FFMPEG_EXE)
 
-    for item in curriculum.items:
-        segments = await _segment_one_lecture(item.url, cookies_file, user_agent, FFMPEG_EXE)
-        start = global_index + 1
-        count = len(segments)
-        end = global_index + count
-        lectures.append({
-            "lecture_id": item.lecture_id,
-            "title": item.title,
-            "order": item.order,
-            "chapter": item.chapter,
-            "url": item.url,
-            "global_start_index": start,
-            "global_end_index": end,
-            "segment_count": count,
-            "status": "pending",
-            "sync_id": None,
-            "error": None,
-            "current_stage": None,
-            "current_message": None,
-            "updated_at": None,
-            "translation_text": None,
-        })
-        if count > 0:
-            body_parts.append(_MARKER_TPL.format(
-                order=item.order, total=total, title=item.title, start=start, end=end, count=count,
-            ))
-            body_parts.extend(f"[{start + i}] {seg['text'].strip()}" for i, seg in enumerate(segments))
-        global_index = end
+    lectures, body_parts, global_index = await build_batch_lectures(items, _segmenter)
+    total = len(items)
 
     if global_index == 0:
         raise HTTPException(
@@ -175,14 +218,7 @@ async def export_translate_batch(request: Request):
     preamble = _EXPORT_PREAMBLE.format(total_segments=global_index, total_lectures=total)
     export_text = preamble + "\n\n" + "\n".join(body_parts) + "\n"
 
-    settings = {
-        "target_language": "vi",
-        "tts_engine": engine,
-        "voice": chosen_voice or "",
-        "content_mode": chosen_mode,
-        "translation_mode": "manual_batch",
-        "quiz_enabled": quiz_enabled,
-    }
+    settings = batch_settings(tts_engine_in, voice_in, content_mode_in, create_quiz_in)
     state = batches.new_translate_batch_state(
         course_id=curriculum.course_id,
         course_url=raw_url,
@@ -192,6 +228,7 @@ async def export_translate_batch(request: Request):
         lectures=lectures,
         total_segments=global_index,
     )
+    state["export_lines"] = body_parts  # để chia đợt gửi ChatGPT (chatgpt-chunks)
 
     from app.main import OUTPUT_DIR
     batches.save_translate_batch(OUTPUT_DIR, state)

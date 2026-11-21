@@ -76,6 +76,8 @@ def extract_youtube_id(url: str) -> Optional[str]:
         # settings_hash / manifest matching, so a Shorts URL could never
         # resolve to (or reuse) an existing dub.
         or re.search(r"/shorts/([A-Za-z0-9_-]{6,})", url)
+        # /embed/<id> (trang nhung) va /live/<id> cung la video do.
+        or re.search(r"/(?:embed|live)/([A-Za-z0-9_-]{6,})", url)
     )
     return match.group(1) if match else None
 
@@ -266,6 +268,33 @@ def parse_coursera_lecture(url: str) -> Optional[tuple[str, str]]:
     return (match.group(1), match.group(2)) if match else None
 
 
+# `/learn/<course-slug>/supplement/<itemId>/<slug>` — bai DOC (CML), khong co
+# video: app/coursera_reading.py lay chu de doc thanh mp3 tieng Viet.
+_COURSERA_SUPPLEMENT_RE = re.compile(r"/learn/([^/?#]+)/supplement/([^/?#]+)")
+
+
+def parse_coursera_supplement(url: str) -> Optional[tuple[str, str]]:
+    """(course_slug, item_id) cho URL bai doc; None neu khong phai bai doc."""
+    if not is_coursera_url(url):
+        return None
+    match = _COURSERA_SUPPLEMENT_RE.search(urlparse(url).path or "")
+    return (match.group(1), match.group(2)) if match else None
+
+
+# `/learn/<course-slug>/ungradedWidget/<itemId>/<slug>` — widget tuong tac
+# (Storyline 360) khong co video lan chu trong HTML: app/coursera_widget.py
+# doi iframe qua onDemandWidgetSessions.v1 roi dung app/storyline.py.
+_COURSERA_WIDGET_RE = re.compile(r"/learn/([^/?#]+)/ungradedWidget/([^/?#]+)", re.I)
+
+
+def parse_coursera_ungraded_widget(url: str) -> Optional[tuple[str, str]]:
+    """(course_slug, item_id) cho URL widget tuong tac; None neu khong phai."""
+    if not is_coursera_url(url):
+        return None
+    match = _COURSERA_WIDGET_RE.search(urlparse(url).path or "")
+    return (match.group(1), match.group(2)) if match else None
+
+
 def extract_coursera_id(url: str) -> Optional[str]:
     parsed = parse_coursera_lecture(url)
     if parsed:
@@ -278,6 +307,18 @@ def extract_coursera_id(url: str) -> Optional[str]:
         return None
     match = re.search(r"/learn/([^/?#]+)", path)
     return match.group(1) if match else None
+
+
+def _is_deeplearning_ai_url(url: str) -> bool:
+    from app.deeplearning_ai import is_deeplearning_ai_url
+
+    return is_deeplearning_ai_url(url)
+
+
+def _extract_deeplearning_ai_id(url: str) -> Optional[str]:
+    from app.deeplearning_ai import extract_deeplearning_ai_id
+
+    return extract_deeplearning_ai_id(url)
 
 
 def is_generic_url(url: str) -> bool:
@@ -386,6 +427,19 @@ REGISTRY: tuple[SourceProfile, ...] = (
         merge_mp4=False,
         domain_matcher=is_coursera_url,
         id_extractor=extract_coursera_id,
+    ),
+    # DeepLearning.AI: HTML an danh da nhung HLS + MP4 360p + phu de VTT chinh
+    # thuc (__NEXT_DATA__), app/deeplearning_ai.py giai truoc roi giao URL truc
+    # tiep cho yt-dlp nhu Coursera. Video: HLS master, chon <=720p.
+    SourceProfile(
+        name="deeplearning_ai",
+        prefix="dl",
+        video_format="b[height<=720]/b",
+        audio_format="b",
+        cookies_required=False,
+        merge_mp4=False,
+        domain_matcher=_is_deeplearning_ai_url,
+        id_extractor=_extract_deeplearning_ai_id,
     ),
     SourceProfile(
         name="local",

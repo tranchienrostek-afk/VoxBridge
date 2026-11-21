@@ -100,7 +100,7 @@ def test_course_dashboard_fetches_renders_details_and_resume():
     assert "async function loadCourses()" in script
     assert "async function loadCourseDetail" in script
     assert "async function resumeSelectedCourse" in script
-    assert "setInterval(loadCourses" in script
+    assert "pollWhileVisible(loadCourses, COURSE_POLL_MS)" in script
     assert "data-course-action" in script
 
 
@@ -434,7 +434,7 @@ def test_linkedin_translate_batch_course_dashboard_is_wired():
     assert "async function resumeSelectedLinkedInTranslateCourse" in script
     assert "async function cancelLinkedInTranslateCourseBatch" in script
     assert "fetch('/api/linkedin-learning/translate-batch')" in script
-    assert "setInterval(loadLinkedInTranslateCourses, COURSE_POLL_MS)" in script
+    assert "pollWhileVisible(loadLinkedInTranslateCourses, COURSE_POLL_MS)" in script
 
     # Card layout (khong dung .courses-table): bang 7 cot bi bop nat trong
     # container hep cua trang -> ten khoa hoc xuong dong tung chu + cuon ngang.
@@ -479,7 +479,12 @@ def test_history_tab_has_broken_live_sync_repair_ui():
     assert "'/api/live-sync/artifacts'" in script
     assert "async function deleteBrokenSync" in script
     assert "function redoBrokenSync" in script
-    assert "setInterval(loadBrokenSyncArtifacts, COURSE_POLL_MS)" in script
+    # Moi lan quet ton ~0.1s (cache am) toi ~2s (sau restart) tren server
+    # chinh, nen chi quet khi tab Lich su dang mo, 60s/lan, va mot lan ngay
+    # khi mo tab.
+    assert "pollWhileVisible(loadBrokenSyncArtifacts, BROKEN_SYNC_POLL_MS, isHistoryTabActive)" in script
+    assert "const BROKEN_SYNC_POLL_MS = 60000;" in script
+    assert "observe(historyPanel" in script
 
     # Hanh vi cua nut "Lam lai" duoc kiem o
     # test_broken_sync_redo_reuses_saved_config_and_translation: no KHONG con
@@ -513,6 +518,17 @@ def test_history_tab_is_searchable_filterable_and_paginated():
     # dong; de duoi 400+ dong thi khong ai cuon toi.
     hist = html[html.index('id="panel-history"'):html.index('id="panel-learning"')]
     assert hist.index('id="brokenSyncCard"') < hist.index('id="recentJobsCard"')
+    # ...nhung 208 the do dang (2026-10-16) da chon bang lich su xuong tan duoi
+    # -> nguoi dung khong thay nut "📺 Dang YouTube". Danh sach thu gon mac dinh.
+    assert re.search(r'<details[^>]*id="brokenSyncDetails"(?![^>]*\bopen\b)[^>]*>', hist)
+    assert hist.index('id="brokenSyncDetails"') < hist.index('id="brokenSyncList"')
+
+    # Link hien thi da cat "?v=..." -> tim theo ma video / sync id / job id
+    # phai khop ca source_url, message va id, khong chi url.
+    match = re.search(r"function historyMatches\([^)]*\)\s*\{([\s\S]*?)\n\}", script)
+    assert match, "khong tim thay historyMatches"
+    for field in ("job.source_url", "job.message", "job.id"):
+        assert field in match.group(1), f"tim kiem chua xet {field}"
 
     # Poll 5s KHONG duoc dung lai DOM khi du lieu khong doi.
     match = re.search(r"async function loadRecentJobs\([^)]*\)\s*\{([\s\S]*?)\n\}", script)
@@ -664,3 +680,20 @@ def test_dashboard_copy_mentions_coursera():
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     assert "coursera.org" in html
     assert "Coursera" in html
+
+
+def test_dashboard_polls_only_while_visible():
+    # Tab dashboard bi bo quen o nen tung ban 7 request/5s vao server chinh,
+    # cung process voi TTS va resolver cua extension.
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    script = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+
+    poll_ends = [m.start() for m in re.finditer(r"\bCOURSE_POLL_MS\s*\)", script)]
+    assert len(poll_ends) == 6
+    for end in poll_ends:
+        head = script[:end]
+        assert head.rfind("pollWhileVisible(") > head.rfind("setInterval("), (
+            script[head.rfind("\n", 0, end - 200):end + 20]
+        )
+    helper = html.index('src="/static/poll-visible.js')
+    assert helper < html.index('src="/static/app.js')

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Udemy, YouTube & Facebook Live Sync Companion",
-  "description": "Bấm 1 lần để lồng tiếng Việt video đang xem (YouTube, Udemy, Coursera, LinkedIn Learning, Facebook...) và phát giọng Việt đồng bộ ngay trên trang.",
-  "version": "0.7.0",
+  "description": "Bấm 1 lần để lồng tiếng Việt video đang xem (YouTube, Udemy, Coursera, DeepLearning.AI, LinkedIn Learning, Facebook...) và phát giọng Việt đồng bộ ngay trên trang.",
+  "version": "0.11.2",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -55,6 +55,9 @@
     "https://*.instagram.com/*",
     "https://*.linkedin.com/*",
     "https://*.coursera.org/*",
+    "https://*.deeplearning.ai/*",
+    "https://chatgpt.com/*",
+    "https://*.oaiusercontent.com/*",
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
@@ -69,16 +72,44 @@
         "https://*.twitter.com/*",
         "https://*.instagram.com/*",
         "https://*.linkedin.com/*",
-        "https://*.coursera.org/*"
+        "https://*.coursera.org/*",
+        "https://*.deeplearning.ai/*"
       ],
       "js": [
         "sync-controller.js",
         "local-fetch.js",
         "viewer-prefs.js",
-        "content.js"
+        "content.js",
+        "highlight-core.js",
+        "highlight-panel.js"
       ],
       "css": [
         "panel.css"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://*.coursera.org/*"
+      ],
+      "js": [
+        "quick-dub.js",
+        "local-fetch.js",
+        "coach-translate.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://chatgpt.com/*"
+      ],
+      "js": [
+        "quick-dub.js",
+        "local-fetch.js",
+        "chatgpt-bridge-core.js",
+        "chatgpt-dom.js",
+        "chatgpt-bridge.js",
+        "chatgpt-sketchnote.js"
       ],
       "run_at": "document_idle"
     }

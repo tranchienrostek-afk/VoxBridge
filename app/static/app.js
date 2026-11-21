@@ -102,6 +102,10 @@ const togglePresentationBtn = $('togglePresentationBtn');
 const importPresentationBtn = $('importPresentationBtn');
 const importPresentationInput = $('importPresentationInput');
 const exportCombinedBtn = $('exportCombinedBtn');
+const youtubeUploadBtn = $('youtubeUploadBtn');
+const youtubeVideoLink = $('youtubeVideoLink');
+const youtubeLoginBtn = $('youtubeLoginBtn');
+const youtubeCleanupBtn = $('youtubeCleanupBtn');
 const combinedDownloadLink = $('combinedDownloadLink');
 const createPresentationCheck = $('createPresentationCheck');
 const presentationLiveSyncHint = $('presentationLiveSyncHint');
@@ -187,6 +191,8 @@ function loadActiveJobId() {
 }
 
 const COURSE_POLL_MS = 5000;
+const BROKEN_SYNC_POLL_MS = 60000;
+const { pollWhileVisible } = window.VDPoll;
 
 // Slider live-update label
 if (emphasisRange && emphasisLabel) {
@@ -1573,6 +1579,7 @@ function startSSE(jobId) {
     }
     const evtSource = new EventSource(`/api/jobs/${jobId}/stream`);
     activeEvtSource = evtSource;
+    if (window.VDPerfMonitor) window.VDPerfMonitor.start(jobId);
 
     evtSource.addEventListener('progress', (e) => {
         const data = JSON.parse(e.data);
@@ -1583,6 +1590,7 @@ function startSSE(jobId) {
         const data = JSON.parse(e.data);
         evtSource.close();
         if (activeEvtSource === evtSource) activeEvtSource = null;
+        if (window.VDPerfMonitor) window.VDPerfMonitor.finish();
         updateProgress(data);
         clearActiveJob();
 
@@ -2044,6 +2052,221 @@ if (exportCombinedBtn) {
     });
 }
 
+// ─── Đăng lên YouTube: video lồng tiếng + phụ đề Việt nhỏ, không slide/quiz ───
+const YOUTUBE_DEFAULT_LABEL = 'Đăng lên YouTube';
+const YOUTUBE_POLL_MS = 3000;
+let currentYoutubeJobId = null;
+let youtubePollTimer = null;
+
+function setYoutubeLabel(text) {
+    const label = youtubeUploadBtn && youtubeUploadBtn.querySelector('.btn-text');
+    if (label) label.textContent = text;
+}
+
+function stopYoutubePoll() {
+    if (youtubePollTimer) {
+        clearInterval(youtubePollTimer);
+        youtubePollTimer = null;
+    }
+}
+
+function resetYoutubeButton() {
+    stopYoutubePoll();
+    if (!youtubeUploadBtn) return;
+    youtubeUploadBtn.disabled = false;
+    setYoutubeLabel(YOUTUBE_DEFAULT_LABEL);
+}
+
+function showYoutubeDone(url) {
+    stopYoutubePoll();
+    if (youtubeUploadBtn) youtubeUploadBtn.classList.add('hidden');
+    if (youtubeVideoLink) {
+        youtubeVideoLink.href = url;
+        youtubeVideoLink.classList.remove('hidden');
+    }
+    refreshYoutubeCleanup(currentYoutubeJobId);
+}
+
+// ─── Sau khi đã lên YouTube: nút xoá bản dựng + video gốc + cache trên máy ───
+async function refreshYoutubeCleanup(jobId) {
+    if (!youtubeCleanupBtn) return;
+    youtubeCleanupBtn.classList.add('hidden');
+    if (!jobId) return;
+    try {
+        const res = await fetch(`/api/jobs/${jobId}/youtube`);
+        const task = await res.json();
+        if (jobId !== currentYoutubeJobId) return;
+        youtubeCleanupBtn.classList.toggle('hidden', !(task.status === 'done' && task.local_files));
+    } catch (err) {
+        // không biết chắc còn file hay không → để ẩn
+    }
+}
+
+async function cleanupYoutubeFiles() {
+    const jobId = currentYoutubeJobId;
+    if (!jobId || !youtubeCleanupBtn) return;
+    const ok = confirm(
+        'Xoá bản đã dựng để đăng, video gốc tải về và cache trên máy?\n'
+        + 'Video trên YouTube và bản lồng tiếng được giữ nguyên.',
+    );
+    if (!ok) return;
+    youtubeCleanupBtn.disabled = true;
+    try {
+        const res = await fetch(`/api/jobs/${jobId}/youtube/cleanup`, { method: 'POST' });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            toast(youtubeErrorMessage(body, 'Không xoá được file.'), 'error');
+        } else {
+            toast(body.message || 'Đã xoá file trên máy.', 'success');
+        }
+    } catch (err) {
+        toast('Không gọi được API xoá file.', 'error');
+    } finally {
+        youtubeCleanupBtn.disabled = false;
+        refreshYoutubeCleanup(jobId);
+    }
+}
+
+if (youtubeCleanupBtn) {
+    youtubeCleanupBtn.addEventListener('click', cleanupYoutubeFiles);
+}
+
+// ─── Đăng nhập lại YouTube: server chạy lệnh đăng nhập của công cụ upload ───
+const YOUTUBE_LOGIN_LABEL = 'Đăng nhập lại YouTube';
+let youtubeLoginTimer = null;
+
+function setYoutubeLoginLabel(text) {
+    const label = youtubeLoginBtn && youtubeLoginBtn.querySelector('.btn-text');
+    if (label) label.textContent = text;
+}
+
+function showYoutubeLogin(visible) {
+    if (!youtubeLoginBtn) return;
+    youtubeLoginBtn.classList.toggle('hidden', !visible);
+}
+
+function handleYoutubeLogin(status) {
+    if (status.state === 'running') {
+        youtubeLoginBtn.disabled = true;
+        setYoutubeLoginLabel('Đang chờ bạn bấm Allow...');
+        if (!youtubeLoginTimer) {
+            youtubeLoginTimer = setInterval(async () => {
+                try {
+                    const res = await fetch('/api/youtube/login');
+                    handleYoutubeLogin(await res.json());
+                } catch (err) {
+                    // mạng chập chờn: giữ trạng thái chờ, poll lần sau
+                }
+            }, YOUTUBE_POLL_MS);
+        }
+        return;
+    }
+    clearInterval(youtubeLoginTimer);
+    youtubeLoginTimer = null;
+    youtubeLoginBtn.disabled = false;
+    setYoutubeLoginLabel(YOUTUBE_LOGIN_LABEL);
+    if (status.state === 'done') {
+        showYoutubeLogin(false);
+        toast(`${status.message || 'Đã đăng nhập YouTube.'} Bấm "Đăng lên YouTube" để đăng.`, 'success');
+    } else if (status.message) {
+        toast(status.message, 'error');
+    }
+}
+
+async function startYoutubeLogin() {
+    if (!youtubeLoginBtn) return;
+    youtubeLoginBtn.disabled = true;
+    try {
+        const res = await fetch('/api/youtube/login', { method: 'POST' });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            youtubeLoginBtn.disabled = false;
+            toast(youtubeErrorMessage(body, 'Không mở được đăng nhập YouTube.'));
+            return;
+        }
+        toast(body.message || 'Trình duyệt đã mở — chọn Gmail của kênh rồi bấm Allow.');
+        handleYoutubeLogin(body);
+    } catch (err) {
+        youtubeLoginBtn.disabled = false;
+        toast('Không gọi được API đăng nhập YouTube.');
+    }
+}
+
+if (youtubeLoginBtn) {
+    youtubeLoginBtn.addEventListener('click', startYoutubeLogin);
+}
+
+function syncYoutubeControls(data) {
+    stopYoutubePoll();
+    if (!youtubeLoginTimer) showYoutubeLogin(false);
+    currentYoutubeJobId = data && data.status === 'done' ? data.id || null : null;
+    if (youtubeVideoLink) youtubeVideoLink.classList.add('hidden');
+    if (youtubeCleanupBtn) youtubeCleanupBtn.classList.add('hidden');
+    if (!youtubeUploadBtn) return;
+    youtubeUploadBtn.classList.toggle('hidden', !currentYoutubeJobId);
+    resetYoutubeButton();
+    if (currentYoutubeJobId && data.youtube_url) showYoutubeDone(data.youtube_url);
+}
+
+function youtubeErrorMessage(body, fallback) {
+    const detail = body && body.detail;
+    if (typeof detail === 'string') return detail;
+    return (body && body.error) || fallback;
+}
+
+function handleYoutubeTask(jobId, task) {
+    if (jobId !== currentYoutubeJobId) return;
+    if (task.status === 'done' && task.url) {
+        showYoutubeDone(task.url);
+        toast(`Đã đăng lên YouTube (${task.privacy === 'public' ? 'công khai' : 'riêng tư'}).`);
+    } else if (task.status === 'error') {
+        resetYoutubeButton();
+        toast(task.error || 'Đăng YouTube thất bại.');
+    } else if (task.status === 'running') {
+        youtubeUploadBtn.disabled = true;
+        setYoutubeLabel(task.message ? `${task.message} (${task.progress || 0}%)` : 'Đang đăng...');
+        if (!youtubePollTimer) {
+            youtubePollTimer = setInterval(async () => {
+                try {
+                    const res = await fetch(`/api/jobs/${jobId}/youtube`);
+                    handleYoutubeTask(jobId, await res.json());
+                } catch (err) {
+                    // mạng chập chờn: giữ trạng thái chờ, poll lần sau
+                }
+            }, YOUTUBE_POLL_MS);
+        }
+    }
+}
+
+async function startYoutubeUpload(jobId) {
+    if (!jobId || !youtubeUploadBtn) return;
+    youtubeUploadBtn.disabled = true;
+    setYoutubeLabel('Đang chuẩn bị...');
+    try {
+        const res = await fetch(`/api/jobs/${jobId}/youtube`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            resetYoutubeButton();
+            // 409 = token YouTube chết → hiện nút đăng nhập lại ngay cạnh nút đăng.
+            if (res.status === 409) showYoutubeLogin(true);
+            toast(youtubeErrorMessage(body, 'Không đăng được lên YouTube.'));
+            return;
+        }
+        handleYoutubeTask(jobId, body);
+    } catch (err) {
+        resetYoutubeButton();
+        toast('Không gọi được API đăng YouTube.');
+    }
+}
+
+if (youtubeUploadBtn) {
+    youtubeUploadBtn.addEventListener('click', () => startYoutubeUpload(currentYoutubeJobId));
+}
+
 if (importPresentationBtn && importPresentationInput) {
     importPresentationBtn.addEventListener('click', () => {
         if (!currentImportJobId) return;
@@ -2109,6 +2332,7 @@ function showResult(data) {
 
     progressCard.classList.add('hidden');
     resultCard.classList.remove('hidden');
+    syncYoutubeControls(data);
 
     const videoPreview = document.querySelector('.video-preview');
     const isLiveSync = data.output_mode === 'live_sync' && data.live_sync;
@@ -2250,6 +2474,7 @@ function resetToForm() {
         activeEvtSource.close();
         activeEvtSource = null;
     }
+    if (window.VDPerfMonitor) window.VDPerfMonitor.stop();
 
     const container = document.querySelector('.container');
     if (container) container.classList.remove('wide-container');
@@ -2395,7 +2620,7 @@ async function loadCourses() {
 function renderLinkedInTranslateCourses(courses) {
     if (!linkedinTranslateCoursesList) return;
     if (!courses || courses.length === 0) {
-        linkedinTranslateCoursesList.innerHTML = '<p class="courses-empty">Chưa xuất transcript khóa học LinkedIn Learning nào.</p>';
+        linkedinTranslateCoursesList.innerHTML = '<p class="courses-empty">Chưa có lô dịch nào.</p>';
         return;
     }
 
@@ -2501,7 +2726,7 @@ function renderLinkedInTranslateCourseDetail(course) {
             links.push(`<a href="${escapeHtml(lecture.manifest_url)}" target="_blank" rel="noreferrer">Manifest</a>`);
         }
         if (lecture.url) {
-            links.push(`<a href="${escapeHtml(lecture.url)}" target="_blank" rel="noreferrer">LinkedIn ↗</a>`);
+            links.push(`<a href="${escapeHtml(lecture.url)}" target="_blank" rel="noreferrer">Mở video ↗</a>`);
         }
         const liveLine = status === 'running' && lecture.current_message
             ? `<p class="course-current-line">${escapeHtml(lecture.current_message)}</p>`
@@ -2616,8 +2841,8 @@ if (resumeLinkedinTranslateCourseBtn) {
 }
 
 loadLinkedInTranslateCourses();
-setInterval(loadLinkedInTranslateCourses, COURSE_POLL_MS);
-setInterval(() => {
+pollWhileVisible(loadLinkedInTranslateCourses, COURSE_POLL_MS);
+pollWhileVisible(() => {
     if (selectedLinkedInTranslateCourseId && linkedinTranslateCourseDetailPanel && !linkedinTranslateCourseDetailPanel.classList.contains('hidden')) {
         loadLinkedInTranslateCourseDetail(selectedLinkedInTranslateCourseId);
     }
@@ -2641,7 +2866,9 @@ let historyLastSignature = '';
 function historyMatches(job) {
     if (historyFilter !== 'all' && simplifiedJobStatus(job.status) !== historyFilter) return false;
     if (!historySearch) return true;
-    return String(job.url || '').toLowerCase().includes(historySearch);
+    // url đã bị cắt "?v=..." khi lưu → tìm cả link gốc, sync id (trong message) và job id.
+    return [job.url, job.source_url, job.message, job.id]
+        .some((value) => String(value || '').toLowerCase().includes(historySearch));
 }
 
 function applyHistoryView() {
@@ -2687,8 +2914,14 @@ function renderRecentJobs(jobsList) {
         } else if (isLive) {
             actionBtns.push(`<button type="button" class="btn-ghost job-action-btn" data-job-action="reconnect" data-job-id="${escapeHtml(job.id)}">Xem tien trinh</button>`);
         }
-        if (badgeStatus === 'done' && job.output_file) {
+        const isDone = badgeStatus === 'done';
+        if (isDone && (job.output_file || job.output_mode === 'live_sync')) {
             actionBtns.push(`<button type="button" class="btn-secondary job-action-btn" data-job-action="view" data-job-id="${escapeHtml(job.id)}">▶️ Xem lại</button>`);
+        }
+        if (isDone && job.youtube_url) {
+            actionBtns.push(`<a class="btn-secondary job-action-btn" href="${escapeHtml(job.youtube_url)}" target="_blank" rel="noopener noreferrer">▶ YouTube</a>`);
+        } else if (isDone) {
+            actionBtns.push(`<button type="button" class="btn-secondary job-action-btn" data-job-action="youtube" data-job-id="${escapeHtml(job.id)}">📺 Đăng YouTube</button>`);
         }
         if (!isLive) {
             actionBtns.push(`<button type="button" class="btn-delete-job job-action-btn" data-job-action="delete" data-job-id="${escapeHtml(job.id)}">🗑️ Xóa</button>`);
@@ -2825,8 +3058,10 @@ async function viewJobAgain(jobId) {
         showResult(snapshot);
         if (window.uiShell) window.uiShell.goTo('workspace');
         if (resultCard) resultCard.scrollIntoView({ behavior: 'smooth' });
+        return true;
     } catch (err) {
         showError(err.message);
+        return false;
     }
 }
 
@@ -2865,6 +3100,9 @@ if (recentJobsTableBody) {
             startSSE(jobId);
         } else if (button.dataset.jobAction === 'view') {
             viewJobAgain(jobId);
+        } else if (button.dataset.jobAction === 'youtube') {
+            // Mở thẻ kết quả rồi đăng luôn: tiến độ hiện trên nút của thẻ đó.
+            viewJobAgain(jobId).then((ok) => { if (ok) startYoutubeUpload(jobId); });
         } else if (button.dataset.jobAction === 'delete') {
             deleteJobHistory(jobId);
         }
@@ -2898,6 +3136,8 @@ function renderBrokenSyncArtifacts(data) {
             `${items.length} bản chưa hoàn tất — chiếm ${formatBytes(data.reclaimable_bytes)}. `
             + 'Extension sẽ phát được phần đầu rồi im lặng. Làm lại để hoàn tất, hoặc xóa để dọn.';
     }
+    const brokenSyncToggle = $('brokenSyncToggle');
+    if (brokenSyncToggle) brokenSyncToggle.textContent = `Xem ${items.length} bản dở dang`;
 
     brokenSyncList.innerHTML = '';
     items.forEach((a) => {
@@ -3400,21 +3640,33 @@ if (resumeCourseBtn) {
 }
 
 loadCourses();
-setInterval(loadCourses, COURSE_POLL_MS);
-setInterval(() => {
+pollWhileVisible(loadCourses, COURSE_POLL_MS);
+pollWhileVisible(() => {
     if (selectedCourseId && courseDetailPanel && !courseDetailPanel.classList.contains('hidden')) {
         loadCourseDetail(selectedCourseId);
     }
 }, COURSE_POLL_MS);
 
 loadRecentJobs();
-setInterval(loadRecentJobs, COURSE_POLL_MS);
-// Quét bản dở dang cùng nhịp với lịch sử job: một job đang chạy sẽ tự khỏi
-// danh sách này ngay khi nó hoàn tất, không cần bấm làm mới.
-loadBrokenSyncArtifacts();
-setInterval(loadBrokenSyncArtifacts, COURSE_POLL_MS);
+pollWhileVisible(loadRecentJobs, COURSE_POLL_MS);
+// Danh sách bản dở dang chỉ hiện ở tab Lịch sử, và mỗi lần quét đọc mọi thư
+// mục live_sync trên server chính: chỉ quét khi tab đó đang mở, 60s/lần, cộng
+// một lần ngay lúc mở tab (ui.js đổi tab, kể cả khi khôi phục tab cũ, bằng
+// cách bật class is-active trên panel).
+const historyPanel = $('panel-history');
+const isHistoryTabActive = () => Boolean(historyPanel && historyPanel.classList.contains('is-active'));
+if (isHistoryTabActive()) loadBrokenSyncArtifacts();
+pollWhileVisible(loadBrokenSyncArtifacts, BROKEN_SYNC_POLL_MS, isHistoryTabActive);
+if (historyPanel) {
+    let historyWasActive = isHistoryTabActive();
+    new MutationObserver(() => {
+        const active = isHistoryTabActive();
+        if (active && !historyWasActive) loadBrokenSyncArtifacts();
+        historyWasActive = active;
+    }).observe(historyPanel, { attributes: true, attributeFilter: ['class'] });
+}
 loadLearningScores();
-setInterval(loadLearningScores, COURSE_POLL_MS);
+pollWhileVisible(loadLearningScores, COURSE_POLL_MS);
 
 async function restoreActiveJob() {
     const jobId = loadActiveJobId();

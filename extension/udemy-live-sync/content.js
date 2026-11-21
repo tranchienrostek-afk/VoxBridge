@@ -1,9 +1,15 @@
 (function initUdemyLiveSyncCompanion() {
   const api = globalThis.UdemyLiveSync;
-  if (!api || document.getElementById('udemy-live-sync-panel')) return;
+  if (!api) return;
 
-  if (window.__lsInjected) return;
-  window.__lsInjected = true;
+  // Tiep quan thay vi chan: sau khi extension duoc nap lai, bang cu (cua script
+  // mo coi) van nam tren trang va tung chan script moi -> chi F5 moi het. Moi
+  // script mang mot ma the he; script cu thay ma da doi thi tu dung.
+  const GENERATION = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  document.querySelectorAll('#udemy-live-sync-panel, .udemy-live-sync-quiz-overlay')
+    .forEach((el) => el.remove());
+  document.documentElement.dataset.lsGen = GENERATION;
+  const isSuperseded = () => document.documentElement.dataset.lsGen !== GENERATION;
 
   // Moi request toi server tren may di qua background cua extension (xem
   // local-fetch.js): tren trang khong nam trong CORS cua server, fetch truc
@@ -33,6 +39,7 @@
     connected: false,
     debugEntries: [],
     debugSeq: 0,
+    timeline: {},
     lastRenderLogAt: 0,
     lastAudioTimeLogAt: 0,
     autoReconnectTimer: null,
@@ -43,6 +50,14 @@
     lectureResolveErrorUntil: 0,
     lectureResolveErrorStreak: 0,
     streamingPollTimer: null,
+    // File audio DANG PHAT (khong phai file moi nhat tren server) va tap cue
+    // no chua — cong san sang phai dua vao day, vi file moi chi duoc thay vao
+    // luc im lang (xem tryAudioSwap).
+    loadedAudio: null,
+    pendingAudio: null,
+    audioSwapTimer: null,
+    audioFetchInFlight: false,
+    audioRefetchWanted: false,
     slidesPanel: null,
     // Bat khi Chrome/Edge huy context cua extension (reload/update extension
     // trong khi tab van mo). Mot chieu: chi tai lai trang moi go duoc.
@@ -233,6 +248,22 @@
       }
     },
     {
+      name: 'deeplearning_ai',
+      prefix: 'dl',
+      hosts: ['deeplearning.ai'],
+      // Khop app/deeplearning_ai.py::extract_deeplearning_ai_id: "<course>_<lessonId>".
+      extractId: (loc) => {
+        const match = loc.pathname.match(/^\/courses\/([^/?#]+)\/lesson\/([^/?#]+)/);
+        return match ? `${match[1]}_${match[2]}` : null;
+      },
+      // Chi active tren trang BAI HOC (/courses/<course>/lesson/<id>/<slug>).
+      normalizeUrl: (loc) => {
+        const match = loc.pathname.match(/^\/courses\/([^/?#]+)\/lesson\/([^/?#]+)(?:\/([^/?#]+))?/);
+        if (!match) return '';
+        return `${loc.origin}/courses/${match[1]}/lesson/${match[2]}${match[3] ? '/' + match[3] : ''}`;
+      }
+    },
+    {
       name: 'generic',
       prefix: 'web',
       hosts: [],
@@ -380,7 +411,7 @@
         Hiện bài trình bày
       </label>
       <label class="udemy-live-sync-inline">
-        <input type="checkbox" data-learning-enabled checked>
+        <input type="checkbox" data-learning-enabled>
         Learning quiz
       </label>
       <div class="udemy-live-sync-status learning" data-learning-status>Learning idle</div>
@@ -510,17 +541,42 @@
     };
   }
 
+  // Moc thoi gian (ms tu luc tai trang) cua lan DAU moi su kien chinh, ghi len
+  // data-ls-timeline de kich ban do (validation/measure_time_to_dub.py) doc
+  // duoc tu ngoai isolated world. Xoa khi doi bai (SPA) de do lai tu dau.
+  const TIMELINE_EVENTS = new Set([
+    'boot', 'lecture:changed', 'sidecar:probe', 'sidecar:fell-back-to-main',
+    'resolver:start', 'resolver:response', 'resolver:found', 'resolver:error',
+    'connect:start', 'connect:no-video', 'manifest:fetch', 'manifest:response',
+    'manifest:received', 'connect:success', 'connect:error',
+  ]);
+
+  function markTimeline(event, details) {
+    if (!TIMELINE_EVENTS.has(event)) return;
+    if (event === 'lecture:changed' && details.previousLectureUrl) state.timeline = {};
+    if (event in state.timeline) return;
+    state.timeline[event] = Math.round(performance.now());
+    panel.dataset.lsTimeline = JSON.stringify(state.timeline);
+  }
+
   function debugLog(event, details = {}) {
+    markTimeline(event, details);
     const snapshot = stateSnapshot(details);
     const time = new Date().toLocaleTimeString('en-US', { hour12: false });
-    const line = `${time} #${++state.debugSeq} ${event} ${JSON.stringify(snapshot)}`;
+    const line = `${time} +${Math.round(performance.now())}ms #${++state.debugSeq} ${event} ${JSON.stringify(snapshot)}`;
     state.debugEntries.push(line);
     if (state.debugEntries.length > 80) {
       state.debugEntries.shift();
     }
-    if (debugLogEl) {
-      debugLogEl.textContent = state.debugEntries.join('\n');
-      debugLogEl.scrollTop = debugLogEl.scrollHeight;
+    // Ghi vào DOM tối đa 1 lần/giây: debugLog được gọi mỗi tick phụ đề
+    // (150ms), và mỗi lần ghi 80 dòng + đặt scrollTop buộc trình duyệt tính
+    // lại layout trang — trên trang nặng (Coursera) làm video khựng.
+    if (debugLogEl && !state.debugFlushTimer) {
+      state.debugFlushTimer = setTimeout(() => {
+        state.debugFlushTimer = null;
+        debugLogEl.textContent = state.debugEntries.join('\n');
+        debugLogEl.scrollTop = debugLogEl.scrollHeight;
+      }, 1000);
     }
     if (globalThis.console && console.debug) {
       console.debug('[UdemyLiveSync]', event, snapshot);
@@ -1126,6 +1182,13 @@
     return ready >= total;
   }
 
+  // ready >= total only says TTS finished; the final export holding the last
+  // cues can land seconds later (k6RMl: ready=27/27 while the served file had
+  // 4 cues). Anything deciding "nothing left to fetch" must use this.
+  function isAudioComplete(manifest) {
+    return isFullyStreamed(manifest) && !hasPendingAudioExport(manifest);
+  }
+
   function segmentReadinessState(manifest, segment, index) {
     if (isFullyStreamed(manifest)) return 'ready';
     if (segment && segment.ready) return 'ready';
@@ -1181,13 +1244,18 @@
     // has already-complete audio for its entire duration even though older
     // segments never got a `ready` key written at all — never gate on a
     // per-segment flag that a complete manifest may simply not have.
-    if (isFullyStreamed(manifest)) return true;
+    if (isAudioComplete(manifest) && !hasUnloadedAudio(manifest)) return true;
     const t = Number(timeSeconds) || 0;
-    for (const segment of manifest.segments) {
+    for (const [index, segment] of manifest.segments.entries()) {
       const start = Number(segment && segment.start);
       const end = Number(segment && segment.end);
       if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
       if (t >= start && t < end) {
+        // The newest export may already hold this cue while the element still
+        // plays an older file (swaps wait for a silent moment) — gate on what
+        // is actually loaded.
+        if (segment.voiced && !loadedAudioHas(index, segment)) return false;
+        if (isFullyStreamed(manifest)) return true;
         if (!segment.ready) return false;
         // voiced && in_audio === false: the cue's TTS audio exists but is
         // NOT in the audio file we've downloaded yet (exports lag the ready
@@ -1245,28 +1313,118 @@
     }
   }
 
+  function inAudioSet(manifest) {
+    const segments = manifest && Array.isArray(manifest.segments) ? manifest.segments : [];
+    const indices = new Set();
+    segments.forEach((segment, index) => {
+      if (segment && segment.in_audio) indices.add(index);
+    });
+    return indices;
+  }
+
+  function loadedAudioHas(index, segment) {
+    // Manifests without in_audio (pre-progressive or finished builds) carry
+    // no per-file bookkeeping — nothing to gate on.
+    if (!state.loadedAudio || !segment || segment.in_audio === undefined) return true;
+    return state.loadedAudio.inAudio.has(index);
+  }
+
+  function hasUnloadedAudio(manifest) {
+    return Boolean(
+      state.loadedAudio
+      && manifest
+      && manifest.audio_filename
+      && manifest.audio_filename !== state.loadedAudio.filename,
+    );
+  }
+
+  function stopAudioSwapTimer() {
+    if (state.audioSwapTimer) {
+      clearInterval(state.audioSwapTimer);
+      state.audioSwapTimer = null;
+    }
+  }
+
+  function discardPendingAudio() {
+    stopAudioSwapTimer();
+    if (state.pendingAudio) {
+      URL.revokeObjectURL(state.pendingAudio.blobUrl);
+      state.pendingAudio = null;
+    }
+  }
+
+  // Swaps the downloaded newer file in at a moment where the cut is not
+  // heard. Swapping on every manifest poll (the old behavior: ~every 5s while
+  // TTS ran, even when the file had not changed) cut the voice mid-word and
+  // rewound it by the download time — the stutter heard only before 100%.
+  function tryAudioSwap() {
+    const pending = state.pendingAudio;
+    if (!pending || !state.audio || !state.controller || !state.manifest) {
+      stopAudioSwapTimer();
+      return;
+    }
+    const loaded = state.loadedAudio;
+    const swapNow = api.shouldSwapAudioNow({
+      segments: state.manifest.segments || [],
+      targetTime: state.controller.targetTime(),
+      audioPaused: Boolean(state.audio.paused),
+      waitedMs: Date.now() - pending.since,
+      loadedHas: (index) => (loaded ? loaded.inAudio.has(index) : true),
+      pendingHas: (index) => pending.inAudio.has(index),
+    });
+    if (!swapNow) return;
+    stopAudioSwapTimer();
+    state.pendingAudio = null;
+    const audio = state.audio;
+    const oldSrc = audio.src;
+    audio.src = pending.blobUrl;
+    audio.load();
+    // Position from the video clock AT SWAP TIME — not the audio time read
+    // before the (multi-second) download, which rewound the voice.
+    audio.currentTime = state.controller.targetTime();
+    if (oldSrc && oldSrc.startsWith('blob:')) URL.revokeObjectURL(oldSrc);
+    state.loadedAudio = { filename: pending.filename, inAudio: pending.inAudio };
+    debugLog('audio:swapped', { filename: pending.filename, at: audio.currentTime });
+    // Resume now instead of on the next 750ms tick — through the controller,
+    // which alone decides play/pause (readiness gate, viewer's own pause).
+    state.controller.correctDrift();
+  }
+
   async function reloadAudioSource() {
     if (!state.audio || !state.manifest) return;
-    // Only responsible for swapping in the freshly re-exported audio file
-    // without losing the current listening position — NOT for deciding
-    // whether to (re)start playback. That decision belongs entirely to the
-    // controller's own correctDrift() tick, which knows whether IT paused
-    // the video for readiness (vs. the viewer pausing it themselves) and
-    // re-evaluates on a fixed interval regardless of video events.
-    const baseUrl = localBaseUrl();
-    const resumeAt = Number(state.audio.currentTime) || 0;
+    // Downloads a NEWER export while the current file keeps playing; the
+    // swap itself waits for a silent moment (tryAudioSwap). Never decides
+    // play/pause — that belongs to the controller.
+    const manifest = state.manifest;
+    const filename = manifest.audio_filename || '';
+    if (!filename) return;
+    if (state.loadedAudio && state.loadedAudio.filename === filename) return;
+    if (state.pendingAudio && state.pendingAudio.filename === filename) return;
+    if (state.audioFetchInFlight) {
+      state.audioRefetchWanted = true;
+      return;
+    }
+    const audioAtStart = state.audio;
+    state.audioFetchInFlight = true;
     try {
-      debugLog('audio:reloading-blob');
-      const blobUrl = await fetchAudioAsBlobUrl(baseUrl, state.manifest);
-      if (state.audio.src.startsWith('blob:')) {
-        URL.revokeObjectURL(state.audio.src);
+      debugLog('audio:prefetch', { filename });
+      const blobUrl = await fetchAudioAsBlobUrl(localBaseUrl(), manifest);
+      if (state.audio !== audioAtStart) {
+        URL.revokeObjectURL(blobUrl); // disconnected/reconnected meanwhile
+        return;
       }
-      state.audio.src = blobUrl;
-      state.audio.load();
-      state.audio.currentTime = resumeAt;
-      debugLog('audio:reloaded', { resumeAt });
+      discardPendingAudio();
+      state.pendingAudio = { filename, inAudio: inAudioSet(manifest), blobUrl, since: Date.now() };
+      state.audioSwapTimer = setInterval(tryAudioSwap, 200);
+      tryAudioSwap();
     } catch (err) {
       debugLog('audio:reload-failed', { message: err.message });
+    } finally {
+      state.audioFetchInFlight = false;
+      if (state.audioRefetchWanted) {
+        state.audioRefetchWanted = false;
+        reloadAudioSource();
+      }
     }
   }
 
@@ -1623,8 +1781,13 @@
         // Reload on in_audio growth too, not just ready growth — the audio
         // export that CONTAINS the last cues lands after segments_ready has
         // already hit total, and a ready-only trigger would never fetch it.
-        if (nextReady > priorReady || nextInAudio > priorInAudio) {
+        // Only a NEW audio file is worth fetching — ready/in_audio growth
+        // without a new export is the same bytes (it used to re-download and
+        // restart the audio on every ~5s poll).
+        if (hasUnloadedAudio(fresh)) {
           reloadAudioSource();
+        }
+        if (nextReady > priorReady || nextInAudio > priorInAudio) {
           if (state.unreadyNoticeShown && state.video && isTimeReady(state.video.currentTime + offsetSeconds)) {
             state.unreadyNoticeShown = false;
             setSubtitleStatus('');
@@ -1764,6 +1927,7 @@
         throw new Error('Resolve response missing sync_id');
       }
       syncInput.value = manifest.sync_id;
+      state.resolvedManifest = manifest;
       debugLog('resolver:found', {
         reason,
         syncId: manifest.sync_id,
@@ -1798,6 +1962,13 @@
     state.lectureResolveErrorStreak = 0;
     debugLog('lecture:changed', { previousLectureUrl, lectureUrl });
     if (previousLectureUrl) {
+      // Đổi bài THẬT (không phải lần chạy đầu): sync ID đang lưu thuộc bài CŨ,
+      // nên xoá trước khi tra cứu. resolve chỉ xoá syncInput khi gặp 404; gặp
+      // lỗi mạng/timeout (server chính bận TTS) thì nó GIỮ NGUYÊN ID cũ, rồi
+      // vòng idle-watch auto-reconnect lại đúng ID đó — triệu chứng "đang xem
+      // bài B nhưng vẫn phát bản lồng tiếng bài A". Xoá ở đây chặn hẳn: khi
+      // chưa tra cứu xong, syncInput rỗng nên auto-reconnect không chạy.
+      syncInput.value = '';
       disconnect('lecture-change', false);
     }
     resolveCurrentLecture('lecture-change');
@@ -1973,7 +2144,9 @@
         ambient: currentAmbient(),
         subtitles: currentSubtitleSettings(),
         slides: currentSlidesSettings(),
-        learning: { enabled: learningInput.checked },
+        // optIn: ban luu sau khi quiz chuyen sang mac dinh TAT. Ban cu luu
+        // enabled:true chi vi mac dinh cu la bat — khong coi do la nguoi xem chon.
+        learning: { enabled: learningInput.checked, optIn: true },
       },
     });
   }
@@ -2042,22 +2215,28 @@
     connectBtn.disabled = true;
     setStatus('Connecting to local app...');
 
-    // Sync cookies automatically with the local app
-    try {
-      await syncCookiesWithLocalServer();
-    } catch (err) {
-      debugLog('connect:cookie-sync-ignored', err.message);
-    }
+    // Cookie chi phuc vu viec tai video MOI, khong nam tren duong phat lai:
+    // khong cho may chu chinh (co the ket hang giay -> phut khi TTS/dashboard).
+    syncCookiesWithLocalServer().catch((err) => debugLog('connect:cookie-sync-ignored', err && err.message));
 
     try {
       const baseUrl = localBaseUrl();
       debugLog('manifest:fetch', { baseUrl, syncId, source });
-      const response = await deliveryFetch(`/api/live-sync/${encodeURIComponent(syncId)}/manifest?_=${Date.now()}`);
-      debugLog('manifest:response', { ok: response.ok, status: response.status, source });
-      if (!response.ok) {
-        throw new Error(response.status === 404 ? 'Live sync job not found' : 'Local app returned an error');
+      // Lenh resolve da tra dung manifest nay: khong tai lai lan hai.
+      let manifest = state.resolvedManifest && state.resolvedManifest.sync_id === syncId
+        ? state.resolvedManifest
+        : null;
+      state.resolvedManifest = null;
+      if (!manifest) {
+        const response = await deliveryFetch(`/api/live-sync/${encodeURIComponent(syncId)}/manifest?_=${Date.now()}`);
+        debugLog('manifest:response', { ok: response.ok, status: response.status, source });
+        if (!response.ok) {
+          throw new Error(response.status === 404 ? 'Live sync job not found' : 'Local app returned an error');
+        }
+        manifest = await response.json();
+      } else {
+        debugLog('manifest:response', { ok: true, status: 200, source, reused: 'resolve' });
       }
-      const manifest = await response.json();
       setStatus('Downloading audio stream...');
       const localBlobUrl = await fetchAudioAsBlobUrl(baseUrl, manifest);
       const audio = new Audio(localBlobUrl);
@@ -2086,6 +2265,7 @@
       state.audio = audio;
       state.controller = controller;
       state.manifest = manifest;
+      state.loadedAudio = { filename: manifest.audio_filename || '', inAudio: inAudioSet(manifest) };
       state.video = video;
       state.connected = true;
       state.unreadyNoticeShown = false;
@@ -2099,7 +2279,7 @@
       video.addEventListener('ended', completeQuizIfNeeded);
       loadQuizPlan(manifest);
 
-      if (!isFullyStreamed(manifest)) {
+      if (!isAudioComplete(manifest)) {
         startStreamingPoll();
       } else if (!manifest.presentation_plan) {
         // Manifest cache đã hoàn chỉnh nhưng plan có thể đang được backfill
@@ -2205,6 +2385,8 @@
       state.audio.src = '';
       debugLog('audio:cleared', { reason });
     }
+    discardPendingAudio();
+    state.loadedAudio = null;
     state.audio = null;
     state.controller = null;
     state.manifest = null;
@@ -2317,11 +2499,9 @@
     disconnect('button-stop', true);
     setStatus('Disconnected');
   });
-  $('[data-close]').addEventListener('click', () => {
-    disconnect('panel-close', true);
-    quizOverlay.remove();
-    panel.remove();
-  });
+  // x chi thu gon: go han bang se mat luon cho cac video sau tren trang SPA
+  // (YouTube doi video khong tai lai trang) va khong co duong nao mo lai.
+  $('[data-close]').addEventListener('click', () => setPanelCollapsed(true));
   muteInput.addEventListener('change', applyAmbientChange);
   subtitleInput.addEventListener('change', applySubtitleChange);
   if (slidesInput) {
@@ -2372,7 +2552,7 @@
       slidesInput.checked = data.slides.enabled !== false;
     }
     if (data.learning) {
-      learningInput.checked = data.learning.enabled !== false;
+      learningInput.checked = data.learning.optIn === true && data.learning.enabled === true;
       setLearningStatus(learningInput.checked ? 'Learning idle' : 'Learning off');
     }
     offsetSeconds = Number(data.offsetSeconds) || 0;
@@ -2390,6 +2570,8 @@
 
   setInterval(() => {
     if (state.contextDead) return;
+    if (!panel.isConnected) document.documentElement.appendChild(panel);
+    if (!quizOverlay.isConnected) document.documentElement.appendChild(quizOverlay);
     if (!state.connected && findVideo()) {
       setStatus(syncInput.value.trim() ? 'Ready to connect' : 'Paste sync ID from local app');
       resolveCurrentLecture('idle-watch');
@@ -2414,7 +2596,9 @@
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (!message) return false;
       if (message.type === 'quick-dub:started') onQuickDubStarted();
-      if (message.type === 'live-sync:ping') sendResponse({ ok: true });
+      if (message.type === 'live-sync:ping') {
+        sendResponse({ ok: true, panel: panel.isConnected, generation: GENERATION, log: state.debugEntries.slice(-12) });
+      }
       return false;
     });
   }
@@ -2426,9 +2610,33 @@
     });
   }
 
+  // Cau noi CHI DOC cho highlight-panel.js (cung isolated world, trang web khong thay):
+  // bai dang xem + dong ho phu de + fetch qua proxy cua extension.
+  globalThis.UdemyLiveSyncBridge = {
+    current() {
+      const video = state.video;
+      return {
+        manifest: state.manifest,
+        connected: state.connected,
+        timeSeconds: video ? subtitleClock(video).timeSeconds : null,
+      };
+    },
+    seek(seconds) {
+      if (state.video && Number.isFinite(seconds)) state.video.currentTime = Math.max(0, seconds - offsetSeconds);
+    },
+    baseUrl: () => localBaseUrl(),
+    fetchLocal: (path, init) => fetch(`${localBaseUrl()}${path}`, init),
+  };
+
+  debugLog('boot', { readyState: document.readyState });
   watchLectureChange();
   setInterval(() => {
     if (state.contextDead) return;
+    if (isSuperseded()) {
+      disconnect('superseded', false);
+      state.contextDead = true;
+      return;
+    }
     watchLectureChange();
   }, 1000);
 })();

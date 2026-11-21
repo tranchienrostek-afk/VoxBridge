@@ -17,13 +17,37 @@ trả về None thay vì làm sập cả danh sách.
 """
 from __future__ import annotations
 
-import os
 import shutil
+import stat
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
 
 router = APIRouter()
+
+
+@dataclass(frozen=True)
+class _ManifestFacts:
+    """Phần CHỈ phụ thuộc nội dung manifest.json. Audio và mtime không nằm ở
+    đây: file mp3 có thể mất mà manifest không đổi."""
+
+    source_url: Optional[str]
+    lecture_id: Any
+    segments_ready: int
+    segments_total: int
+    translated_cues: int
+    duration_seconds: Any
+    created_at: Any
+    audio_filename: Optional[str]
+    cues_complete: bool
+
+
+# Khóa: thư mục artifact -> ((st_mtime_ns, st_size) của manifest, facts | None
+# nếu JSON hỏng). Dashboard quét danh sách định kỳ; parse lại 759 manifest
+# (115 MB) mỗi lần từng tốn 22-30s. Giống `live_sync._URL_SUMMARY_CACHE`.
+_FACTS_CACHE: dict[str, tuple[tuple[int, int], Optional[_ManifestFacts]]] = {}
 
 
 def _read_manifest_lenient(path) -> Optional[dict[str, Any]]:
@@ -47,59 +71,20 @@ def _read_manifest_lenient(path) -> Optional[dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def _file_mtime(path) -> float:
-    """Thời điểm sửa file, lấy TRỰC TIẾP từ đĩa.
-
-    Không dùng `live_sync._manifest_mtime`: nó đọc khóa `manifest_path` mà chỉ
-    `load_manifest` mới bơm vào manifest (live_sync.py:275). Manifest đọc bằng
-    `_read_manifest_lenient` không có khóa đó nên hàm kia trả 0.0 cho MỌI bản,
-    khiến danh sách sắp xếp hoàn toàn ngẫu nhiên."""
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return 0.0
-
-
-def _audio_size(art_dir, manifest: dict[str, Any]) -> tuple[bool, int]:
-    name = manifest.get("audio_filename")
+def _audio_size(art_dir: Path, name: Optional[str]) -> tuple[bool, int]:
     if not name:
         return False, 0
-    path = art_dir / name
-    if not path.is_file():
-        return False, 0
     try:
-        return True, path.stat().st_size
+        st = (art_dir / name).stat()
     except OSError:
-        return True, 0
+        return False, 0
+    if not stat.S_ISREG(st.st_mode):
+        return False, 0
+    return True, st.st_size
 
 
-def _describe(output_dir: str, sync_id: str) -> Optional[dict[str, Any]]:
+def _manifest_facts(manifest: dict[str, Any]) -> _ManifestFacts:
     from app import live_sync as ls
-
-    art_dir = ls.artifact_dir(output_dir, sync_id)
-    if art_dir is None or not art_dir.is_dir():
-        return None
-
-    # KHÔNG dùng ls.load_manifest ở đây: nó trả None cho CẢ hai trường hợp
-    # "JSON hỏng" lẫn "mất file audio" (live_sync.py:271) — hợp lý cho resolver
-    # (cả hai đều không phát được) nhưng ở màn sửa lỗi ta cần phân biệt, vì
-    # cách xử lý khác nhau: mất audio thì chạy lại được, JSON cụt thì chỉ xóa.
-    manifest_path = art_dir / "manifest.json"
-    manifest = _read_manifest_lenient(manifest_path)
-    if manifest is None:
-        return {
-            "sync_id": sync_id,
-            "health": "corrupt",
-            "source_url": None,
-            "segments_ready": 0,
-            "segments_total": 0,
-            "percent": 0,
-            "duration_seconds": None,
-            "audio_exists": False,
-            "audio_bytes": 0,
-            "created_at": None,
-            "mtime": _file_mtime(manifest_path),
-        }
 
     segments = manifest.get("segments") or []
     total = manifest.get("segments_total")
@@ -114,34 +99,98 @@ def _describe(output_dir: str, sync_id: str) -> Optional[dict[str, Any]]:
     except (TypeError, ValueError):
         total_i, ready_i = len(segments), len(segments)
 
-    audio_exists, audio_bytes = _audio_size(art_dir, manifest)
-    complete = ls.manifest_is_complete(manifest)
-    # Bản dịch thường còn NGUYÊN dù TTS mới chạy được một phần (thực tế:
-    # 1977/1977 cue đã dịch, chỉ 228 kịp tổng hợp giọng). Đây là thứ đắt nhất —
-    # UI phải nói rõ nó không mất, nếu không người dùng tưởng phải dán lại.
-    translated = sum(1 for s in segments if str((s or {}).get("translation") or "").strip())
+    return _ManifestFacts(
+        source_url=manifest.get("source_url") or manifest.get("normalized_lecture_url"),
+        lecture_id=manifest.get("lecture_id"),
+        segments_ready=ready_i,
+        segments_total=total_i,
+        # Bản dịch thường còn NGUYÊN dù TTS mới chạy được một phần (thực tế:
+        # 1977/1977 cue đã dịch, chỉ 228 kịp tổng hợp giọng). Đây là thứ đắt
+        # nhất — UI phải nói rõ nó không mất, nếu không người dùng tưởng phải
+        # dán lại.
+        translated_cues=sum(
+            1 for s in segments if str((s or {}).get("translation") or "").strip()
+        ),
+        duration_seconds=manifest.get("duration_seconds"),
+        created_at=manifest.get("created_at"),
+        audio_filename=manifest.get("audio_filename"),
+        cues_complete=ls.manifest_is_complete(manifest),
+    )
+
+
+def _cached_facts(art_dir: Path) -> tuple[Optional[_ManifestFacts], float]:
+    """(facts hoặc None nếu manifest thiếu/hỏng, mtime đọc từ đĩa)."""
+    manifest_path = art_dir / "manifest.json"
+    try:
+        st = manifest_path.stat()
+    except OSError:
+        return None, 0.0
+    stamp = (st.st_mtime_ns, st.st_size)
+    key = str(art_dir)
+    cached = _FACTS_CACHE.get(key)
+    if cached is not None and cached[0] == stamp:
+        return cached[1], st.st_mtime
+    # KHÔNG dùng ls.load_manifest ở đây: nó trả None cho CẢ hai trường hợp
+    # "JSON hỏng" lẫn "mất file audio" (live_sync.py:271) — hợp lý cho resolver
+    # (cả hai đều không phát được) nhưng ở màn sửa lỗi ta cần phân biệt, vì
+    # cách xử lý khác nhau: mất audio thì chạy lại được, JSON cụt thì chỉ xóa.
+    manifest = _read_manifest_lenient(manifest_path)
+    facts = None if manifest is None else _manifest_facts(manifest)
+    _FACTS_CACHE[key] = (stamp, facts)
+    return facts, st.st_mtime
+
+
+def _describe(output_dir: str, sync_id: str) -> Optional[dict[str, Any]]:
+    from app import live_sync as ls
+
+    art_dir = ls.artifact_dir(output_dir, sync_id)
+    if art_dir is None or not art_dir.is_dir():
+        return None
+    return _describe_dir(art_dir)
+
+
+def _describe_dir(art_dir: Path) -> dict[str, Any]:
+    sync_id = art_dir.name
+    facts, mtime = _cached_facts(art_dir)
+    if facts is None:
+        return {
+            "sync_id": sync_id,
+            "health": "corrupt",
+            "source_url": None,
+            "segments_ready": 0,
+            "segments_total": 0,
+            "percent": 0,
+            "duration_seconds": None,
+            "audio_exists": False,
+            "audio_bytes": 0,
+            "created_at": None,
+            "mtime": mtime,
+        }
+
+    audio_exists, audio_bytes = _audio_size(art_dir, facts.audio_filename)
     # Đủ cue nhưng mất file audio thì vẫn là hỏng, không phải "xong".
-    health = "complete" if (complete and audio_exists) else "incomplete"
+    health = "complete" if (facts.cues_complete and audio_exists) else "incomplete"
+    total, ready = facts.segments_total, facts.segments_ready
 
     return {
         "sync_id": sync_id,
         "health": health,
-        "source_url": manifest.get("source_url") or manifest.get("normalized_lecture_url"),
-        "lecture_id": manifest.get("lecture_id"),
-        "segments_ready": ready_i,
-        "segments_total": total_i,
-        "translated_cues": translated,
-        "percent": round(ready_i * 100 / total_i) if total_i else 0,
-        "duration_seconds": manifest.get("duration_seconds"),
+        "source_url": facts.source_url,
+        "lecture_id": facts.lecture_id,
+        "segments_ready": ready,
+        "segments_total": total,
+        "translated_cues": facts.translated_cues,
+        "percent": round(ready * 100 / total) if total else 0,
+        "duration_seconds": facts.duration_seconds,
         "audio_exists": audio_exists,
         "audio_bytes": audio_bytes,
-        "created_at": manifest.get("created_at"),
-        "mtime": _file_mtime(manifest_path),
+        "created_at": facts.created_at,
+        "mtime": mtime,
     }
 
 
 @router.get("/api/live-sync/artifacts")
-async def list_live_sync_artifacts(only_broken: bool = True):
+def list_live_sync_artifacts(only_broken: bool = True):
     """Liệt kê artifact live-sync. Mặc định CHỈ trả về loại dở dang/hỏng —
     đó là thứ duy nhất người dùng cần hành động; bản hoàn chỉnh không cần
     hiện ra làm nhiễu tab Lịch sử (hiện có hơn 400 job)."""
@@ -153,15 +202,21 @@ async def list_live_sync_artifacts(only_broken: bool = True):
         return {"artifacts": [], "total_broken": 0, "reclaimable_bytes": 0}
 
     items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    # Không qua ls.artifact_dir: con trực tiếp của root đã resolve thì không
+    # thể thoát khỏi root, còn Path.resolve() trên Windows là phần đắt nhất
+    # của một lần quét khi cache đã ấm (~1s cho 761 thư mục).
     for entry in root.iterdir():
-        if not entry.is_dir():
+        if not ls.SYNC_ID_RE.fullmatch(entry.name) or not entry.is_dir():
             continue
-        info = _describe(OUTPUT_DIR, entry.name)
-        if info is None:
-            continue
+        seen.add(str(entry))
+        info = _describe_dir(entry)
         if only_broken and info["health"] == "complete":
             continue
         items.append(info)
+
+    for key in [k for k in _FACTS_CACHE if k not in seen]:
+        _FACTS_CACHE.pop(key, None)
 
     items.sort(key=lambda x: x.get("mtime") or 0, reverse=True)
     broken = [i for i in items if i["health"] != "complete"]
@@ -173,7 +228,7 @@ async def list_live_sync_artifacts(only_broken: bool = True):
 
 
 @router.get("/api/live-sync/artifacts/{sync_id}/resume-plan")
-async def live_sync_resume_plan(sync_id: str):
+def live_sync_resume_plan(sync_id: str):
     """Mọi thứ cần để chạy lại bản dở dang này mà KHÔNG bắt người dùng nhập lại.
 
     Frontend gọi cái này rồi POST thẳng /api/jobs kèm `resume_from_sync_id`,
@@ -206,7 +261,7 @@ async def live_sync_resume_plan(sync_id: str):
 
 
 @router.delete("/api/live-sync/artifacts/{sync_id}")
-async def delete_live_sync_artifact(sync_id: str):
+def delete_live_sync_artifact(sync_id: str):
     """Xóa hẳn một artifact dở dang. `artifact_dir` tự chặn path traversal
     (trả None cho sync_id không hợp lệ), và ta từ chối xóa bản HOÀN CHỈNH —
     người dùng chỉ nên dọn rác, không nên lỡ tay xóa bản đang dùng được."""

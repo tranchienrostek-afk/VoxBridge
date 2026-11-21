@@ -440,6 +440,43 @@ async def _resolve_coursera_media(
     return media_url, outtmpl
 
 
+async def _resolve_deeplearning_ai_media(
+    url: str,
+    kind: str,
+    output_dir: str,
+    cookies_file: Optional[str],
+    user_agent: Optional[str],
+    progress_callback: Optional[Callable],
+):
+    """DeepLearning.AI -> (URL media truc tiep, template `-o`), None neu that bai.
+
+    Video: HLS master (yt-dlp chon <=720p theo profile). Audio: MP4 360p truc
+    tiep (nho nhat, co tieng) — roi ve HLS neu bai khong co ban 360p.
+    Chi tiet o app/deeplearning_ai.py.
+    """
+    from app.deeplearning_ai import DeepLearningAIError, resolve_lesson
+
+    try:
+        lesson = await resolve_lesson(url, cookies_file, user_agent)
+    except DeepLearningAIError as e:
+        await emit_progress(progress_callback, "error", 5, f"DeepLearning.AI: {e}")
+        return None
+    if lesson is None:
+        await emit_progress(
+            progress_callback, "error", 5,
+            "DeepLearning.AI: URL phai tro toi mot bai hoc dang /courses/<khoa>/lesson/<ma>/...",
+        )
+        return None
+    if kind == "audio":
+        media_url, suffix = lesson.mp4_360_url or lesson.hls_url, ".audio.%(ext)s"
+    else:
+        media_url, suffix = lesson.hls_url or lesson.mp4_360_url, ".%(ext)s"
+    if not media_url:
+        await emit_progress(progress_callback, "error", 5, "DeepLearning.AI: bai nay khong co nguon video")
+        return None
+    return media_url, os.path.join(output_dir, f"{lesson.safe_stem} [{lesson.lesson_id}]{suffix}")
+
+
 async def download_lecture(
     url: str,
     output_dir: str,
@@ -484,6 +521,13 @@ async def download_lecture(
 
     if profile.name == "coursera":
         resolved = await _resolve_coursera_media(
+            url, "video", output_dir, cookies_file, user_agent, progress_callback
+        )
+        if not resolved:
+            return None
+        clean_url, outtmpl = resolved
+    elif profile.name == "deeplearning_ai":
+        resolved = await _resolve_deeplearning_ai_media(
             url, "video", output_dir, cookies_file, user_agent, progress_callback
         )
         if not resolved:
@@ -762,16 +806,46 @@ async def download_subtitles_only(
         ] or None
         try:
             lecture = await resolve_lecture(url, cookies_file, user_agent)
-        except CourseraError:
+        except CourseraError as e:
+            print(f"[COURSERA] Khong giai duoc bai giang -> khong co phu de: {e}", flush=True)
             return None
         if lecture is None:
+            print(f"[COURSERA] URL khong phai bai giang video: {url}", flush=True)
             return None
         try:
-            return await download_subtitle(
+            sub_path = await download_subtitle(
                 lecture, output_dir, wanted, cookies_file, user_agent
             )
-        except CourseraError:
+        except CourseraError as e:
+            print(f"[COURSERA] Tai phu de that bai: {e}", flush=True)
             return None
+        if not sub_path:
+            print(
+                f"[COURSERA] Khong co phu de phu hop (co: {sorted(lecture.subtitles_vtt)})",
+                flush=True,
+            )
+        return sub_path
+
+    if profile.name == "deeplearning_ai":
+        # Phu de VTT chinh thuc nhung san trong trang; hong -> None de roi ve Whisper.
+        from app.deeplearning_ai import DeepLearningAIError
+        from app.deeplearning_ai import download_subtitle as dlai_download_subtitle
+        from app.deeplearning_ai import resolve_lesson
+
+        wanted = [
+            part.strip()
+            for part in (sub_langs or "").split(",")
+            if part.strip() and "*" not in part
+        ] or None
+        try:
+            lesson = await resolve_lesson(url, cookies_file, user_agent)
+            sub_path = await dlai_download_subtitle(lesson, output_dir, wanted, cookies_file, user_agent) if lesson else None
+        except DeepLearningAIError as e:
+            print(f"[DLAI] Khong lay duoc phu de: {e}", flush=True)
+            return None
+        if not sub_path:
+            print(f"[DLAI] Khong co phu de phu hop: {url}", flush=True)
+        return sub_path
 
     env_sub_langs = os.environ.get("SUBTITLE_LANGS", "").strip()
     explicit_sub_langs = sub_langs or env_sub_langs
@@ -928,6 +1002,13 @@ async def download_audio_only(
 
     if profile.name == "coursera":
         resolved = await _resolve_coursera_media(
+            url, "audio", output_dir, cookies_file, user_agent, progress_callback
+        )
+        if not resolved:
+            return None
+        clean_url, outtmpl = resolved
+    elif profile.name == "deeplearning_ai":
+        resolved = await _resolve_deeplearning_ai_media(
             url, "audio", output_dir, cookies_file, user_agent, progress_callback
         )
         if not resolved:

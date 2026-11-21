@@ -89,3 +89,27 @@ def latest_job_for_url(jobs: dict, download_url: str):
         if job.download_url == download_url:
             return job
     return None
+
+
+def latest_done_snapshot_for_url(output_dir: str, download_url: str) -> Optional[dict]:
+    """Job ĐÃ XONG mới nhất cho URL này trong lịch sử đã lưu đĩa.
+
+    Bộ nhớ ``jobs`` mất sạch mỗi lần server khởi động lại; không có bước này
+    popup sẽ coi một video đã lồng tiếng xong là "chưa có gì" (và không hiện
+    được nút Đăng lên YouTube).
+    """
+    from app import jobs_store
+
+    if not download_url:
+        return None
+    matches = [
+        entry for entry in jobs_store.load_jobs_index(output_dir).values()
+        if isinstance(entry, dict)
+        and entry.get("status") == "done"
+        and download_url in (entry.get("source_url"), entry.get("url"))
+    ]
+    for entry in sorted(matches, key=lambda e: str(e.get("updated_at") or e.get("created_at") or ""), reverse=True):
+        snapshot = jobs_store.load_job_snapshot(output_dir, str(entry.get("id")))
+        if snapshot:
+            return snapshot
+    return None

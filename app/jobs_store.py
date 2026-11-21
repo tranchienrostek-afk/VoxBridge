@@ -70,6 +70,7 @@ def _summary_from_snapshot(snapshot: dict) -> dict:
         "updated_at": snapshot.get("updated_at"),
         "error": snapshot.get("error"),
         "output_file": snapshot.get("output_file"),
+        "youtube_url": snapshot.get("youtube_url"),
     }
 
 
@@ -128,6 +129,8 @@ def build_snapshot(job: Any) -> dict:
         "subtitle_styled_video_file": job_dict.get("subtitle_styled_video_file"),
         "presentation_file": job_dict.get("presentation_file"),
         "combined_file": job_dict.get("combined_file"),
+        "youtube_video_id": job_dict.get("youtube_video_id"),
+        "youtube_url": job_dict.get("youtube_url"),
         "run_dir": getattr(job, "run_dir", None),
         "live_sync": job_dict.get("live_sync"),
         "settings": {

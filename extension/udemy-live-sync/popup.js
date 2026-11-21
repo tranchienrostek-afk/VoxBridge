@@ -15,6 +15,14 @@
     statusEta: $('[data-status-eta]'),
     statusBar: $('[data-status-bar]'),
     notice: $('[data-notice]'),
+    youtube: $('[data-youtube]'),
+    youtubeLabel: $('[data-youtube-label]'),
+    youtubeNote: $('[data-youtube-note]'),
+    youtubeCleanup: $('[data-youtube-cleanup]'),
+    youtubeCleanupLabel: $('[data-youtube-cleanup-label]'),
+    youtubeLogin: $('[data-youtube-login]'),
+    youtubeLoginLabel: $('[data-youtube-login-label]'),
+    highlight: $('[data-highlight]'),
     voices: Array.from(document.querySelectorAll('input[name="voice"]')),
     dubVolume: $('[data-dub-volume]'),
     dubVolumeLabel: $('[data-dub-volume-label]'),
@@ -39,6 +47,10 @@
   let base = QD.serverBase(QD.DEFAULT_PORT);
   let saveTimer = null;
   let starting = false;
+  let currentJob = null;
+  let youtubeTask = null;
+  let youtubeLogin = null; // kết quả POST/GET /api/youtube/login
+  let youtubeNotice = ''; // kết quả nút "🗑 Xoá file trên máy"
 
   const pct = (value) => `${Math.round(value * 100)}%`;
 
@@ -102,6 +114,134 @@
     els.dub.disabled = starting || view.busy || !tab || !QD.isDubbableUrl(tab.url);
   }
 
+  function renderYoutube() {
+    // Nút video trình bày: hiện cùng lúc với nút YouTube (bài đã lồng tiếng xong).
+    els.highlight.hidden = !(currentJob && currentJob.status === 'done');
+    const view = QD.describeYoutube(currentJob, youtubeTask);
+    const loggingIn = Boolean(youtubeLogin && youtubeLogin.state === 'running');
+    // Lời nhắn đăng nhập (đang chờ Allow / đã kết nối kênh / lỗi) thay chỗ lỗi cũ.
+    const note = (youtubeLogin && youtubeLogin.message) || youtubeNotice || view.note;
+    els.youtube.hidden = !view.visible;
+    els.youtubeNote.hidden = !view.visible || !note;
+    els.youtubeLogin.hidden = !view.visible || !(view.login || loggingIn);
+    els.youtubeCleanup.hidden = !view.visible || !view.cleanup;
+    if (!view.visible) return;
+    els.youtubeLabel.textContent = view.label;
+    els.youtube.disabled = view.disabled || loggingIn;
+    els.youtubeNote.textContent = note;
+    els.youtubeLogin.disabled = loggingIn;
+    els.youtubeLoginLabel.textContent = loggingIn ? 'Đang chờ bạn bấm Allow…' : '🔑 Đăng nhập lại YouTube';
+  }
+
+  async function onYoutubeLoginClick() {
+    els.youtubeLogin.disabled = true;
+    try {
+      const response = await fetch(`${base}/api/youtube/login`, { method: 'POST' });
+      const body = await response.json().catch(() => ({}));
+      youtubeLogin = response.ok
+        ? body
+        : { state: 'error', message: typeof body.detail === 'string' ? body.detail : `HTTP ${response.status}` };
+    } catch {
+      youtubeLogin = { state: 'error', message: 'Không gọi được chương trình lồng tiếng trên máy.' };
+    }
+    renderYoutube();
+  }
+
+  async function onYoutubeCleanupClick() {
+    if (!currentJob || !currentJob.id) return;
+    const ok = confirm(
+      'Xoá bản đã dựng để đăng, video gốc tải về và cache trên máy?\n'
+      + 'Video trên YouTube và bản lồng tiếng (vẫn nghe được trên trang) được giữ nguyên.',
+    );
+    if (!ok) return;
+    els.youtubeCleanup.disabled = true;
+    els.youtubeCleanupLabel.textContent = 'Đang xoá…';
+    try {
+      const response = await fetch(
+        `${base}/api/jobs/${encodeURIComponent(currentJob.id)}/youtube/cleanup`,
+        { method: 'POST' },
+      );
+      const body = await response.json().catch(() => ({}));
+      youtubeNotice = response.ok
+        ? body.message
+        : (typeof body.detail === 'string' ? body.detail : `HTTP ${response.status}`);
+    } catch {
+      youtubeNotice = 'Không gọi được chương trình lồng tiếng trên máy.';
+    } finally {
+      els.youtubeCleanup.disabled = false;
+      els.youtubeCleanupLabel.textContent = '🗑 Xoá file trên máy';
+    }
+    await refreshYoutube();
+  }
+
+  async function refreshYoutubeLogin() {
+    if (!youtubeLogin || youtubeLogin.state !== 'running') return;
+    try {
+      const response = await fetch(`${base}/api/youtube/login`);
+      if (response.ok) youtubeLogin = await response.json();
+    } catch {
+      // giu trang thai cho, lan poll sau thu lai
+    }
+  }
+
+  async function refreshYoutube() {
+    if (!currentJob || currentJob.status !== 'done' || !currentJob.id) {
+      youtubeTask = null;
+      renderYoutube();
+      return;
+    }
+    await refreshYoutubeLogin();
+    try {
+      const response = await fetch(`${base}/api/jobs/${encodeURIComponent(currentJob.id)}/youtube`);
+      if (response.ok) youtubeTask = await response.json();
+    } catch {
+      // giu trang thai cu, lan poll sau thu lai
+    }
+    renderYoutube();
+  }
+
+  async function onYoutubeClick() {
+    const view = QD.describeYoutube(currentJob, youtubeTask);
+    if (view.mode === 'open') {
+      chrome.tabs.create({ url: view.url });
+      return;
+    }
+    if (view.mode !== 'upload') return;
+    youtubeLogin = null; // lượt đăng mới: bỏ lời nhắn đăng nhập cũ
+    els.youtube.disabled = true;
+    els.youtubeLabel.textContent = 'Đang chuẩn bị…';
+    try {
+      const response = await fetch(`${base}/api/jobs/${encodeURIComponent(currentJob.id)}/youtube`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const body = await response.json().catch(() => ({}));
+      youtubeTask = response.ok
+        ? body
+        : {
+          status: 'error',
+          error: typeof body.detail === 'string' ? body.detail : `HTTP ${response.status}`,
+          // 409 = token YouTube chết (routes_youtube) → hiện nút đăng nhập ngay, không đợi poll.
+          reason: response.status === 409 ? 'token_dead' : undefined,
+        };
+    } catch {
+      youtubeTask = { status: 'error', error: 'Không gọi được chương trình lồng tiếng trên máy.' };
+    }
+    renderYoutube();
+  }
+
+  // Mở hộp chọn đoạn ngay trên trang video (highlight-panel.js), rồi đóng popup.
+  async function onHighlightClick() {
+    if (!tab) return;
+    try {
+      await chrome.tabs.sendMessage(tab.id, { type: 'highlight:open' });
+      window.close();
+    } catch {
+      showNotice('Tải lại trang video (F5) để extension gắn vào trang, rồi bấm lại.');
+    }
+  }
+
   async function refreshStatus() {
     if (!tab || !QD.isDubbableUrl(tab.url)) return;
     try {
@@ -110,6 +250,8 @@
       const body = await response.json();
       showNotice('');
       renderJob(body.job);
+      currentJob = body.job || null;
+      await refreshYoutube();
     } catch {
       showNotice('Chưa bật chương trình lồng tiếng trên máy. Hãy mở start.bat rồi mở lại bảng này.');
       els.dub.disabled = true;
@@ -138,6 +280,10 @@
 
   function bindControls() {
     els.dub.addEventListener('click', startDub);
+    els.youtube.addEventListener('click', onYoutubeClick);
+    els.youtubeLogin.addEventListener('click', onYoutubeLoginClick);
+    els.youtubeCleanup.addEventListener('click', onYoutubeCleanupClick);
+    els.highlight.addEventListener('click', onHighlightClick);
     els.voices.forEach((input) => input.addEventListener('change', () => {
       if (input.checked) updatePrefs({ voiceGender: input.value });
     }));

@@ -2394,16 +2394,16 @@ def test_vieneu_virtual_worker_count(monkeypatch):
     monkeypatch.setattr(dub_helpers, "_memory_headroom_gb", lambda: 5.0)
     assert dub_helpers._vieneu_virtual_worker_count() == 6  # min(8-2, 6)
 
-    # 2. Low RAM headroom (between 3GB and 4GB)
+    # 2-3. 2-4GB headroom: NO demotion any more — measured 2026-10-12, extra
+    # virtual workers barely add RAM (2 workers 3.8GB vs 10 workers 4.3GB)
+    # while 6 workers ran 1.87x vs 1.47x for 4.
     monkeypatch.setattr(dub_helpers, "_memory_headroom_gb", lambda: 3.5)
-    assert dub_helpers._vieneu_virtual_worker_count() == 4
-
-    # 3. Very low RAM headroom (between 2GB and 3GB)
+    assert dub_helpers._vieneu_virtual_worker_count() == 6
     monkeypatch.setattr(dub_helpers, "_memory_headroom_gb", lambda: 2.5)
-    assert dub_helpers._vieneu_virtual_worker_count() == 3
+    assert dub_helpers._vieneu_virtual_worker_count() == 6
 
-    # 4. Critical RAM headroom (< 2GB)
-    monkeypatch.setattr(dub_helpers, "_memory_headroom_gb", lambda: 1.0)
+    # 4. RAM nearly exhausted (< 1GB) → 2
+    monkeypatch.setattr(dub_helpers, "_memory_headroom_gb", lambda: 0.8)
     assert dub_helpers._vieneu_virtual_worker_count() == 2
 
     # 5. Env override wins

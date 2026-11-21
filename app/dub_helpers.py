@@ -769,14 +769,15 @@ def _virtual_worker_ram_cap(suggested: int, cpu: int) -> int:
     not memory-bound, and only demotes at genuinely low headroom."""
     hard_ceiling = max(2, cpu - 2)
     result = min(hard_ceiling, suggested)
+    # Đo 2026-10-12 (1 engine dùng chung, i5-1235U/15.7GB): RAM tiến trình khi
+    # TTS chạy gần như KHÔNG đổi theo số luồng ảo — 2 luồng 3.8GB, 4 luồng
+    # 4.0GB, 10 luồng 4.3GB (phần lớn là arena ONNX của engine, có sẵn dù chạy
+    # 1 luồng). Bậc cũ "<3GB trống → 3 luồng, <4GB → 4" nên chỉ cắt tốc độ
+    # (6 luồng 1.87× vs 4 luồng 1.47×) mà không tiết kiệm RAM. Chỉ còn hạ khi
+    # RAM gần cạn hẳn.
     headroom_gb = _memory_headroom_gb()
-    if headroom_gb is not None:
-        if headroom_gb < 2.0:
-            return 2
-        if headroom_gb < 3.0:
-            return min(result, 3)
-        if headroom_gb < 4.0:
-            return min(result, 4)
+    if headroom_gb is not None and headroom_gb < 1.0:
+        return min(result, 2)
     return result
 
 
@@ -2907,10 +2908,19 @@ def apply_manual_translation(job, translation_text: str) -> dict:
     # unambiguous proof of which numbering the user used. Accept both so a
     # translation already done against an earlier (unpacked) transcript_en.txt
     # export doesn't need to be redone.
+    # A line number beyond segment_count alone is NOT proof: an AI translator
+    # that splits a line or two produces e.g. 641 lines for a 638-cue export.
+    # Treating that as prepack numbering mapped every packed translation onto
+    # the wrong original caption (job 7713cbd1: 641 lines read as 641/1495,
+    # 854 lines Google-filled). Also require the paste's size to be closer to
+    # the prepack count than to the exported (packed) count.
     segments_prepack = job.segments_prepack or segments_en
     prepack_count = len(segments_prepack)
+    paste_count = len(parsed)
     using_prepack_numbering = (
-        prepack_count > segment_count and max(parsed.keys(), default=0) > segment_count
+        prepack_count > segment_count
+        and max(parsed.keys(), default=0) > segment_count
+        and abs(paste_count - prepack_count) < abs(paste_count - segment_count)
     )
 
     if using_prepack_numbering:

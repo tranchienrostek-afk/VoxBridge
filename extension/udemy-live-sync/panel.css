@@ -13,6 +13,16 @@
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 13px;
   line-height: 1.4;
+  box-sizing: border-box;
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+}
+
+/* Cua so thap: than panel cuon, header (tieu de + nut dong/thu nho) luon thay. */
+.udemy-live-sync-panel > [data-panel-body] {
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .udemy-live-sync-panel * {
@@ -460,4 +470,61 @@
 
 .udemy-live-sync-slides-bullet.upcoming {
   opacity: 0.35;
+}
+
+/* ── ⭐ đánh dấu + 🎬 video trình bày (highlight-panel.js) — lớp phủ fixed ── */
+.lsh-bar {
+  position: fixed; left: 16px; bottom: 16px; z-index: 2147483646;
+  display: flex; gap: 8px; align-items: center;
+  font-family: Inter, ui-sans-serif, system-ui, "Segoe UI", sans-serif; font-size: 13px;
+}
+.lsh-bar[hidden], .lsh-overlay[hidden], .lsh-toast[hidden] { display: none !important; }
+.lsh-btn {
+  border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 999px; padding: 7px 14px;
+  background: rgba(13, 16, 28, 0.9); color: #f8fafc; cursor: pointer; font: inherit;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); text-decoration: none; display: inline-block;
+}
+.lsh-btn:hover { border-color: #facc15; }
+.lsh-btn.primary { background: #16a34a; border-color: #16a34a; }
+.lsh-btn:disabled { opacity: 0.5; cursor: default; }
+.lsh-toast {
+  background: rgba(13, 16, 28, 0.92); color: #fde68a; border-radius: 8px; padding: 6px 10px;
+}
+.lsh-overlay {
+  position: fixed; inset: 0; z-index: 2147483647; background: rgba(2, 6, 23, 0.6);
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+  font-family: Inter, ui-sans-serif, system-ui, "Segoe UI", sans-serif; font-size: 14px;
+}
+.lsh-card {
+  width: min(760px, 100%); max-height: calc(100vh - 32px); overflow: auto;
+  background: #0f172a; color: #e2e8f0; border-radius: 14px; padding: 18px 20px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5); display: grid; gap: 12px;
+}
+.lsh-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.lsh-head h2 { margin: 0; font-size: 18px; color: #f8fafc; }
+.lsh-icon { background: none; border: 0; color: #94a3b8; font-size: 22px; cursor: pointer; }
+.lsh-hint { margin: 0; color: #94a3b8; font-size: 13px; line-height: 1.5; }
+.lsh-tools { display: flex; gap: 14px; }
+.lsh-link { background: none; border: 0; color: #93c5fd; cursor: pointer; padding: 0; font: inherit; }
+.lsh-list { display: grid; gap: 6px; max-height: 46vh; overflow: auto; padding-right: 4px; }
+.lsh-row {
+  display: grid; grid-template-columns: auto auto 1fr; gap: 10px; align-items: start;
+  padding: 8px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); cursor: pointer;
+}
+.lsh-row:hover { background: rgba(255, 255, 255, 0.08); }
+.lsh-time {
+  background: none; border: 0; color: #86efac; font-variant-numeric: tabular-nums;
+  cursor: pointer; padding: 0; font: inherit; white-space: nowrap;
+}
+.lsh-preview { line-height: 1.45; color: #e2e8f0; }
+.lsh-style { display: grid; gap: 6px; }
+.lsh-radio { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
+.lsh-radio small { color: #94a3b8; }
+.lsh-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.lsh-summary { color: #fde68a; }
+.lsh-status { color: #cbd5e1; min-height: 1.2em; }
+.lsh-result { display: grid; gap: 8px; justify-items: start; }
+.lsh-prompt {
+  width: 100%; min-height: 110px; background: #020617; color: #e2e8f0; border: 1px solid #334155;
+  border-radius: 8px; padding: 8px; font-family: ui-monospace, Consolas, monospace; font-size: 12px;
 }
