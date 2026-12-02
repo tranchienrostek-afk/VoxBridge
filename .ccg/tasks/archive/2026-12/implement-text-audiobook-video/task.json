@@ -1,0 +1,14 @@
+{
+  "id": "implement-text-audiobook-video",
+  "title": "Implement audiobook video generation",
+  "status": "completed",
+  "complexity": "L+",
+  "risk": "medium",
+  "domain": "audio-video",
+  "currentPhase": "completed",
+  "nextAction": "none",
+  "createdAt": "2026-12-02T11:03:41.4760719Z",
+  "branch": "main",
+  "plan": "docs/superpowers/plans/2026-12-02-audiobook-video-from-text.md",
+  "archivedAt": "2026-12-02T11:18:43.6974187Z"
+}
