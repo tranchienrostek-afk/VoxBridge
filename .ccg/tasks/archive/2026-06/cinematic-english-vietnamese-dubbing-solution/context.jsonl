@@ -1,8 +1,0 @@
-{"path":"CLAUDE.md","reason":"Project overview and documented current dubbing pipeline"}
-{"path":"app/dub_helpers.py","lines":"49,726,888,961","reason":"MAX_TEMPO, synthesize_and_fit, overlay_segments, SIDECHAIN_FILTER"}
-{"path":"app/dubbing.py","lines":"152,356,488","reason":"fit-refine loop, AI Director config application, final merge"}
-{"path":"app/ai_director.py","lines":"27,338,360","reason":"content modes, retranslate_tighter, judge_and_refine"}
-{"path":"app/prosody.py","lines":"50,433","reason":"ProsodyConfig and apply_segment_prosody; energy/loudness/onset matching without F0 copying"}
-{"path":"app/main.py","lines":"323,377,439,496","reason":"AI Auto orchestration and subtitle/download/TTS overlap"}
-{"path":"tests/test_fit_refine.py","reason":"Existing tests for fit-refine and AI fail-open behavior"}
-{"path":"docs/superpowers/specs/2026-06-27-cinematic-dubbing-design.md","reason":"Formal draft design spec for the cinematic dubbing solution"}

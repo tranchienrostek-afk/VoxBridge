@@ -1,9 +1,0 @@
-{"path":"app/main.py","reason":"Job-level voice/content mode fields, API form parsing, run_job integration point, /api/voices."}
-{"path":"app/dubbing.py","reason":"Parallel per-segment TTS orchestration and planned performance_plan integration point."}
-{"path":"app/dub_helpers.py","reason":"VieNeu voice loading, preset/clone global state, synthesize_tts and synthesize_and_fit hot path."}
-{"path":"app/ai_director.py","reason":"Existing JSON AI director validation/fail-open pattern to reuse for casting director."}
-{"path":"app/cinematic_models.py","reason":"Existing Character, DialogueTurn, EpisodePlan, EmotionBeat, LipSyncClass foundation."}
-{"path":"docs/superpowers/specs/2026-06-27-cinematic-dubbing-design.md","reason":"Prior cinematic plan already defines speaker and voice cast as a later phase."}
-{"path":"app/static/index.html","reason":"Drama/multi-voice UI controls need to be added near existing voice/content mode controls."}
-{"path":"app/static/app.js","reason":"Form submission, dynamic controls, and cast-review state handling."}
-{"path":"app/static/style.css","reason":"Cast review panel/table styling."}
