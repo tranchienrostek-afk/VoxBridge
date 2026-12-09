@@ -1,3 +1,13 @@
+# ─── Runtime artifacts & local-only (NEVER commit) ───
+logs/
+sach_noi/
+tts_quality_events.jsonl
+.claude/tmp/
+.claude/worktrees/
+.claude/settings.local.json
+.audit/
+validation/reports/
+
 # ─── Secrets (NEVER commit) ───
 .env
 .env.*
@@ -50,3 +60,7 @@ validation/perf_profile.json
 
 # ─── Machine-specific TTS worker-count UI setting (POST /api/tts-settings) ───
 config/tts_settings.json
+
+# --- Personal notes (local only) ---
+T�nh nang.md
+��ng g�i l�n extension.md

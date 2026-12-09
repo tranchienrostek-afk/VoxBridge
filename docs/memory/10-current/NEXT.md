@@ -1,5 +1,17 @@
 # Next Actions
 
+- **2026-12-03 — Waiting for the owner: what failed on YouTube `ViFC4lhO55c`?** The server and the extension from disk both deliver the dub (see the STATE entry for this date).
+  - Asked the owner two things. Does "đẩy" mean the in-page live-sync dub, or the "📺 Đăng YouTube" publish? Which message did they see, or the last lines of "Nhật ký kỹ thuật"?
+  - Suggested to the owner: reload the extension in `chrome://extensions`, then F5.
+  - Possible follow-up bug: when the site video errors (readyState 0, paused), the controller keeps the dub audio playing. Reproduce it with `.claude/tmp/yt_ext_probe.py` (YouTube blocks the headless browser after about 40 s).
+
+- **2026-11-29 — UI redesign: needs the owner's eyes, and the extension in a real Chrome.** Details: `../20-knowledge/modules/dashboard-ui.md`.
+  - Dashboard: passed `python -m validation.ui.smoke --live http://127.0.0.1:8899` (68 of 68, read-only). Not exercised on the live server: starting a real job, the hand-off panels, a YouTube upload (those were checked with fixtures only).
+  - Owner: open `http://localhost:8899/`, and reload the extension (now v0.12.0) in `chrome://extensions`, then open a video page. Old dashboard: `/static/classic/index.html`.
+  - If something is wrong: `python scratch/ui-redesign/cutover.py rollback` (both), or `rollback dashboard` / `rollback extension`.
+  - After acceptance: delete `app/static/classic/` and `scratch/ui-redesign/`, then commit. Never commit `temp_runs/ui/fixtures/` (private job URLs).
+  - Left as they were: the Coursera coach note, emoji marks in some dashboard status lines.
+
 - **2026-11-21 — CURRENT FOCUS: extension always present + existing dub attached at once.** Roadmap and diagnosis: `../20-knowledge/roadmaps/extension-presence-instant-attach.md`. Owner approved the plan on 2026-11-21.
   - Stage 0 (measure): DONE. `validation/measure_time_to_dub.py` loads the extension in Playwright and reads `data-ls-timeline` on the panel; `--cookie-hold-ms` uses a local stub for the main port. Results in `temp_runs/time_to_dub/`. Baseline floor 855 ms p50; late video (1 s) 2715 ms p50.
   - Stage 1 (extension off the main server): PARTLY. Done in `content.js`: cookie sync no longer awaited in `connect()`, manifest from resolve reused (no second fetch). With cookie held 8 s: 1116 ms p50. NOT done: move cookie sync to `background.js` (+ delete `get_cookies` handler), epoch counter against stale connect, single retry scheduler, retry-now on visibility/play, popup status timeout, video MutationObserver, drop `/healthz` probe. Open: why resolve via the extension takes ~0.4 s vs 0.1-0.3 s direct.

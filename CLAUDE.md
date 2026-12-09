@@ -697,6 +697,50 @@ Implementation notes:
 Measured: a 6-section lecture, 3 sections chosen (2 adjacent → merged) → a 144.6s video in 313s while
 TTS was running. Duration matched exactly, and the Vietnamese slides highlighted the spoken bullet.
 
+## Dashboard and extension UI: "Giấy & mực" (2026-11-29, ext v0.12.0, uncommitted)
+
+Every page was redone in one design language: ink on warm paper, chalk on a blackboard for
+the dark theme, blue ink as primary, highlighter yellow for "running now".
+
+- **Dashboard files.** `app/static/index.html` plus 13 stylesheets in `app/static/css/`
+  (`tokens.css` holds every colour; each file is at most 800 lines) and self-hosted fonts in
+  `app/static/fonts/`. `style.css` is gone. Two new scripts: `job-form-ui.js` (the three-way
+  "Cách dịch" choice, which only drives the hidden `aiAutoCheck` / `autoTranslateCheck`) and
+  `batch-view-ui.js` (sub-tabs and batch filter of "Khóa học").
+- **What must not change.** `app.js` builds the job `FormData` by hand from element ids, so
+  ids and form fields are a contract: `python -m validation.ui.dom_contract`. Parts are hidden
+  with the `.hidden` class (dashboard) or the `hidden` attribute (extension popup); a rule
+  that sets `display` on them must not win. The first popup restyle broke exactly this: every
+  hidden button showed.
+- **Tables.** A table row becomes a card when the table area is narrower than 860 px. This is
+  a container query on `.table-scroll`, not a window breakpoint: with the sidebar present, a
+  1100 px window leaves the history table 714 px while it needs 841 px, and its row buttons
+  were pushed off screen.
+- **Extension.** The popup carries a copy of the tokens and 4 font files in
+  `extension/udemy-live-sync/fonts/`. `panel.css` uses the dark tokens as `--ls-*` variables
+  scoped to the extension's own elements, with the system font (no font is injected into host
+  pages). Panel wording is Vietnamese now; debug-log event names are unchanged.
+- **Checking a UI change without the server.** `python -m validation.ui.smoke --static
+  app/static --baseline <old build>` serves `/api/*` from recorded fixtures and compares the
+  fields sent to `POST /api/jobs`; `validation.ui.capture` and `validation.ui.extension_shots`
+  take the screenshots. With the server up: `validation.ui.smoke --live http://127.0.0.1:8899`
+  (read-only). Fixtures in `temp_runs/ui/fixtures/` contain the owner's job URLs: never commit.
+- **Old UI.** Served at `/static/classic/index.html`. `python scratch/ui-redesign/cutover.py
+  rollback` restores the old dashboard byte for byte and the old extension files (`rollback
+  dashboard` / `rollback extension` for one of them). `apply` and `rollback` refuse to run
+  when a file they would overwrite was edited after the last `apply`; `--force` overrides.
+  Delete `app/static/classic/` and `scratch/ui-redesign/` once the owner accepts the new UI.
+- **Two bugs the independent review found, now covered by `validation.ui.smoke`.** A Coursera
+  reading link typed earlier took the start button away from a local file (a `:has()` rule
+  that did not look at the source mode). A batch detail answer that arrived after "Đóng"
+  reopened the pane; `loadLinkedInTranslateCourseDetail` now drops an answer when the
+  selection changed while it waited.
+- **Verified on 2026-11-29:** 68 read-only browser checks against the running server. **Not
+  verified:** the extension inside a real Chrome (only rendered in a harness). Not restyled:
+  the Coursera coach note, which is text inside Coursera's own page.
+
+More: `docs/memory/20-knowledge/modules/dashboard-ui.md`.
+
 ## Pipeline architecture
 
 Shared download + dub flow, mirrored between root scripts and `app/`:

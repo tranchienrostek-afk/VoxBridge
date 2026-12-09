@@ -70,7 +70,7 @@ test('content script watches Udemy SPA lecture changes and stops stale audio', (
   assert.match(contentJs, /lecture:changed/);
   assert.match(contentJs, /disconnect\('lecture-change', false\)/);
   assert.match(contentJs, /resolveCurrentLecture\('lecture-change'\)/);
-  assert.match(contentJs, /Chua co ban dich audio\/sub cho video nay/);
+  assert.match(contentJs, /Chưa có bản lồng tiếng cho video này/);
 });
 
 test('lecture change clears the previous sync id before re-resolving', () => {
@@ -118,7 +118,7 @@ test('extension manifest matches Facebook pages', () => {
   );
   assert.ok(manifest.host_permissions.includes('https://*.facebook.com/*'));
   assert.ok(manifest.content_scripts[0].matches.includes('https://*.facebook.com/*'));
-  assert.equal(manifest.version, '0.11.2');
+  assert.equal(manifest.version, '0.12.0');
 });
 
 test('content script gates playback readiness and requests prioritize on unready seek', () => {
@@ -217,7 +217,7 @@ test('extension manifest version bumped for sidecar routing', () => {
   const manifest = JSON.parse(
     fs.readFileSync(path.join(__dirname, '../../extension/udemy-live-sync/manifest.json'), 'utf8'),
   );
-  assert.equal(manifest.version, '0.11.2');
+  assert.equal(manifest.version, '0.12.0');
 });
 
 test('resolver 404 backoff is short enough to pick up a just-started job', () => {

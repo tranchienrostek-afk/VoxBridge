@@ -260,7 +260,7 @@ function renderAcronymGlossary(glossary) {
         const item = document.createElement('div');
         item.className = 'audition-item';
         const deleteBtnHtml = entry.is_custom ?
-            `<button type="button" class="btn-delete-acronym" data-acronym="${escapeHtml(entry.acronym)}">🗑️ Xóa</button>` : '';
+            `<button type="button" class="btn-delete-acronym" data-acronym="${escapeHtml(entry.acronym)}">Xóa</button>` : '';
 
         item.innerHTML = `
             <div class="audition-info">
@@ -359,7 +359,7 @@ async function loadTtsSettings() {
         (data.options || [1]).forEach(n => {
             const opt = document.createElement('option');
             opt.value = String(n);
-            opt.textContent = n === 1 ? '1 worker (an toàn nhất)' : `${n} workers (nhanh hơn, tốn thêm RAM)`;
+            opt.textContent = n === 1 ? '1 luồng (an toàn nhất)' : `${n} luồng (nhanh hơn, tốn thêm RAM)`;
             ttsWorkersSelect.appendChild(opt);
         });
         const workerOptions = data.options || [1];
@@ -371,7 +371,7 @@ async function loadTtsSettings() {
                 ttsWorkersHint.textContent = `Đang bị ghi đè bởi biến môi trường VIENEU_WORKERS (hiệu lực: ${data.effective_workers}). Cài đặt UI bị bỏ qua.`;
             }
         } else if (ttsWorkersHint) {
-            ttsWorkersHint.textContent = `Tối đa ${data.max_safe_workers} worker theo RAM hiện tại của máy chủ. Áp dụng cho toàn bộ server (không riêng video này).`;
+            ttsWorkersHint.textContent = `Tối đa ${data.max_safe_workers} luồng theo RAM hiện có của máy. Áp dụng cho mọi video.`;
         }
 
         // 2. Populate ONNX threads dropdown
@@ -380,7 +380,7 @@ async function loadTtsSettings() {
             (data.onnx_threads_options || [1, 2, 4]).forEach(n => {
                 const opt = document.createElement('option');
                 opt.value = String(n);
-                opt.textContent = `${n} thread(s) per worker`;
+                opt.textContent = `${n} luồng CPU mỗi luồng đọc`;
                 onnxThreadsSelect.appendChild(opt);
             });
             const onnxThreadsOptions = data.onnx_threads_options || [1, 2, 4];
@@ -392,7 +392,7 @@ async function loadTtsSettings() {
                     onnxThreadsHint.textContent = `Đang bị ghi đè bởi biến môi trường VIENEU_ONNX_THREADS (hiệu lực: ${data.effective_onnx_threads}). Cài đặt UI bị bỏ qua.`;
                 }
             } else if (onnxThreadsHint) {
-                onnxThreadsHint.textContent = `Số luồng xử lý CPU của mỗi session ONNX. Áp dụng cho toàn bộ server.`;
+                onnxThreadsHint.textContent = `Số luồng CPU mà mỗi luồng đọc dùng. Áp dụng cho mọi video.`;
             }
         }
     } catch (e) {
@@ -470,8 +470,8 @@ function updateSubtitleMode() {
     subControls.forEach(el => el.classList.toggle('hidden', isOff));
     if (burnInWarning) burnInWarning.style.display = isBurnIn ? '' : 'none';
     if (subtitleBadge) {
-        subtitleBadge.textContent = isOff ? 'Tắt' : (isBurnIn ? 'Burn-in' : 'File only');
-        subtitleBadge.style.background = isOff ? '' : (isBurnIn ? '#f59e0b' : '#6366f1');
+        subtitleBadge.textContent = isOff ? 'Tắt' : (isBurnIn ? 'Gắn vào video' : 'Xuất file');
+        subtitleBadge.dataset.mode = mode;
     }
 }
 
@@ -531,8 +531,8 @@ function updateOutputModeState() {
         const text = submitBtn.querySelector('.btn-text');
         if (text) {
             text.textContent = isCourseBatch
-                ? 'Xu ly toan bo khoa hoc'
-                : (isLiveSync ? 'Tao Live Sync Audio' : 'Bat dau Dich Video');
+                ? 'Xử lý toàn bộ khóa học'
+                : (isLiveSync ? 'Tạo bản lồng tiếng Live Sync' : 'Bắt đầu lồng tiếng');
         }
     }
 
@@ -999,7 +999,7 @@ async function downloadLinkedInCourseSubtitlesZip() {
 
     linkedinSubsZipBtn.disabled = true;
     const originalLabel = linkedinSubsZipBtn.textContent;
-    linkedinSubsZipBtn.textContent = '⏳ Đang gom phụ đề cả khóa học...';
+    linkedinSubsZipBtn.textContent = 'Đang gom phụ đề cả khóa học…';
     if (linkedinSubsZipStatus) {
         linkedinSubsZipStatus.textContent = 'Đang liệt kê bài giảng và tải phụ đề từng bài — có thể mất 1-2 phút với khóa học nhiều bài.';
     }
@@ -1079,12 +1079,12 @@ async function applyLatestLinkedInTranslateBatchStatus(url) {
             linkedinTranslateExportStatus.textContent =
                 `✅ Khóa học "${summary.course_title || summary.course_id}" đã có bản dịch nhập trước đó ` +
                 `(${summary.done}/${summary.total_videos} bài xong) — có thể dán bản dịch mới để chạy lại, ` +
-                `hoặc xem tiến độ ở tab "Khóa học".`;
+                `hoặc xem tiến độ ở mục "Khóa học" → "Tiến độ các lô".`;
         } else {
             linkedinTranslateExportStatus.textContent =
-                `✅ Đã tìm thấy transcript xuất sẵn cho "${summary.course_title || summary.course_id}" ` +
+                `✅ Đã có lời thoại xuất sẵn cho "${summary.course_title || summary.course_id}" ` +
                 `(${summary.total_segments} câu, ${summary.total_videos} bài) — nếu đã có bản dịch, dán thẳng vào ô ` +
-                `bên dưới và bấm "Nhập & Bắt đầu dịch cả khóa học" luôn, không cần xuất lại.`;
+                `ở bước 2 và bấm "Nhập và bắt đầu lồng tiếng cả khóa" luôn, không cần xuất lại.`;
         }
     } catch (_err) {
         // không tra được — giữ nguyên trạng thái hiện tại, user vẫn bấm "Xuất" thủ công được
@@ -1101,7 +1101,7 @@ async function exportLinkedInTranslateBatch() {
 
     linkedinTranslateExportBtn.disabled = true;
     const originalLabel = linkedinTranslateExportBtn.textContent;
-    linkedinTranslateExportBtn.textContent = '⏳ Đang gom transcript cả khóa học...';
+    linkedinTranslateExportBtn.textContent = 'Đang gom lời thoại cả khóa học…';
     if (linkedinTranslateExportStatus) {
         linkedinTranslateExportStatus.textContent = 'Đang liệt kê bài giảng và tải phụ đề từng bài — có thể mất 1-2 phút với khóa học nhiều bài.';
     }
@@ -1132,9 +1132,9 @@ async function exportLinkedInTranslateBatch() {
         if (linkedinTranslateExportActions) linkedinTranslateExportActions.classList.remove('hidden');
         if (linkedinTranslateExportStatus) {
             linkedinTranslateExportStatus.textContent =
-                `✅ Đã xuất ${data.total_segments} câu của ${data.total_lectures} bài — copy transcript và dán cho AI dịch, rồi dán bản dịch vào ô bên dưới.`;
+                `✅ Đã xuất ${data.total_segments} câu của ${data.total_lectures} bài — sao chép lời thoại, đưa cho AI dịch rồi dán bản dịch ở bước 2.`;
         }
-        toast('Đã xuất transcript cả khóa học!');
+        toast('Đã xuất lời thoại cả khóa học.');
     } catch (err) {
         const msg = 'Không gọi được API xuất transcript khóa học.';
         if (linkedinTranslateExportStatus) linkedinTranslateExportStatus.textContent = msg;
@@ -1154,8 +1154,8 @@ if (linkedinTranslateCopyBtn) {
         if (!linkedinTranslateExportOutput) return;
         try {
             await navigator.clipboard.writeText(linkedinTranslateExportOutput.value);
-            linkedinTranslateCopyBtn.textContent = '✅ Đã copy!';
-            setTimeout(() => { linkedinTranslateCopyBtn.textContent = '📋 Copy transcript'; }, 2000);
+            linkedinTranslateCopyBtn.textContent = 'Đã chép';
+            setTimeout(() => { linkedinTranslateCopyBtn.textContent = 'Sao chép lời thoại'; }, 2000);
         } catch {
             linkedinTranslateExportOutput.focus();
             linkedinTranslateExportOutput.select();
@@ -1184,7 +1184,7 @@ async function importLinkedInTranslateBatch() {
 
     linkedinTranslateImportBtn.disabled = true;
     const originalLabel = linkedinTranslateImportBtn.textContent;
-    linkedinTranslateImportBtn.textContent = '⏳ Đang kiểm tra & khởi động...';
+    linkedinTranslateImportBtn.textContent = 'Đang kiểm tra và khởi động…';
     if (linkedinTranslateImportStatus) linkedinTranslateImportStatus.textContent = 'Đang kiểm tra độ phủ bản dịch cho từng bài...';
 
     try {
@@ -1216,9 +1216,9 @@ async function importLinkedInTranslateBatch() {
         if (linkedinTranslateImportStatus) {
             linkedinTranslateImportStatus.textContent =
                 `✅ Đã nhận bản dịch — đang lồng tiếng TOÀN BỘ ${data.total_lectures || ''} bài của khóa học tuần tự ở nền ` +
-                `(không chỉ 1 video). Xem tiến độ từng bài ở tab "Khóa học" → mục "Khóa học LinkedIn Learning (dịch cả khóa)".\n${report}`;
+                `(không chỉ 1 video). Xem tiến độ từng bài ở mục "Tiến độ các lô".\n${report}`;
         }
-        toast('Đã bắt đầu dịch & lồng tiếng cả khóa học!');
+        toast('Đã bắt đầu lồng tiếng cả khóa học.');
         // Nap lai ngay dashboard + mo san chi tiet khoa hoc nay, de neu nguoi
         // dung chuyen sang tab "Khoa hoc" la thay TAT CA cac bai dang chay
         // ngay, khong phai doan "he thong chi dich 1 video" tu viec khong co
@@ -1227,6 +1227,7 @@ async function importLinkedInTranslateBatch() {
         if (currentLinkedInTranslateCourseId) {
             loadLinkedInTranslateCourseDetail(currentLinkedInTranslateCourseId);
         }
+        if (window.uiShell && window.uiShell.showSubtab) window.uiShell.showSubtab('courses', 'progress');
     } catch (err) {
         const msg = 'Không gọi được API nhập bản dịch khóa học.';
         if (linkedinTranslateImportStatus) linkedinTranslateImportStatus.textContent = msg;
@@ -1455,7 +1456,7 @@ dubForm.addEventListener('submit', async (e) => {
         && processWholeCourseCheck
         && processWholeCourseCheck.checked;
     if (isCourseBatch && !detectPlatform(url).supportsCourseBatch) {
-        showError('Xu ly toan bo khoa hoc chi ho tro link Udemy.');
+        showError('Xử lý toàn bộ khóa học chỉ hỗ trợ link Udemy.');
         return;
     }
 
@@ -1546,13 +1547,13 @@ dubForm.addEventListener('submit', async (e) => {
 
         if (isCourseBatch) {
             selectedCourseId = payload.course_id || selectedCourseId;
-            setCookieStatus('Da bat dau xu ly khoa hoc. Theo doi bang "Khoa hoc dang theo doi" ben duoi.', 'success');
+            setCookieStatus('Đã bắt đầu xử lý khóa học. Theo dõi ở mục "Khóa học" → "Khóa Udemy".', 'success');
             await loadCourses();
             if (selectedCourseId) {
                 await loadCourseDetail(selectedCourseId);
             }
             if (coursesCard) {
-                if (window.uiShell) window.uiShell.goTo('courses');
+                if (window.uiShell) window.uiShell.goTo('courses', 'udemy');
                 coursesCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
             }
             return;
@@ -1738,10 +1739,10 @@ copyTranscriptBtn.addEventListener('click', async () => {
     const text = `${header}\n\n${transcriptDisplay.textContent}`;
     try {
         await navigator.clipboard.writeText(text);
-        copyTranscriptBtn.textContent = '✅ Đã copy!';
+        copyTranscriptBtn.textContent = 'Đã chép';
         copyTranscriptBtn.classList.add('copied');
         setTimeout(() => {
-            copyTranscriptBtn.textContent = '📋 Copy';
+            copyTranscriptBtn.textContent = 'Sao chép';
             copyTranscriptBtn.classList.remove('copied');
         }, 2000);
     } catch {
@@ -2454,9 +2455,9 @@ if (copyLiveSyncIdBtn) {
         if (!value || value === '-') return;
         try {
             await navigator.clipboard.writeText(value);
-            copyLiveSyncIdBtn.textContent = 'Copied';
+            copyLiveSyncIdBtn.textContent = 'Đã chép';
             setTimeout(() => {
-                copyLiveSyncIdBtn.textContent = 'Copy';
+                copyLiveSyncIdBtn.textContent = 'Sao chép';
             }, 1500);
         } catch {
             copyLiveSyncIdBtn.textContent = value;
@@ -2536,12 +2537,12 @@ if (cancelJobBtn) {
 
 function courseStatusLabel(status) {
     const labels = {
-        pending: 'Dang cho',
-        running: 'Dang chay',
-        done: 'Da xong',
-        error: 'Co loi',
+        pending: 'Đang chờ',
+        running: 'Đang chạy',
+        done: 'Đã xong',
+        error: 'Có lỗi',
     };
-    return labels[status] || status || 'Khong ro';
+    return labels[status] || status || 'Không rõ';
 }
 
 function courseStatusBadge(status) {
@@ -2552,7 +2553,7 @@ function courseStatusBadge(status) {
 function renderCourses(courses) {
     if (!coursesTableBody) return;
     if (!courses || courses.length === 0) {
-        coursesTableBody.innerHTML = '<tr><td colspan="7" class="courses-empty">Chua co khoa hoc nao duoc theo doi.</td></tr>';
+        coursesTableBody.innerHTML = '<tr><td colspan="7" class="courses-empty">Chưa có khóa học nào được theo dõi.</td></tr>';
         return;
     }
 
@@ -2569,22 +2570,22 @@ function renderCourses(courses) {
         const currentTitle = course.current_lecture_title || '';
         const currentMsg = course.current_message || '';
         const currentLine = currentTitle
-            ? `<br><small class="course-current-line">▶ ${escapeHtml(currentTitle)}${currentMsg ? ' — ' + escapeHtml(currentMsg) : ''}</small>`
+            ? `<br><small class="course-current-line">${escapeHtml(currentTitle)}${currentMsg ? ' — ' + escapeHtml(currentMsg) : ''}</small>`
             : '';
 
         row.innerHTML = `
             <td>
-                <strong>${escapeHtml(course.course_slug || courseId || 'Khoa hoc')}</strong>
+                <strong>${escapeHtml(course.course_slug || courseId || 'Khóa học')}</strong>
                 <br><small>${escapeHtml(courseId)}</small>
             </td>
-            <td>${total}</td>
-            <td>${done}</td>
-            <td>${errors}</td>
-            <td>${pending}</td>
+            <td data-label="Tổng video">${total}</td>
+            <td data-label="Đã xong">${done}</td>
+            <td data-label="Lỗi">${errors}</td>
+            <td data-label="Đang chờ">${pending}</td>
             <td>${courseStatusBadge(status)}${currentLine}</td>
             <td class="course-actions">
-                <button type="button" class="btn-ghost course-action-btn" data-course-action="detail" data-course-id="${escapeHtml(courseId)}">Chi tiet</button>
-                <button type="button" class="btn-secondary course-action-btn" data-course-action="resume" data-course-id="${escapeHtml(courseId)}" ${resumeDisabled ? 'disabled' : ''}>Resume</button>
+                <button type="button" class="btn-ghost course-action-btn" data-course-action="detail" data-course-id="${escapeHtml(courseId)}">Chi tiết</button>
+                <button type="button" class="btn-secondary course-action-btn" data-course-action="resume" data-course-id="${escapeHtml(courseId)}" ${resumeDisabled ? 'disabled' : ''}>Tiếp tục</button>
                 <button type="button" class="btn-secondary course-action-btn" data-course-action="cancel" data-course-id="${escapeHtml(courseId)}" ${status !== 'running' ? 'disabled' : ''}>Hủy</button>
             </td>
         `;
@@ -2601,11 +2602,11 @@ async function loadCourses() {
         const response = await fetch('/api/courses');
         const data = await response.json();
         if (!response.ok) {
-            throw new Error(data.detail || 'Khong tai duoc danh sach khoa hoc');
+            throw new Error(data.detail || 'Không tải được danh sách khóa học');
         }
         renderCourses(data.courses || []);
     } catch (err) {
-        coursesTableBody.innerHTML = `<tr><td colspan="7" class="courses-empty">Khong tai duoc danh sach khoa hoc: ${escapeHtml(err.message)}</td></tr>`;
+        coursesTableBody.innerHTML = `<tr><td colspan="7" class="courses-empty">Không tải được danh sách khóa học: ${escapeHtml(err.message)}</td></tr>`;
     }
 }
 
@@ -2639,13 +2640,13 @@ function renderLinkedInTranslateCourses(courses) {
         const currentTitle = course.current_lecture_title || '';
         const currentMsg = course.current_message || '';
         const currentLine = currentTitle
-            ? `<p class="li-course-current">▶ <strong>${escapeHtml(currentTitle)}</strong>${currentMsg ? ' — ' + escapeHtml(currentMsg) : ''}</p>`
+            ? `<p class="li-course-current"><strong>${escapeHtml(currentTitle)}</strong>${currentMsg ? ' — ' + escapeHtml(currentMsg) : ''}</p>`
             : '';
 
         card.innerHTML = `
             <header class="li-course-head">
                 <div class="li-course-ident">
-                    <h3 class="li-course-name">${escapeHtml(course.course_title || courseId || 'Khoa hoc')}</h3>
+                    <h3 class="li-course-name">${escapeHtml(course.course_title || courseId || 'Khóa học')}</h3>
                     <p class="li-course-slug">${escapeHtml(courseId)}</p>
                 </div>
                 ${courseStatusBadge(status)}
@@ -2657,18 +2658,18 @@ function renderLinkedInTranslateCourses(courses) {
             </div>
 
             <div class="li-course-stats">
-                <span class="li-stat li-stat-done">✅ ${done} xong</span>
-                <span class="li-stat li-stat-error"${errors === 0 ? ' data-zero="1"' : ''}>⚠️ ${errors} lỗi</span>
-                <span class="li-stat li-stat-pending">⏳ ${pending} chờ</span>
-                <span class="li-stat li-stat-seg">📝 ${Number(course.total_segments || 0)} câu</span>
+                <span class="li-stat li-stat-done">${done} xong</span>
+                <span class="li-stat li-stat-error"${errors === 0 ? ' data-zero="1"' : ''}>${errors} lỗi</span>
+                <span class="li-stat li-stat-pending">${pending} chờ</span>
+                <span class="li-stat li-stat-seg">${Number(course.total_segments || 0)} câu</span>
             </div>
 
             ${currentLine}
 
             <div class="li-course-actions">
                 <button type="button" class="btn-ghost btn-sm" data-li-course-action="detail" data-li-course-id="${escapeHtml(courseId)}">Chi tiết</button>
-                <button type="button" class="btn-secondary btn-sm" data-li-course-action="resume" data-li-course-id="${escapeHtml(courseId)}" ${resumeDisabled ? 'disabled' : ''}>▶️ Tiếp tục</button>
-                <button type="button" class="btn-secondary btn-sm" data-li-course-action="cancel" data-li-course-id="${escapeHtml(courseId)}" ${status !== 'running' ? 'disabled' : ''}>⏹ Hủy</button>
+                <button type="button" class="btn-secondary btn-sm" data-li-course-action="resume" data-li-course-id="${escapeHtml(courseId)}" ${resumeDisabled ? 'disabled' : ''}>Tiếp tục</button>
+                <button type="button" class="btn-secondary btn-sm" data-li-course-action="cancel" data-li-course-id="${escapeHtml(courseId)}" ${status !== 'running' ? 'disabled' : ''}>Hủy</button>
             </div>
         `;
         if (status === 'running') card.classList.add('is-running');
@@ -2685,11 +2686,11 @@ async function loadLinkedInTranslateCourses() {
         const response = await fetch('/api/linkedin-learning/translate-batch');
         const data = await response.json();
         if (!response.ok) {
-            throw new Error(data.detail || 'Khong tai duoc danh sach khoa hoc LinkedIn');
+            throw new Error(data.detail || 'Không tải được danh sách lô');
         }
         renderLinkedInTranslateCourses(data.courses || []);
     } catch (err) {
-        linkedinTranslateCoursesList.innerHTML = `<p class="courses-empty">Khong tai duoc danh sach khoa hoc LinkedIn: ${escapeHtml(err.message)}</p>`;
+        linkedinTranslateCoursesList.innerHTML = `<p class="courses-empty">Không tải được danh sách lô: ${escapeHtml(err.message)}</p>`;
     }
 }
 
@@ -2703,9 +2704,9 @@ function renderLinkedInTranslateCourseDetail(course) {
     if (linkedinTranslateCourseDetailCurrentStep) {
         const running = lectures.find(item => item.status === 'running');
         if (running) {
-            const label = running.title || running.lecture_id || 'Bai hoc';
-            const msg = running.current_message || 'Dang xu ly...';
-            linkedinTranslateCourseDetailCurrentStep.textContent = `▶ Đang xử lý: ${label} — ${msg}`;
+            const label = running.title || running.lecture_id || 'Bài học';
+            const msg = running.current_message || 'Đang xử lý...';
+            linkedinTranslateCourseDetailCurrentStep.textContent = `Đang xử lý: ${label} — ${msg}`;
             linkedinTranslateCourseDetailCurrentStep.classList.remove('hidden');
         } else {
             linkedinTranslateCourseDetailCurrentStep.textContent = '';
@@ -2720,10 +2721,10 @@ function renderLinkedInTranslateCourseDetail(course) {
         item.className = `li-lecture is-${status}`;
         const links = [];
         if (lecture.audio_url) {
-            links.push(`<a href="${escapeHtml(lecture.audio_url)}" target="_blank" rel="noreferrer">🔊 Audio</a>`);
+            links.push(`<a href="${escapeHtml(lecture.audio_url)}" target="_blank" rel="noreferrer">Nghe audio</a>`);
         }
         if (lecture.manifest_url) {
-            links.push(`<a href="${escapeHtml(lecture.manifest_url)}" target="_blank" rel="noreferrer">Manifest</a>`);
+            links.push(`<a href="${escapeHtml(lecture.manifest_url)}" target="_blank" rel="noreferrer">Dữ liệu đồng bộ</a>`);
         }
         if (lecture.url) {
             links.push(`<a href="${escapeHtml(lecture.url)}" target="_blank" rel="noreferrer">Mở video ↗</a>`);
@@ -2734,7 +2735,7 @@ function renderLinkedInTranslateCourseDetail(course) {
         item.innerHTML = `
             <span class="li-lecture-num">${escapeHtml(lecture.order || '')}</span>
             <div class="li-lecture-body">
-                <p class="li-lecture-name">${escapeHtml(lecture.title || lecture.lecture_id || 'Bai hoc')}</p>
+                <p class="li-lecture-name">${escapeHtml(lecture.title || lecture.lecture_id || 'Bài học')}</p>
                 <p class="li-lecture-meta">${Number(lecture.segment_count || 0)} câu</p>
                 ${liveLine}
                 ${lecture.error ? `<p class="course-error-text">${escapeHtml(lecture.error)}</p>` : ''}
@@ -2755,12 +2756,14 @@ async function loadLinkedInTranslateCourseDetail(courseId) {
         const response = await fetch(`/api/linkedin-learning/translate-batch/${encodeURIComponent(selectedLinkedInTranslateCourseId)}`);
         const data = await response.json();
         if (!response.ok) {
-            throw new Error(data.detail || 'Khong tai duoc chi tiet khoa hoc LinkedIn');
+            throw new Error(data.detail || 'Không tải được chi tiết lô');
         }
+        if (selectedLinkedInTranslateCourseId !== String(courseId)) return;
         renderLinkedInTranslateCourseDetail(data);
     } catch (err) {
+        if (selectedLinkedInTranslateCourseId !== String(courseId)) return;
         if (linkedinTranslateCourseDetailPanel && linkedinTranslateCourseDetailTitle && linkedinTranslateCourseDetailList) {
-            linkedinTranslateCourseDetailTitle.textContent = 'Khong tai duoc chi tiet khoa hoc';
+            linkedinTranslateCourseDetailTitle.textContent = 'Không tải được chi tiết khóa học';
             linkedinTranslateCourseDetailList.innerHTML = `<li class="courses-empty">${escapeHtml(err.message)}</li>`;
             linkedinTranslateCourseDetailPanel.classList.remove('hidden');
         }
@@ -2779,17 +2782,17 @@ async function resumeSelectedLinkedInTranslateCourse(courseId = selectedLinkedIn
     if (!courseId) return;
     const targetCourseId = String(courseId);
     if (resumeLinkedinTranslateCourseBtn) resumeLinkedinTranslateCourseBtn.disabled = true;
-    setLinkedInTranslateCourseResumeStatus('Da gui yeu cau, dang cho server xac nhan...');
+    setLinkedInTranslateCourseResumeStatus('Đã gửi yêu cầu, đang chờ máy chủ xác nhận...');
     try {
         const response = await fetch(`/api/linkedin-learning/translate-batch/${encodeURIComponent(targetCourseId)}/resume`, {
             method: 'POST',
         });
         const data = await response.json();
         if (!response.ok) {
-            throw new Error(data.detail || 'Khong resume duoc khoa hoc');
+            throw new Error(data.detail || 'Không tiếp tục được khóa học');
         }
         selectedLinkedInTranslateCourseId = targetCourseId;
-        setLinkedInTranslateCourseResumeStatus('Da nhan, dang tiep tuc xu ly...', 'success');
+        setLinkedInTranslateCourseResumeStatus('Đã nhận, đang tiếp tục xử lý...', 'success');
         await loadLinkedInTranslateCourses();
         await loadLinkedInTranslateCourseDetail(targetCourseId);
     } catch (err) {
@@ -2808,9 +2811,9 @@ async function cancelLinkedInTranslateCourseBatch(courseId) {
         });
         const data = await response.json();
         if (!response.ok) {
-            throw new Error(data.detail || 'Khong huy duoc tien trinh khoa hoc');
+            throw new Error(data.detail || 'Không hủy được tiến trình khóa học');
         }
-        setLinkedInTranslateCourseResumeStatus(data.message || 'Da gui yeu cau huy.', 'success');
+        setLinkedInTranslateCourseResumeStatus(data.message || 'Đã gửi yêu cầu hủy.', 'success');
         await loadLinkedInTranslateCourses();
     } catch (err) {
         setLinkedInTranslateCourseResumeStatus(err.message, 'error');
@@ -2823,6 +2826,10 @@ if (linkedinTranslateCoursesList) {
         if (!button) return;
         const courseId = button.dataset.liCourseId;
         if (button.dataset.liCourseAction === 'detail') {
+            // Danh sách chỉ vẽ lại sau mỗi 5 giây: đánh dấu thẻ vừa chọn ngay lúc bấm.
+            linkedinTranslateCoursesList.querySelectorAll('.li-course-card').forEach((card) => {
+                card.classList.toggle('is-selected', card.contains(button));
+            });
             loadLinkedInTranslateCourseDetail(courseId);
         } else if (button.dataset.liCourseAction === 'resume') {
             resumeSelectedLinkedInTranslateCourse(courseId);
@@ -2838,6 +2845,15 @@ if (refreshLinkedinTranslateCoursesBtn) {
 
 if (resumeLinkedinTranslateCourseBtn) {
     resumeLinkedinTranslateCourseBtn.addEventListener('click', () => resumeSelectedLinkedInTranslateCourse());
+}
+
+const closeBatchDetailBtn = $('closeBatchDetailBtn');
+if (closeBatchDetailBtn && linkedinTranslateCourseDetailPanel) {
+    closeBatchDetailBtn.addEventListener('click', () => {
+        selectedLinkedInTranslateCourseId = null;
+        linkedinTranslateCourseDetailPanel.classList.add('hidden');
+        loadLinkedInTranslateCourses();
+    });
 }
 
 loadLinkedInTranslateCourses();
@@ -2879,23 +2895,48 @@ function applyHistoryView() {
 
     if (historySummary) {
         historySummary.textContent = historyAllJobs.length
-            ? `Hiển thị ${shown.length}/${matched.length} job` +
+            ? `Đang hiện ${shown.length}/${matched.length} video` +
               (matched.length !== historyAllJobs.length ? ` (lọc từ ${historyAllJobs.length})` : '')
             : '';
     }
     if (historyMoreBtn) {
         const remaining = matched.length - shown.length;
         historyMoreBtn.classList.toggle('hidden', remaining <= 0);
-        historyMoreBtn.textContent = `Xem thêm ${Math.min(remaining, HISTORY_PAGE_SIZE)} job (còn ${remaining})`;
+        historyMoreBtn.textContent = `Xem thêm ${Math.min(remaining, HISTORY_PAGE_SIZE)} video (còn ${remaining})`;
     }
+}
+
+// Tên dễ đọc cho một dòng lịch sử. Việc xuất video có tên file; Live Sync chỉ có
+// link, nên lấy đoạn cuối của đường dẫn (Coursera/DeepLearning.AI là tên bài) hoặc mã video.
+function historyJobTitle(job) {
+    if (job.output_file) {
+        return job.output_file.replace(/(_vi)?\.mp4$/i, '').replace(/_/g, ' ');
+    }
+    const link = job.source_url || job.url || '';
+    try {
+        const parsed = new URL(link);
+        const tail = parsed.searchParams.get('v') || parsed.pathname.split('/').filter(Boolean).pop() || parsed.hostname;
+        return decodeURIComponent(tail).replace(/-/g, ' ');
+    } catch (_err) {
+        return link;
+    }
+}
+
+// Máy chủ lưu giờ địa phương dạng ISO; hiện gọn thành "29/11 16:36".
+function formatJobTime(value) {
+    const date = new Date(value || '');
+    if (Number.isNaN(date.getTime())) return value || '';
+    const pad = (n) => String(n).padStart(2, '0');
+    const year = date.getFullYear() === new Date().getFullYear() ? '' : `/${date.getFullYear()}`;
+    return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}${year} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function renderRecentJobs(jobsList) {
     if (!recentJobsTableBody) return;
     if (!jobsList || jobsList.length === 0) {
         recentJobsTableBody.innerHTML = historyAllJobs.length
-            ? '<tr><td colspan="5" class="courses-empty">Khong co job nao khop bo loc.</td></tr>'
-            : '<tr><td colspan="5" class="courses-empty">Chua co job nao.</td></tr>';
+            ? '<tr><td colspan="5" class="courses-empty">Không có video nào khớp bộ lọc.</td></tr>'
+            : '<tr><td colspan="5" class="courses-empty">Chưa có video nào.</td></tr>';
         return;
     }
 
@@ -2906,34 +2947,53 @@ function renderRecentJobs(jobsList) {
         const isLive = !!job.is_live;
         const interrupted = !isLive && badgeStatus === 'running';
         const interruptedNote = interrupted
-            ? '<br><small class="course-error-text">Bi gian doan (server da khoi dong lai)</small>'
+            ? '<small class="course-error-text">Bị gián đoạn (máy chủ đã khởi động lại)</small>'
             : '';
         const actionBtns = [];
         if (interrupted) {
-            actionBtns.push(`<button type="button" class="btn-secondary job-action-btn" data-job-action="redo" data-job-id="${escapeHtml(job.id)}">Lam lai</button>`);
+            actionBtns.push(`<button type="button" class="btn-secondary job-action-btn" data-job-action="redo" data-job-id="${escapeHtml(job.id)}">Làm lại</button>`);
         } else if (isLive) {
-            actionBtns.push(`<button type="button" class="btn-ghost job-action-btn" data-job-action="reconnect" data-job-id="${escapeHtml(job.id)}">Xem tien trinh</button>`);
+            actionBtns.push(`<button type="button" class="btn-ghost job-action-btn" data-job-action="reconnect" data-job-id="${escapeHtml(job.id)}">Xem tiến trình</button>`);
         }
         const isDone = badgeStatus === 'done';
         if (isDone && (job.output_file || job.output_mode === 'live_sync')) {
-            actionBtns.push(`<button type="button" class="btn-secondary job-action-btn" data-job-action="view" data-job-id="${escapeHtml(job.id)}">▶️ Xem lại</button>`);
+            actionBtns.push(`<button type="button" class="btn-secondary job-action-btn" data-job-action="view" data-job-id="${escapeHtml(job.id)}">Xem lại</button>`);
         }
         if (isDone && job.youtube_url) {
-            actionBtns.push(`<a class="btn-secondary job-action-btn" href="${escapeHtml(job.youtube_url)}" target="_blank" rel="noopener noreferrer">▶ YouTube</a>`);
+            actionBtns.push(`<a class="btn-secondary job-action-btn" href="${escapeHtml(job.youtube_url)}" target="_blank" rel="noopener noreferrer">Xem trên YouTube</a>`);
         } else if (isDone) {
-            actionBtns.push(`<button type="button" class="btn-secondary job-action-btn" data-job-action="youtube" data-job-id="${escapeHtml(job.id)}">📺 Đăng YouTube</button>`);
+            actionBtns.push(`<button type="button" class="btn-secondary job-action-btn" data-job-action="youtube" data-job-id="${escapeHtml(job.id)}">Đăng YouTube</button>`);
         }
         if (!isLive) {
-            actionBtns.push(`<button type="button" class="btn-delete-job job-action-btn" data-job-action="delete" data-job-id="${escapeHtml(job.id)}">🗑️ Xóa</button>`);
+            actionBtns.push(`<button type="button" class="btn-delete-job job-action-btn" data-job-action="delete" data-job-id="${escapeHtml(job.id)}">Xóa</button>`);
         }
         const actionBtn = actionBtns.join(' ');
+        // job.url đã bị cắt "?v=..." khi lưu; link bấm được phải là job.source_url.
+        const sourceLink = job.source_url
+            ? `<a class="job-link" href="${escapeHtml(job.source_url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(job.source_url)}">${escapeHtml(job.source_url)}</a>`
+            : `<span class="job-link">${escapeHtml(job.url || '')}</span>`;
+        const platformLabel = detectPlatform(job.source_url || job.url || '').label;
+        const sourceChip = platformLabel ? `<span class="job-source">${escapeHtml(platformLabel)}</span>` : '';
+        const modeChip = `<span class="job-source">${job.output_mode === 'live_sync' ? 'Live Sync' : 'MP4'}</span>`;
+        // Việc đã xong: thông báo của máy chủ chỉ là mã đồng bộ, thay bằng một câu dễ hiểu.
+        const detail = isDone
+            ? (job.output_mode === 'live_sync' ? 'Sẵn sàng nghe trên trang gốc' : 'Đã xuất video')
+            : (job.message || '');
+        const progress = Math.max(0, Math.min(100, Number(job.progress || 0)));
+        // Việc còn dở sau khi máy chủ khởi động lại không còn "đang chạy": gọi đúng tên.
+        const statusBadge = interrupted
+            ? '<span class="course-status-badge status-interrupted">Gián đoạn</span>'
+            : courseStatusBadge(badgeStatus);
         row.innerHTML = `
-            <td><small>${job.source_url
-                ? `<a href="${escapeHtml(job.source_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(job.source_url)}</a>`
-                : escapeHtml(job.url || '')}</small>${interruptedNote}</td>
-            <td>${courseStatusBadge(badgeStatus)}<br><small>${escapeHtml(job.message || '')}</small></td>
-            <td>${Number(job.progress || 0)}%</td>
-            <td><small>${escapeHtml(job.updated_at || job.created_at || '')}</small></td>
+            <td>
+                <div class="job-cell">
+                    <div class="job-title">${sourceChip}${modeChip}<span class="job-title-text">${escapeHtml(historyJobTitle(job))}</span></div>
+                    ${sourceLink}${interruptedNote}
+                </div>
+            </td>
+            <td data-label="Trạng thái">${statusBadge}<div class="job-message">${escapeHtml(detail)}</div></td>
+            <td data-label="Tiến độ"><div class="job-progress"><span>${progress}%</span><div class="job-progress-track"><span style="width:${progress}%"></span></div></div></td>
+            <td data-label="Thời điểm"><span class="job-time">${escapeHtml(formatJobTime(job.updated_at || job.created_at))}</span></td>
             <td class="course-actions">${actionBtn}</td>
         `;
         recentJobsTableBody.appendChild(row);
@@ -2946,7 +3006,7 @@ async function loadRecentJobs() {
         const response = await fetch('/api/jobs/history');
         const data = await response.json();
         if (!response.ok) {
-            throw new Error(data.detail || 'Khong tai duoc lich su xu ly');
+            throw new Error(data.detail || 'Không tải được lịch sử xử lý');
         }
         const jobs = data.jobs || [];
         // Poll 5s: chi cham vao DOM khi du lieu THAT SU doi. Neu khong, moi lan
@@ -2957,7 +3017,7 @@ async function loadRecentJobs() {
         historyAllJobs = jobs;
         applyHistoryView();
     } catch (err) {
-        recentJobsTableBody.innerHTML = `<tr><td colspan="5" class="courses-empty">Khong tai duoc lich su: ${escapeHtml(err.message)}</td></tr>`;
+        recentJobsTableBody.innerHTML = `<tr><td colspan="5" class="courses-empty">Không tải được lịch sử: ${escapeHtml(err.message)}</td></tr>`;
     }
 }
 
@@ -2992,7 +3052,7 @@ async function redoJob(jobId) {
         const response = await fetch(`/api/jobs/history/${encodeURIComponent(jobId)}`);
         const snapshot = await response.json();
         if (!response.ok) {
-            throw new Error(snapshot.detail || 'Khong lay duoc thong tin job cu');
+            throw new Error(snapshot.detail || 'Không lấy được thông tin việc cũ');
         }
 
         // Job bi "gian doan" (server restart giua chung) co the la mot ban
@@ -3035,7 +3095,7 @@ async function redoJob(jobId) {
         const createResp = await fetch('/api/jobs', { method: 'POST', body: formData });
         const payload = await createResp.json();
         if (!createResp.ok) {
-            throw new Error(payload.detail || 'Khong tao duoc job moi');
+            throw new Error(payload.detail || 'Không tạo được việc mới');
         }
 
         currentJobId = payload.id;
@@ -3053,7 +3113,7 @@ async function viewJobAgain(jobId) {
         const response = await fetch(`/api/jobs/history/${encodeURIComponent(jobId)}`);
         const snapshot = await response.json();
         if (!response.ok) {
-            throw new Error(snapshot.detail || 'Khong lay duoc thong tin job');
+            throw new Error(snapshot.detail || 'Không lấy được thông tin việc');
         }
         showResult(snapshot);
         if (window.uiShell) window.uiShell.goTo('workspace');
@@ -3072,7 +3132,7 @@ async function deleteJobHistory(jobId) {
         const response = await fetch(`/api/jobs/history/${encodeURIComponent(jobId)}/delete`, { method: 'POST' });
         const payload = await response.json();
         if (!response.ok) {
-            throw new Error(payload.detail || 'Khong xoa duoc job');
+            throw new Error(payload.detail || 'Không xóa được');
         }
         if (currentJobId === jobId) {
             currentJobId = null;
@@ -3082,7 +3142,7 @@ async function deleteJobHistory(jobId) {
         }
         await loadRecentJobs();
     } catch (err) {
-        toast(err.message || 'Loi khi xoa job.', 'error');
+        toast(err.message || 'Lỗi khi xóa.', 'error');
     }
 }
 
@@ -3134,7 +3194,7 @@ function renderBrokenSyncArtifacts(data) {
     if (brokenSyncSummary) {
         brokenSyncSummary.textContent =
             `${items.length} bản chưa hoàn tất — chiếm ${formatBytes(data.reclaimable_bytes)}. `
-            + 'Extension sẽ phát được phần đầu rồi im lặng. Làm lại để hoàn tất, hoặc xóa để dọn.';
+            + 'Tiện ích chỉ phát được phần đầu rồi im lặng. Làm lại để hoàn tất, hoặc xóa để dọn chỗ.';
     }
     const brokenSyncToggle = $('brokenSyncToggle');
     if (brokenSyncToggle) brokenSyncToggle.textContent = `Xem ${items.length} bản dở dang`;
@@ -3162,15 +3222,15 @@ function renderBrokenSyncArtifacts(data) {
             <div class="li-course-stats">
                 <span class="li-stat">${Number(a.percent) || 0}% hoàn tất</span>
                 <span class="li-stat">${formatBytes(a.audio_bytes)}</span>
-                ${Number(a.translated_cues) ? `<span class="li-stat li-stat-done">💾 giữ ${a.translated_cues} câu đã dịch</span>` : ''}
-                ${a.audio_exists ? '' : '<span class="li-stat li-stat-error">⚠️ mất file audio</span>'}
+                ${Number(a.translated_cues) ? `<span class="li-stat li-stat-done">giữ ${a.translated_cues} câu đã dịch</span>` : ''}
+                ${a.audio_exists ? '' : '<span class="li-stat li-stat-error">mất file audio</span>'}
             </div>
             <div class="li-course-actions">
                 <button type="button" class="btn-secondary btn-sm" data-sync-action="redo"
                         data-sync-id="${escapeHtml(a.sync_id)}" data-sync-url="${escapeHtml(url)}"
-                        ${corrupt ? 'disabled' : ''}>▶️ Làm lại</button>
+                        ${corrupt ? 'disabled' : ''}>Làm lại</button>
                 <button type="button" class="btn-ghost btn-sm" data-sync-action="delete"
-                        data-sync-id="${escapeHtml(a.sync_id)}">🗑 Xóa</button>
+                        data-sync-id="${escapeHtml(a.sync_id)}">Xóa</button>
             </div>
         `;
         brokenSyncList.appendChild(card);
@@ -3181,7 +3241,7 @@ async function loadBrokenSyncArtifacts() {
     if (!brokenSyncList) return;
     try {
         const response = await fetch('/api/live-sync/artifacts');
-        if (!response.ok) throw new Error('Khong tai duoc danh sach');
+        if (!response.ok) throw new Error('Không tải được danh sách');
         renderBrokenSyncArtifacts(await response.json());
     } catch (_err) {
         if (brokenSyncCard) brokenSyncCard.classList.add('hidden');
@@ -3199,10 +3259,10 @@ async function redoBrokenSync(syncId, url) {
     try {
         const planRes = await fetch(`/api/live-sync/artifacts/${encodeURIComponent(syncId)}/resume-plan`);
         const plan = await planRes.json();
-        if (!planRes.ok) throw new Error(plan.detail || 'Khong lay duoc thong tin chay lai');
+        if (!planRes.ok) throw new Error(plan.detail || 'Không lấy được thông tin để chạy lại');
 
         const target = plan.source_url || url;
-        if (!target) throw new Error('Ban nay khong luu link goc — khong chay lai tu dong duoc.');
+        if (!target) throw new Error('Bản này không lưu link gốc — không chạy lại tự động được.');
 
         // Không khôi phục được cấu hình cũ thì KHÔNG đoán bừa: đưa người dùng
         // về form với link điền sẵn để tự chọn, thà chậm còn hơn lồng sai giọng.
@@ -3241,7 +3301,7 @@ async function redoBrokenSync(syncId, url) {
 
         const response = await fetch('/api/jobs', { method: 'POST', body: formData });
         const payload = await response.json();
-        if (!response.ok) throw new Error(payload.detail || 'Loi tao job');
+        if (!response.ok) throw new Error(payload.detail || 'Lỗi tạo việc');
 
         if (window.uiShell) window.uiShell.goTo('workspace');
         currentJobId = payload.id;
@@ -3261,7 +3321,7 @@ async function deleteBrokenSync(syncId) {
     try {
         const response = await fetch(`/api/live-sync/artifacts/${encodeURIComponent(syncId)}`, { method: 'DELETE' });
         const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data.detail || 'Khong xoa duoc');
+        if (!response.ok) throw new Error(data.detail || 'Không xóa được');
         toast(`Đã xóa, giải phóng ${formatBytes(data.freed_bytes)}.`);
         await loadBrokenSyncArtifacts();
     } catch (err) {
@@ -3298,7 +3358,7 @@ function renderBloomSummary(bloom) {
 function renderLearningScores(scores) {
     if (!learningScoresTableBody) return;
     if (!scores || scores.length === 0) {
-        learningScoresTableBody.innerHTML = '<tr><td colspan="5" class="courses-empty">Chua co bai lam nao.</td></tr>';
+        learningScoresTableBody.innerHTML = '<tr><td colspan="5" class="courses-empty">Chưa có bài làm nào.</td></tr>';
         return;
     }
     learningScoresTableBody.innerHTML = '';
@@ -3307,9 +3367,9 @@ function renderLearningScores(scores) {
         const percent = Number(score.percent || 0);
         row.innerHTML = `
             <td><small>${escapeHtml(score.source_url || score.sync_id || '')}</small><br><small>${escapeHtml(score.completed_at || '')}</small></td>
-            <td><strong class="learning-score">${percent}%</strong><br><small>${Number(score.score || 0)}/${Number(score.max_score || 0)}</small></td>
-            <td>${Number(score.answered_questions || 0)}/${Number(score.total_questions || 0)}</td>
-            <td>${renderBloomSummary(score.bloom)}</td>
+            <td data-label="Điểm"><strong class="learning-score">${percent}%</strong><br><small>${Number(score.score || 0)}/${Number(score.max_score || 0)}</small></td>
+            <td data-label="Đã làm">${Number(score.answered_questions || 0)}/${Number(score.total_questions || 0)}</td>
+            <td data-label="Mức tư duy">${renderBloomSummary(score.bloom)}</td>
             <td><small>${escapeHtml(score.final_reflection || '')}</small></td>
         `;
         learningScoresTableBody.appendChild(row);
@@ -3322,11 +3382,11 @@ async function loadLearningScores() {
         const response = await fetch('/api/learning/scores');
         const data = await response.json();
         if (!response.ok) {
-            throw new Error(data.detail || 'Khong tai duoc diem so');
+            throw new Error(data.detail || 'Không tải được điểm số');
         }
         renderLearningScores(data.scores || []);
     } catch (err) {
-        learningScoresTableBody.innerHTML = `<tr><td colspan="5" class="courses-empty">Khong tai duoc diem so: ${escapeHtml(err.message)}</td></tr>`;
+        learningScoresTableBody.innerHTML = `<tr><td colspan="5" class="courses-empty">Không tải được điểm số: ${escapeHtml(err.message)}</td></tr>`;
     }
 }
 
@@ -3481,11 +3541,11 @@ if (importQuizTranslationBtn && importQuizTranslationInput && importQuizTranslat
                     throw new Error(result.detail || 'Lỗi kiểm tra tính hợp lệ của bộ câu hỏi');
                 }
                 importQuizTranslationStatus.innerHTML = `✅ Đã import thành công <strong>${result.plan.question_count} câu hỏi</strong>`;
-                importQuizTranslationStatus.style.color = '#10b981';
+                importQuizTranslationStatus.className = 'import-quiz-status course-resume-ok';
                 loadLearningScores();
             } catch (err) {
                 importQuizTranslationStatus.textContent = `❌ Lỗi: ${err.message}`;
-                importQuizTranslationStatus.style.color = '#ef4444';
+                importQuizTranslationStatus.className = 'import-quiz-status course-resume-error';
             }
         };
         reader.readAsText(file);
@@ -3502,9 +3562,9 @@ function renderCourseDetail(course) {
     if (courseDetailCurrentStep) {
         const running = lectures.find(item => item.status === 'running');
         if (running) {
-            const label = running.title || running.lecture_id || 'Bai hoc';
-            const msg = running.current_message || 'Dang xu ly...';
-            courseDetailCurrentStep.textContent = `▶ Dang xu ly: ${label} — ${msg}`;
+            const label = running.title || running.lecture_id || 'Bài học';
+            const msg = running.current_message || 'Đang xử lý...';
+            courseDetailCurrentStep.textContent = `Đang xử lý: ${label} — ${msg}`;
             courseDetailCurrentStep.classList.remove('hidden');
         } else {
             courseDetailCurrentStep.textContent = '';
@@ -3517,13 +3577,13 @@ function renderCourseDetail(course) {
         const row = document.createElement('tr');
         const links = [];
         if (lecture.manifest_url) {
-            links.push(`<a href="${escapeHtml(lecture.manifest_url)}" target="_blank" rel="noreferrer">Manifest</a>`);
+            links.push(`<a href="${escapeHtml(lecture.manifest_url)}" target="_blank" rel="noreferrer">Dữ liệu đồng bộ</a>`);
         }
         if (lecture.audio_url) {
-            links.push(`<a href="${escapeHtml(lecture.audio_url)}" target="_blank" rel="noreferrer">Audio</a>`);
+            links.push(`<a href="${escapeHtml(lecture.audio_url)}" target="_blank" rel="noreferrer">Nghe audio</a>`);
         }
         if (lecture.url) {
-            links.push(`<a href="${escapeHtml(lecture.url)}" target="_blank" rel="noreferrer">Udemy</a>`);
+            links.push(`<a href="${escapeHtml(lecture.url)}" target="_blank" rel="noreferrer">Mở trên Udemy</a>`);
         }
         const liveLine = lecture.status === 'running' && lecture.current_message
             ? `<br><small class="course-current-line">${escapeHtml(lecture.current_message)}</small>`
@@ -3531,7 +3591,7 @@ function renderCourseDetail(course) {
         row.innerHTML = `
             <td>${escapeHtml(lecture.order || '')}</td>
             <td>
-                <strong>${escapeHtml(lecture.title || lecture.lecture_id || 'Bai hoc')}</strong>
+                <strong>${escapeHtml(lecture.title || lecture.lecture_id || 'Bài học')}</strong>
                 ${liveLine}
                 ${lecture.error ? `<br><small class="course-error-text">${escapeHtml(lecture.error)}</small>` : ''}
             </td>
@@ -3554,12 +3614,12 @@ async function loadCourseDetail(courseId) {
         const response = await fetch(`/api/courses/${encodeURIComponent(selectedCourseId)}`);
         const data = await response.json();
         if (!response.ok) {
-            throw new Error(data.detail || 'Khong tai duoc chi tiet khoa hoc');
+            throw new Error(data.detail || 'Không tải được chi tiết khóa học');
         }
         renderCourseDetail(data);
     } catch (err) {
         if (courseDetailPanel && courseDetailTitle && courseDetailTableBody) {
-            courseDetailTitle.textContent = 'Khong tai duoc chi tiet khoa hoc';
+            courseDetailTitle.textContent = 'Không tải được chi tiết khóa học';
             courseDetailTableBody.innerHTML = `<tr><td colspan="4" class="courses-empty">${escapeHtml(err.message)}</td></tr>`;
             courseDetailPanel.classList.remove('hidden');
         }
@@ -3578,17 +3638,17 @@ async function resumeSelectedCourse(courseId = selectedCourseId) {
     if (!courseId) return;
     const targetCourseId = String(courseId);
     if (resumeCourseBtn) resumeCourseBtn.disabled = true;
-    setCourseResumeStatus('Da gui yeu cau, dang cho server xac nhan...');
+    setCourseResumeStatus('Đã gửi yêu cầu, đang chờ máy chủ xác nhận...');
     try {
         const response = await fetch(`/api/courses/${encodeURIComponent(targetCourseId)}/resume`, {
             method: 'POST',
         });
         const data = await response.json();
         if (!response.ok) {
-            throw new Error(data.detail || 'Khong resume duoc khoa hoc');
+            throw new Error(data.detail || 'Không tiếp tục được khóa học');
         }
         selectedCourseId = targetCourseId;
-        setCourseResumeStatus('Da nhan, dang tiep tuc xu ly...', 'success');
+        setCourseResumeStatus('Đã nhận, đang tiếp tục xử lý...', 'success');
         await loadCourses();
         await loadCourseDetail(targetCourseId);
     } catch (err) {
@@ -3607,9 +3667,9 @@ async function cancelSelectedCourseBatch(courseId) {
         });
         const data = await response.json();
         if (!response.ok) {
-            throw new Error(data.detail || 'Khong huy duoc tien trinh khoa hoc');
+            throw new Error(data.detail || 'Không hủy được tiến trình khóa học');
         }
-        setCourseResumeStatus(data.message || 'Da gui yeu cau huy.', 'success');
+        setCourseResumeStatus(data.message || 'Đã gửi yêu cầu hủy.', 'success');
         await loadCourses();
     } catch (err) {
         setCourseResumeStatus(err.message, 'error');
@@ -3726,8 +3786,6 @@ function showVoiceCastPanel(voiceCast, voices) {
     const entries = voiceCast.entries || [];
     entries.forEach(entry => {
         const row = document.createElement('tr');
-        row.style.borderBottom = '1px solid #374151';
-        row.style.height = '48px';
 
         // Code/ID
         const tdId = document.createElement('td');
@@ -3753,11 +3811,6 @@ function showVoiceCastPanel(voiceCast, voices) {
         const select = document.createElement('select');
         select.className = 'cast-voice-select';
         select.dataset.characterId = entry.character_id;
-        select.style.background = '#1f2937';
-        select.style.border = '1px solid #4b5563';
-        select.style.borderRadius = '4px';
-        select.style.color = '#fff';
-        select.style.padding = '4px 8px';
 
         // Add voices to the dropdown
         const activeVoices = voices.length ? voices : gVoices;
@@ -3850,12 +3903,11 @@ function updateCastingStatusCard(voiceCast) {
 
     entries.forEach(entry => {
         const row = document.createElement('tr');
-        row.style.borderBottom = '1px solid #1f2937';
 
         // Character Name & ID
         const tdChar = document.createElement('td');
         tdChar.style.padding = '8px 10px';
-        tdChar.innerHTML = `<strong>${escapeHtml(entry.name || entry.character_id)}</strong><br><small style="color: #6868a0; font-size: 11px;">${escapeHtml(entry.character_id)}</small>`;
+        tdChar.innerHTML = `<strong>${escapeHtml(entry.name || entry.character_id)}</strong><br><small>${escapeHtml(entry.character_id)}</small>`;
         row.appendChild(tdChar);
 
         // Features (Gender & Age)
@@ -3878,7 +3930,7 @@ function updateCastingStatusCard(voiceCast) {
         // Voice Name
         const tdVoice = document.createElement('td');
         tdVoice.style.padding = '8px 10px';
-        tdVoice.innerHTML = `<span style="color: #10b981; font-weight: 500;">🔊 ${escapeHtml(entry.voice_name)}</span>`;
+        tdVoice.innerHTML = `<span class="cast-voice-name">${escapeHtml(entry.voice_name)}</span>`;
         row.appendChild(tdVoice);
 
         // Match reasons and score
@@ -3887,7 +3939,7 @@ function updateCastingStatusCard(voiceCast) {
         tdMatch.style.textAlign = 'right';
         const score = entry.match_score ? Math.round(entry.match_score) : 100;
         const reasons = (entry.match_reasons || []).join(', ');
-        tdMatch.innerHTML = `<strong style="color: #a78bfa;">${score}</strong><br><small style="color: #6868a0; font-size: 11px;" title="${escapeHtml(reasons)}">${escapeHtml(reasons || 'Fallback / Ghì đè')}</small>`;
+        tdMatch.innerHTML = `<strong class="cast-score">${score}</strong><br><small title="${escapeHtml(reasons)}">${escapeHtml(reasons || 'Fallback / Ghì đè')}</small>`;
         row.appendChild(tdMatch);
 
         tableBody.appendChild(row);
@@ -3974,8 +4026,8 @@ async function initVoiceAudition(url) {
                 const pair = document.createElement('div');
                 pair.className = 'preview-sub-pair';
                 pair.innerHTML = `
-                    <div class="preview-sub-en">🇬🇧 English: ${escapeHtml(seg.text)}</div>
-                    <div class="preview-sub-vi">🇻🇳 Tiếng Việt: ${escapeHtml(seg.translation)}</div>
+                    <div class="preview-sub-en">${escapeHtml(seg.text)}</div>
+                    <div class="preview-sub-vi">${escapeHtml(seg.translation)}</div>
                 `;
                 subContainer.appendChild(pair);
             });
@@ -4010,16 +4062,16 @@ function renderPresetVoicesAudition() {
     gVoices.forEach(voice => {
         const item = document.createElement('div');
         item.className = 'audition-item';
-        const gender = voice.gender === 'nam' ? '♂ Nam' : '♀ Nữ';
+        const gender = voice.gender === 'nam' ? 'Nam' : 'Nữ';
         
         const isCurrentlySelected = voiceSelect && voiceSelect.value === voice.name && !cloneVoiceCheck.checked;
         const deleteBtnHtml = voice.is_custom ? 
-            `<button type="button" class="btn-delete-voice" data-voice="${escapeHtml(voice.name)}">🗑️ Xóa</button>` : '';
+            `<button type="button" class="btn-delete-voice" data-voice="${escapeHtml(voice.name)}">Xóa</button>` : '';
 
         item.innerHTML = `
             <div class="audition-info">
-                <div class="audition-name">${gender} - ${escapeHtml(voice.name)}</div>
-                <div class="audition-desc">${escapeHtml(voice.description || 'Giọng preset')}</div>
+                <div class="audition-name">${escapeHtml(voice.name)} <span class="label-hint">· ${gender}</span></div>
+                <div class="audition-desc">${escapeHtml(voice.description || 'Giọng có sẵn')}</div>
             </div>
             <div class="audition-actions">
                 ${deleteBtnHtml}
@@ -4108,7 +4160,7 @@ async function auditionVoice(voiceName, isClone, clickedButton) {
         }
 
         const data = await res.json();
-        clickedButton.textContent = '▶ Đang phát';
+        clickedButton.textContent = 'Đang phát';
 
         // Play the audio
         const audio = new Audio(data.audio_url);

@@ -18,3 +18,4 @@ playwright>=1.40
 pillow>=10.0
 numpy>=1.24
 beautifulsoup4>=4.12
+markdown-it-py>=3.0

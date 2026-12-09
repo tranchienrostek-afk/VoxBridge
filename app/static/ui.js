@@ -15,13 +15,16 @@
     const tabButtons = Array.from(document.querySelectorAll('.tab-btn[data-tab]'));
     const panels = {
         workspace: document.getElementById('panel-workspace'),
+        audiobook: document.getElementById('panel-audiobook'),
         courses: document.getElementById('panel-courses'),
         history: document.getElementById('panel-history'),
         learning: document.getElementById('panel-learning'),
         settings: document.getElementById('panel-settings'),
     };
 
-    function goTo(name) {
+    // `subtab` (tuỳ chọn) mở thẳng một mục con của trang đích, ví dụ
+    // goTo('courses', 'udemy'); batch-view-ui.js gắn uiShell.showSubtab.
+    function goTo(name, subtab) {
         if (!panels[name]) return;
         tabButtons.forEach(btn => {
             const active = btn.dataset.tab === name;
@@ -33,20 +36,22 @@
             if (panel) panel.classList.toggle('is-active', key === name);
         });
         try { localStorage.setItem(TAB_STORAGE_KEY, name); } catch (e) { /* ignore */ }
+        if (subtab && window.uiShell && window.uiShell.showSubtab) window.uiShell.showSubtab(name, subtab);
     }
 
     tabButtons.forEach(btn => {
         btn.addEventListener('click', () => goTo(btn.dataset.tab));
     });
 
-    // Điều hướng bàn phím theo chuẩn WAI-ARIA tabs
+    // Điều hướng bàn phím theo chuẩn WAI-ARIA tabs. Thanh điều hướng nằm dọc
+    // trên màn hình rộng và nằm ngang ở đáy trên điện thoại, nên nhận cả hai trục.
     const tablist = document.querySelector('.tab-nav');
     if (tablist) {
         tablist.addEventListener('keydown', (e) => {
             const idx = tabButtons.findIndex(b => b.classList.contains('is-active'));
             let next = -1;
-            if (e.key === 'ArrowRight') next = (idx + 1) % tabButtons.length;
-            else if (e.key === 'ArrowLeft') next = (idx - 1 + tabButtons.length) % tabButtons.length;
+            if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (idx + 1) % tabButtons.length;
+            else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (idx - 1 + tabButtons.length) % tabButtons.length;
             else if (e.key === 'Home') next = 0;
             else if (e.key === 'End') next = tabButtons.length - 1;
             if (next >= 0) {
@@ -74,7 +79,7 @@
         const syncDot = () => {
             const running = !progressCard.classList.contains('hidden');
             runningDot.classList.toggle('hidden', !running);
-            if (running) goTo('workspace');
+            if (running && !panels.audiobook?.classList.contains('is-active')) goTo('workspace');
         };
         new MutationObserver(syncDot).observe(progressCard, { attributes: true, attributeFilter: ['class'] });
         syncDot();
@@ -82,11 +87,18 @@
 
     // ── Theme toggle ─────────────────────────────────────────────
     const themeBtn = document.getElementById('themeToggleBtn');
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    const THEME_COLORS = { light: '#f4f0e8', dark: '#111512' };
+    const currentTheme = () => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+    const syncThemeColor = () => {
+        if (themeColorMeta) themeColorMeta.setAttribute('content', THEME_COLORS[currentTheme()]);
+    };
+    syncThemeColor();
     if (themeBtn) {
         themeBtn.addEventListener('click', () => {
-            const current = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
-            const next = current === 'light' ? 'dark' : 'light';
+            const next = currentTheme() === 'light' ? 'dark' : 'light';
             document.documentElement.dataset.theme = next;
+            syncThemeColor();
             try { localStorage.setItem(THEME_STORAGE_KEY, next); } catch (e) { /* ignore */ }
         });
     }
@@ -124,12 +136,15 @@
             const res = await fetch(SIDECAR_HEALTH_URL, { signal: controller.signal });
             const ok = res.ok;
             healthDot.className = 'health-dot ' + (ok ? 'ok' : 'down');
-            if (healthLabel) healthLabel.textContent = 'Sidecar';
-            if (healthWrap) healthWrap.title = ok ? 'Sidecar delivery (8898): hoạt động' : 'Sidecar delivery (8898): lỗi phản hồi';
+            if (healthLabel) healthLabel.textContent = ok ? 'Kênh phát sẵn sàng' : 'Kênh phát lỗi';
+            if (healthWrap) healthWrap.title = ok
+                ? 'Kênh phát âm thanh cho tiện ích (sidecar, cổng 8898): đang chạy'
+                : 'Kênh phát âm thanh cho tiện ích (sidecar, cổng 8898): trả lời lỗi';
         } catch (e) {
-            // Sidecar tắt là trạng thái bình thường — chỉ hiển thị dot xám/đỏ, không toast
+            // Sidecar tắt là trạng thái bình thường — chỉ đổi màu chấm, không báo nổi
             healthDot.className = 'health-dot down';
-            if (healthWrap) healthWrap.title = 'Sidecar delivery (8898): không chạy (extension sẽ dùng cổng chính)';
+            if (healthLabel) healthLabel.textContent = 'Kênh phát tắt';
+            if (healthWrap) healthWrap.title = 'Kênh phát âm thanh (sidecar, cổng 8898) không chạy — tiện ích sẽ dùng cổng chính, chậm hơn khi máy đang lồng tiếng';
         } finally {
             clearTimeout(timer);
         }

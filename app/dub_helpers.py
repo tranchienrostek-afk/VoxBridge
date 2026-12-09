@@ -1019,6 +1019,29 @@ def _vieneu_voice_name() -> Optional[str]:
     return name or None
 
 
+def _read_builtin_preset_catalog() -> dict:
+    import vieneu
+
+    base = os.path.dirname(vieneu.__file__)
+    path = os.path.join(base, "assets", "voices_v3_turbo.json")
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_builtin_preset_voice(name: str):
+    """Resolve an exact VieNeu preset, without aliases, custom voices or fallback."""
+    import numpy as np
+
+    preset = _read_builtin_preset_catalog().get("presets", {}).get(name)
+    if preset is None:
+        raise ValueError(f"Unknown built-in VieNeu preset: {name}")
+    codes = np.asarray(preset["codes"], dtype=np.int64)
+    if not codes.size:
+        raise ValueError(f"Empty built-in VieNeu preset: {name}")
+    token = int(preset["reserved_id"]) if preset.get("reserved_id") is not None else None
+    return codes, token
+
+
 def _load_preset_voice(name: Optional[str] = None):
     """Load ``(voice_name, ref_codes, reserved_id)`` from the custom registry or vieneu package JSON."""
     import numpy as np
@@ -1038,12 +1061,7 @@ def _load_preset_voice(name: Optional[str] = None):
         except Exception as e:
             print(f"[WARN] Failed to load custom voice {name}: {e}", flush=True)
 
-    import vieneu
-
-    base = os.path.dirname(vieneu.__file__)
-    path = os.path.join(base, "assets", "voices_v3_turbo.json")
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
+    data = _read_builtin_preset_catalog()
     presets = data.get("presets", {})
     if not presets:
         raise RuntimeError("VieNeu has no preset voices.")
@@ -1061,12 +1079,7 @@ def list_preset_voices() -> list:
 
     voices_list = []
     try:
-        import vieneu
-
-        base = os.path.dirname(vieneu.__file__)
-        path = os.path.join(base, "assets", "voices_v3_turbo.json")
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = _read_builtin_preset_catalog()
         presets = data.get("presets", {})
         default = data.get("default_voice")
         voices_list = [
@@ -1613,6 +1626,8 @@ async def synthesize_tts(
     voice_name: Optional[str] = None,
     quality_context: Optional[dict] = None,
     allow_edge_fallback: bool = True,
+    *,
+    preset_voice_codes: Optional[Tuple[Any, Optional[int]]] = None,
 ) -> bool:
     """Synthesize Vietnamese speech to *outfile* (48 kHz WAV).
 
@@ -1621,6 +1636,9 @@ async def synthesize_tts(
     True AND VieNeu failed. Returns True on success. When *allow_edge_fallback*
     is False and VieNeu fails, returns False so the caller can retry VieNeu
     rather than silently swapping the narrator's voice.
+
+    *preset_voice_codes* supplies an already-resolved VieNeu voice and bypasses
+    name resolution for callers that must keep the exact codes across cues.
     """
     if engine == "vieneu":
         codes = None
@@ -1631,7 +1649,9 @@ async def synthesize_tts(
         # _vieneu_proc_synth/_vieneu_thread_synth). Resolving voice_name=None
         # here would silently load the DEFAULT preset instead, swapping out
         # the cloned narrator voice.
-        if voice_directive is not None and voice_directive.voice_name:
+        if preset_voice_codes is not None:
+            codes, token = preset_voice_codes
+        elif voice_directive is not None and voice_directive.voice_name:
             codes, token = resolve_voice_codes(voice_directive.voice_name)
         elif voice_name:
             codes, token = resolve_voice_codes(voice_name)

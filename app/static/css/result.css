@@ -1,0 +1,255 @@
+/* "Lồng tiếng" view when a job ends: result, error, and the voice extractor steps. */
+
+/* ── Result and error ────────────────────────────────────── */
+
+.result-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  margin-bottom: var(--s-4);
+}
+
+.result-head .card-title {
+  margin-bottom: 0;
+}
+
+.result-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(240px, 1fr);
+  gap: var(--s-6);
+  align-items: start;
+}
+
+.result-media {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  min-width: 0;
+}
+
+.video-preview {
+  overflow: hidden;
+  border-radius: var(--r-md);
+  background: #000;
+}
+
+.video-preview video {
+  display: block;
+  width: 100%;
+  max-height: 68vh;
+  background: #000;
+}
+
+#presentationPlayer {
+  display: none;
+}
+
+.video-preview.presentation-active {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.video-preview.presentation-active video {
+  height: 100%;
+  object-fit: contain;
+}
+
+.video-preview.presentation-active #presentationPlayer {
+  display: block;
+}
+
+.result-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+
+.action-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.action-group .btn-primary,
+.action-group .btn-secondary,
+.action-group .btn-ghost {
+  justify-content: flex-start;
+  width: 100%;
+}
+
+/* A group whose buttons are all hidden disappears with them. */
+.action-group:not(:has(> a:not(.hidden), > button:not(.hidden))) {
+  display: none;
+}
+
+.result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.result-actions.result-side {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: var(--s-5);
+}
+
+.live-sync-result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  padding: var(--s-5);
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--ok);
+  border-radius: var(--r-md);
+  background: var(--surface-3);
+}
+
+.live-sync-result-title {
+  font-size: var(--text-lg);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.live-sync-guide {
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+
+.live-sync-result-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+.live-sync-result-row code {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.error-message {
+  margin-bottom: var(--s-4);
+  padding: var(--s-3) var(--s-4);
+  border-left: 3px solid var(--danger);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  overflow-wrap: anywhere;
+}
+
+/* Voice extractor modal steps */
+.extractor-progress,
+.extractor-preview {
+  padding: var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-3);
+}
+
+.extractor-progress-title,
+.extractor-preview-header {
+  margin-bottom: var(--s-3);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.progress-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  font-size: var(--text-sm);
+}
+
+.progress-steps-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.progress-steps-list li::before {
+  content: '';
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--line-strong);
+  border-radius: 50%;
+}
+
+.step-pending {
+  color: var(--ink-3);
+}
+
+.step-running {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.step-running::before {
+  border-color: var(--primary) !important;
+  border-right-color: transparent !important;
+  animation: spin 0.8s linear infinite;
+}
+
+.step-done {
+  color: var(--ok-ink);
+}
+
+.step-done::before {
+  border-color: var(--ok) !important;
+  background: var(--ok);
+}
+
+.step-error {
+  color: var(--danger-ink);
+}
+
+.step-error::before {
+  border-color: var(--danger) !important;
+  background: var(--danger);
+}
+
+.loader-spinner {
+  width: 22px;
+  height: 22px;
+  margin: var(--s-3) auto 0;
+  border: 2px solid var(--primary);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+.preview-text-box {
+  margin-top: var(--s-3);
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+
+/* ── Narrower layouts ────────────────────────────────────── */
+
+@media (max-width: 1180px) {
+  .result-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .result-actions.result-side {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .action-group {
+    flex: 1 1 220px;
+  }
+}
+
+@media (max-width: 900px) {
+  .video-preview.presentation-active {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

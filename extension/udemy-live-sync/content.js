@@ -85,7 +85,7 @@
   };
 
   const QUICK_DUB_PENDING_MS = 30 * 60 * 1000;
-  const QUICK_DUB_WAITING_TEXT = 'Dang long tieng... giong Viet se tu phat khi san sang';
+  const QUICK_DUB_WAITING_TEXT = 'Đang lồng tiếng… giọng Việt sẽ tự phát khi sẵn sàng';
 
   const MATCHER_TABLE = [
     {
@@ -364,47 +364,47 @@
   panel.id = 'udemy-live-sync-panel';
   panel.innerHTML = `
     <div class="udemy-live-sync-header" data-panel-drag-handle>
-      <div class="udemy-live-sync-title">Live Sync VI 0.2.0</div>
+      <div class="udemy-live-sync-title">Lồng tiếng Việt</div>
       <div class="udemy-live-sync-window-controls">
-        <button type="button" class="udemy-live-sync-button secondary icon" data-minimize title="Thu nho">-</button>
-        <button type="button" class="udemy-live-sync-button secondary icon" data-close title="Dong">x</button>
+        <button type="button" class="udemy-live-sync-button secondary icon" data-minimize title="Thu nhỏ" aria-label="Thu nhỏ">–</button>
+        <button type="button" class="udemy-live-sync-button secondary icon" data-close title="Đóng" aria-label="Đóng">×</button>
       </div>
     </div>
     <div data-panel-body>
-      <div class="udemy-live-sync-status" data-status>Waiting for video</div>
+      <div class="udemy-live-sync-status" data-status>Đang chờ video</div>
       <div class="udemy-live-sync-readiness" data-readiness hidden>
         <div class="udemy-live-sync-readiness-head">
-          <span class="udemy-live-sync-label">Segments</span>
-          <span class="udemy-live-sync-small" data-readiness-summary>0 ready</span>
+          <span class="udemy-live-sync-label">Tiến độ</span>
+          <span class="udemy-live-sync-small" data-readiness-summary>Chưa có câu nào</span>
         </div>
-        <div class="udemy-live-sync-readiness-bar" data-readiness-bar aria-label="Segment readiness timeline"></div>
+        <div class="udemy-live-sync-readiness-bar" data-readiness-bar aria-label="Tiến độ từng câu thoại"></div>
         <div class="udemy-live-sync-readiness-legend">
-          <span><i class="state-ready"></i>San sang</span>
-          <span><i class="state-processing"></i>Dang xu ly</span>
-          <span><i class="state-pending"></i>Chua xu ly</span>
+          <span><i class="state-ready"></i>Sẵn sàng</span>
+          <span><i class="state-processing"></i>Đang xử lý</span>
+          <span><i class="state-pending"></i>Chưa xử lý</span>
         </div>
       </div>
       <div class="udemy-live-sync-row two">
         <div>
-          <div class="udemy-live-sync-label">Sync ID</div>
+          <div class="udemy-live-sync-label">Mã đồng bộ</div>
           <input class="udemy-live-sync-input" data-sync-id placeholder="ud_..., yt_..., fb_..." autocomplete="off">
         </div>
         <div>
-          <div class="udemy-live-sync-label">Port</div>
+          <div class="udemy-live-sync-label">Cổng</div>
           <input class="udemy-live-sync-input" data-port value="8899" inputmode="numeric">
         </div>
       </div>
       <div class="udemy-live-sync-actions">
-        <button type="button" class="udemy-live-sync-button" data-connect>Connect</button>
-        <button type="button" class="udemy-live-sync-button secondary" data-disconnect disabled>Stop</button>
+        <button type="button" class="udemy-live-sync-button" data-connect>Kết nối</button>
+        <button type="button" class="udemy-live-sync-button secondary" data-disconnect disabled>Dừng</button>
       </div>
       <label class="udemy-live-sync-inline">
         <input type="checkbox" data-mute-original>
-        Mute original
+        Tắt tiếng gốc
       </label>
       <label class="udemy-live-sync-inline">
         <input type="checkbox" data-show-subtitles checked>
-        Show VI subtitles
+        Hiện phụ đề tiếng Việt
       </label>
       <label class="udemy-live-sync-inline">
         <input type="checkbox" data-show-slides checked disabled>
@@ -412,31 +412,31 @@
       </label>
       <label class="udemy-live-sync-inline">
         <input type="checkbox" data-learning-enabled>
-        Learning quiz
+        Câu hỏi ôn tập khi xem
       </label>
-      <div class="udemy-live-sync-status learning" data-learning-status>Learning idle</div>
+      <div class="udemy-live-sync-status learning" data-learning-status>Câu hỏi ôn tập: đang tắt</div>
       <div class="udemy-live-sync-row">
-        <div class="udemy-live-sync-label">Subtitle size: <span data-subtitle-size-label>28px</span></div>
+        <div class="udemy-live-sync-label">Cỡ phụ đề: <span data-subtitle-size-label>28px</span></div>
         <input class="udemy-live-sync-range" data-subtitle-size type="range" min="18" max="42" step="1" value="28">
       </div>
       <div class="udemy-live-sync-actions">
-        <button type="button" class="udemy-live-sync-button secondary" data-test-subtitle>Test subtitle</button>
+        <button type="button" class="udemy-live-sync-button secondary" data-test-subtitle>Thử phụ đề</button>
       </div>
-      <div class="udemy-live-sync-status subtitle" data-subtitle-status>Subtitles idle</div>
+      <div class="udemy-live-sync-status subtitle" data-subtitle-status>Chưa có phụ đề</div>
       <div class="udemy-live-sync-debug">
-        <div class="udemy-live-sync-label">Debug log</div>
-        <pre data-debug-log>Waiting for events...</pre>
+        <div class="udemy-live-sync-label">Nhật ký kỹ thuật</div>
+        <pre data-debug-log>Chưa có sự kiện…</pre>
       </div>
       <div class="udemy-live-sync-row">
-        <div class="udemy-live-sync-label">Original volume while Vietnamese speaks: <span data-speaking-label>15%</span></div>
+        <div class="udemy-live-sync-label">Tiếng gốc khi giọng Việt đang đọc: <span data-speaking-label>15%</span></div>
         <input class="udemy-live-sync-range" data-speaking-volume type="range" min="0" max="60" step="1" value="15">
       </div>
       <div class="udemy-live-sync-row">
-        <div class="udemy-live-sync-label">Original volume during gaps: <span data-gap-label>45%</span></div>
+        <div class="udemy-live-sync-label">Tiếng gốc ở khoảng lặng: <span data-gap-label>45%</span></div>
         <input class="udemy-live-sync-range" data-gap-volume type="range" min="0" max="100" step="1" value="45">
       </div>
       <div class="udemy-live-sync-row">
-        <div class="udemy-live-sync-label">Offset</div>
+        <div class="udemy-live-sync-label">Lệch thời gian</div>
         <div class="udemy-live-sync-offset">
           <button type="button" class="udemy-live-sync-button secondary" data-offset-minus>-</button>
           <div class="udemy-live-sync-small" data-offset-label>0.0s</div>
@@ -452,12 +452,12 @@
   quizOverlay.hidden = true;
   quizOverlay.innerHTML = `
     <div class="udemy-live-sync-quiz-card">
-      <div class="udemy-live-sync-quiz-kicker" data-quiz-meta>Learning check</div>
-      <h2 data-quiz-prompt>Question</h2>
+      <div class="udemy-live-sync-quiz-kicker" data-quiz-meta>Câu hỏi ôn tập</div>
+      <h2 data-quiz-prompt>Câu hỏi</h2>
       <form data-quiz-form></form>
       <div class="udemy-live-sync-quiz-feedback" data-quiz-feedback hidden></div>
       <div class="udemy-live-sync-quiz-actions">
-        <button type="button" class="udemy-live-sync-quiz-submit" data-quiz-submit>Submit answer</button>
+        <button type="button" class="udemy-live-sync-quiz-submit" data-quiz-submit>Trả lời</button>
       </div>
     </div>
   `;
@@ -634,7 +634,7 @@
     panel.classList.toggle('is-collapsed', next);
     if (panelBody) panelBody.hidden = next;
     if (minimizeBtn) {
-      minimizeBtn.textContent = next ? '+' : '-';
+      minimizeBtn.textContent = next ? '+' : '–';
       minimizeBtn.title = next ? 'Mo rong' : 'Thu nho';
     }
     setPanelPosition(panel.getBoundingClientRect().left, panel.getBoundingClientRect().top, false);
@@ -1217,7 +1217,7 @@
     if (!segments.length) {
       readinessEl.hidden = true;
       readinessBarEl.textContent = '';
-      readinessSummaryEl.textContent = '0 ready';
+      readinessSummaryEl.textContent = 'Chưa có câu nào';
       return;
     }
 
@@ -1233,7 +1233,7 @@
       item.setAttribute('aria-label', `Segment ${index + 1}: ${stateName}`);
       readinessBarEl.appendChild(item);
     });
-    readinessSummaryEl.textContent = `San sang ${counts.ready}/${segments.length} - Dang xu ly ${counts.processing} - Chua ${counts.pending}`;
+    readinessSummaryEl.textContent = `Sẵn sàng ${counts.ready}/${segments.length} · đang xử lý ${counts.processing} · chưa ${counts.pending}`;
     readinessEl.hidden = false;
   }
 
@@ -1431,7 +1431,7 @@
   function onPlaybackUnready(timeSeconds) {
     if (!state.unreadyNoticeShown) {
       state.unreadyNoticeShown = true;
-      setSubtitleStatus('Dang xu ly doan nay, video se tu chay tiep khi xong...');
+      setSubtitleStatus('Đang xử lý đoạn này, video sẽ tự chạy tiếp khi xong…');
     }
     requestPrioritize(timeSeconds);
   }
@@ -1467,25 +1467,25 @@
 
   function bloomLabel(level) {
     const labels = {
-      remember: 'Remember',
-      understand: 'Understand',
-      apply: 'Apply',
-      analyze: 'Analyze',
-      evaluate: 'Evaluate',
-      create: 'Create',
+      remember: 'Ghi nhớ',
+      understand: 'Hiểu',
+      apply: 'Vận dụng',
+      analyze: 'Phân tích',
+      evaluate: 'Đánh giá',
+      create: 'Sáng tạo',
     };
     return labels[level] || level || 'Bloom';
   }
 
   async function loadQuizPlan(manifest = state.manifest) {
     if (!learningInput.checked || !manifest || !manifest.sync_id) {
-      setLearningStatus('Learning off');
+      setLearningStatus('Câu hỏi ôn tập: đang tắt');
       resetQuizState(true);
       return null;
     }
     if (state.quizLoading) return state.quizPlan;
     state.quizLoading = true;
-    setLearningStatus('Dang tao bai tap...');
+    setLearningStatus('Đang tạo câu hỏi…');
     try {
       await ensureLearnerId();
       const baseUrl = localBaseUrl();
@@ -1497,11 +1497,11 @@
       state.quizAnsweredIds = {};
       state.quizCompleted = false;
       const count = Array.isArray(plan.questions) ? plan.questions.length : 0;
-      setLearningStatus(`Learning ready - ${count} cau hoi`);
+      setLearningStatus(`Đã sẵn sàng ${count} câu hỏi`);
       debugLog('quiz:plan-loaded', { count });
       return plan;
     } catch (err) {
-      setLearningStatus('Learning quiz unavailable');
+      setLearningStatus('Chưa tạo được câu hỏi cho video này');
       debugLog('quiz:plan-error', { message: err && err.message ? err.message : 'unknown' });
       return null;
     } finally {
@@ -1558,7 +1558,7 @@
       setTimeout(() => textarea.focus(), 0);
     }
     quizSubmitBtn.disabled = false;
-    quizSubmitBtn.textContent = 'Submit answer';
+    quizSubmitBtn.textContent = 'Trả lời';
   }
 
   function showQuizQuestion(question) {
@@ -1571,7 +1571,7 @@
     video.pause();
     renderQuizQuestion(question);
     quizOverlay.hidden = false;
-    setLearningStatus(`Dang hoi: ${bloomLabel(question.bloom)}`);
+    setLearningStatus(`Đang hỏi: ${bloomLabel(question.bloom)}`);
     debugLog('quiz:show', { questionId: question.id, bloom: question.bloom });
   }
 
@@ -1644,12 +1644,12 @@
       || (question.type === 'multiple_choice' && Array.isArray(answer) && answer.length === 0)
       || (question.type === 'free_text' && !String(answer || '').trim())) {
       quizFeedbackEl.hidden = false;
-      quizFeedbackEl.textContent = 'Hay tra loi truoc khi tiep tuc.';
+      quizFeedbackEl.textContent = 'Hãy trả lời trước khi tiếp tục.';
       return;
     }
 
     quizSubmitBtn.disabled = true;
-    quizSubmitBtn.textContent = 'Dang cham...';
+    quizSubmitBtn.textContent = 'Đang chấm…';
     try {
       const learnerId = await ensureLearnerId();
       const baseUrl = localBaseUrl();
@@ -1680,7 +1680,7 @@
       }
 
       quizFeedbackEl.hidden = false;
-      quizFeedbackEl.textContent = result.feedback || (result.correct ? 'Dung.' : 'Chua dung.');
+      quizFeedbackEl.textContent = result.feedback || (result.correct ? 'Đúng.' : 'Chưa đúng.');
 
       // Disable inputs
       quizFormEl.querySelectorAll('input, textarea').forEach((el) => {
@@ -1688,15 +1688,15 @@
       });
 
       quizSubmitBtn.disabled = false;
-      quizSubmitBtn.textContent = result.correct ? 'Tiep tuc' : 'Xem lai';
+      quizSubmitBtn.textContent = result.correct ? 'Tiếp tục' : 'Xem lại';
       state.quizAwaitingContinue = true;
 
-      setLearningStatus(result.correct ? 'Dung - tiep tuc' : 'Chua dung - xem lai');
+      setLearningStatus(result.correct ? 'Đúng, xem tiếp' : 'Chưa đúng, xem lại');
     } catch (err) {
       quizSubmitBtn.disabled = false;
-      quizSubmitBtn.textContent = 'Submit answer';
+      quizSubmitBtn.textContent = 'Trả lời';
       quizFeedbackEl.hidden = false;
-      quizFeedbackEl.textContent = 'Khong gui duoc cau tra loi. Thu lai sau.';
+      quizFeedbackEl.textContent = 'Không gửi được câu trả lời. Thử lại sau.';
       debugLog('quiz:answer-error', { message: err && err.message ? err.message : 'unknown' });
     }
   }
@@ -1728,7 +1728,7 @@
       );
       if (!response.ok) throw new Error(`Complete failed: ${response.status}`);
       const summary = await response.json();
-      setLearningStatus(`Score ${summary.percent}% (${summary.score}/${summary.max_score})`);
+      setLearningStatus(`Điểm ${summary.percent}% (${summary.score}/${summary.max_score})`);
       debugLog('quiz:complete', { percent: summary.percent, answered: summary.answered_questions });
     } catch (err) {
       state.quizCompleted = false;
@@ -1910,7 +1910,7 @@
         debugLog('resolver:404-backoff', { reason, retryAfterMs: 5000 });
         const waitingText = Date.now() < state.quickDubPendingUntil
           ? QUICK_DUB_WAITING_TEXT
-          : 'Chua co ban dich audio/sub cho video nay';
+          : 'Chưa có bản lồng tiếng cho video này';
         setStatus(waitingText);
         setSubtitleStatus(waitingText);
         return;
@@ -1944,7 +1944,7 @@
         retryAfterMs: backoffMs,
         streak: state.lectureResolveErrorStreak,
       });
-      setStatus('Khong tra cuu duoc live sync cho video nay');
+      setStatus('Không tra cứu được bản lồng tiếng cho video này');
     } finally {
       state.resolvingLecture = false;
       debugLog('resolver:finally', { reason });
@@ -1995,7 +1995,7 @@
         if (state.subtitleOverlay) state.subtitleOverlay.hidden = true;
         hideSlidesPanel();
         debugLog('render:waiting-video', { clockSource: clock.source });
-        setSubtitleStatus('Subtitles waiting for video');
+        setSubtitleStatus('Phụ đề đang chờ video');
         return;
       }
       if (!state.manifest && !previewActive) {
@@ -2003,7 +2003,7 @@
         hideSlidesPanel();
         debugLog('render:waiting-manifest', { clockSource: clock.source });
         scheduleAutoReconnect('render:waiting-manifest');
-        setSubtitleStatus('Subtitles waiting for manifest');
+        setSubtitleStatus('Phụ đề đang chờ bản lồng tiếng');
         return;
       }
       // Panel bài trình bày chạy trên CÙNG tick + đồng hồ với phụ đề, nhưng
@@ -2016,7 +2016,7 @@
       if ((!subtitlesEnabled || state.quizActiveQuestion) && !previewActive) {
         if (state.subtitleOverlay) state.subtitleOverlay.hidden = true;
         debugLog('render:subtitles-off');
-        setSubtitleStatus(state.quizActiveQuestion ? 'Subtitles hidden during quiz' : 'Subtitles off');
+        setSubtitleStatus(state.quizActiveQuestion ? 'Ẩn phụ đề khi đang hỏi' : 'Phụ đề đang tắt');
         return;
       }
 
@@ -2038,8 +2038,8 @@
         });
         setSubtitleStatus(
           segments.length
-            ? `No subtitle at ${subtitleTime.toFixed(1)}s / ${segments.length}`
-            : 'No subtitles in manifest',
+            ? `Không có phụ đề ở ${subtitleTime.toFixed(1)}s / ${segments.length} câu`
+            : 'Bản lồng tiếng này không có phụ đề',
         );
         return;
       }
@@ -2055,14 +2055,14 @@
       });
       setSubtitleStatus(
         previewActive
-          ? 'Subtitle preview visible'
-          : `Sub #${cue.index + 1}/${segments.length} at ${subtitleTime.toFixed(1)}s via ${clock.source}`,
+          ? 'Đang hiện phụ đề thử'
+          : `Câu ${cue.index + 1}/${segments.length} · ${subtitleTime.toFixed(1)}s · ${clock.source}`,
       );
     } catch (err) {
       if (state.subtitleOverlay) state.subtitleOverlay.hidden = true;
       debugLog('render:error', { message: err && err.message ? err.message : 'unknown' });
-      setSubtitleStatus('Subtitle render error');
-      setStatus(`Subtitle error: ${err && err.message ? err.message : 'unknown'}`);
+      setSubtitleStatus('Lỗi hiển thị phụ đề');
+      setStatus(`Lỗi phụ đề: ${err && err.message ? err.message : 'không rõ'}`);
       return;
     }
   }
@@ -2072,17 +2072,17 @@
     const video = state.video || findVideo();
     if (!video) {
       debugLog('subtitle-test:no-video');
-      setStatus('Subtitle test: waiting for video');
+      setStatus('Thử phụ đề: đang chờ video');
       return;
     }
     state.video = video;
     subtitleInput.checked = true;
-    state.subtitlePreviewText = 'Subtitle test - neu thay dong nay, overlay da hoat dong.';
+    state.subtitlePreviewText = 'Phụ đề thử — thấy dòng này là phụ đề đang hoạt động.';
     state.subtitlePreviewUntil = Date.now() + 3000;
     updateSubtitleLabels();
     renderSubtitle();
-    setSubtitleStatus('Subtitle preview visible');
-    setStatus('Subtitle test: showing for 3 seconds');
+    setSubtitleStatus('Đang hiện phụ đề thử');
+    setStatus('Thử phụ đề: hiện trong 3 giây');
   }
 
   function startSubtitleRendering(reason = 'manual') {
@@ -2107,7 +2107,7 @@
       }
     }
     if (removeOverlay && updateStatus) {
-      setSubtitleStatus('Subtitles stopped');
+      setSubtitleStatus('Đã dừng phụ đề');
     }
   }
 
@@ -2193,14 +2193,14 @@
     }
     if (!hasValidSyncId()) {
       debugLog('connect:invalid-sync-id', { source });
-      setStatus('Enter a valid sync ID from the local app');
+      setStatus('Hãy nhập mã đồng bộ hợp lệ từ chương trình trên máy');
       return;
     }
 
     const video = findVideo();
     if (!video) {
       debugLog('connect:no-video', { source });
-      setStatus('Waiting for video');
+      setStatus('Đang chờ video');
       // Always retry, not just for auto-reconnect: the LinkedIn Learning player
       // mounts its <video> lazily, so a resolver-triggered connect often lands
       // a beat before the element exists. Without this retry the extension
@@ -2213,7 +2213,7 @@
     disconnect('connect-reset', false);
     state.connecting = true;
     connectBtn.disabled = true;
-    setStatus('Connecting to local app...');
+    setStatus('Đang kết nối chương trình trên máy…');
 
     // Cookie chi phuc vu viec tai video MOI, khong nam tren duong phat lai:
     // khong cho may chu chinh (co the ket hang giay -> phut khi TTS/dashboard).
@@ -2237,7 +2237,7 @@
       } else {
         debugLog('manifest:response', { ok: true, status: 200, source, reused: 'resolve' });
       }
-      setStatus('Downloading audio stream...');
+      setStatus('Đang tải âm thanh…');
       const localBlobUrl = await fetchAudioAsBlobUrl(baseUrl, manifest);
       const audio = new Audio(localBlobUrl);
       audio.preload = 'auto';
@@ -2299,8 +2299,8 @@
       const subtitleCount = (manifest.segments || []).filter((segment) => (
         String((segment && (segment.translation || segment.text)) || '').trim()
       )).length;
-      setStatus(`Connected: ${manifest.sync_id} - subtitles ${subtitleCount}`);
-      setSubtitleStatus(`Loaded ${subtitleCount} subtitles`);
+      setStatus(`Đã kết nối ${manifest.sync_id} · ${subtitleCount} câu phụ đề`);
+      setSubtitleStatus(`Đã nạp ${subtitleCount} câu phụ đề`);
       debugLog('connect:success', { source, subtitleCount });
       savePanelState();
     } catch (err) {
@@ -2314,7 +2314,7 @@
         markContextDead();
         return;
       }
-      setStatus(err && err.message ? err.message : 'Local app offline');
+      setStatus(err && err.message ? err.message : 'Chương trình trên máy chưa bật');
       disconnect('connect-error', true);
       state.connecting = false;
       if (source === 'auto-reconnect') {
@@ -2396,7 +2396,7 @@
     renderReadinessTimeline(null);
     updateSlidesToggleAvailability();
     resetQuizState(true);
-    setLearningStatus(learningInput.checked ? 'Learning idle' : 'Learning off');
+    setLearningStatus(learningInput.checked ? 'Câu hỏi ôn tập: đã bật' : 'Câu hỏi ôn tập: đang tắt');
     stopSubtitleRendering(true, `disconnect:${reason}`, updateStatus);
     disconnectBtn.disabled = true;
   }
@@ -2475,11 +2475,11 @@
   function applyLearningChange() {
     if (!learningInput.checked) {
       resetQuizState(true);
-      setLearningStatus('Learning off');
+      setLearningStatus('Câu hỏi ôn tập: đang tắt');
     } else if (state.connected && state.manifest) {
       loadQuizPlan(state.manifest);
     } else {
-      setLearningStatus('Learning idle');
+      setLearningStatus('Câu hỏi ôn tập: đã bật');
     }
     savePanelState();
   }
@@ -2497,7 +2497,7 @@
   connectBtn.addEventListener('click', connect);
   disconnectBtn.addEventListener('click', () => {
     disconnect('button-stop', true);
-    setStatus('Disconnected');
+    setStatus('Đã ngắt kết nối');
   });
   // x chi thu gon: go han bang se mat luon cho cac video sau tren trang SPA
   // (YouTube doi video khong tai lai trang) va khong co duong nao mo lai.
@@ -2553,7 +2553,7 @@
     }
     if (data.learning) {
       learningInput.checked = data.learning.optIn === true && data.learning.enabled === true;
-      setLearningStatus(learningInput.checked ? 'Learning idle' : 'Learning off');
+      setLearningStatus(learningInput.checked ? 'Câu hỏi ôn tập: đã bật' : 'Câu hỏi ôn tập: đang tắt');
     }
     offsetSeconds = Number(data.offsetSeconds) || 0;
     updateVolumeLabels();
@@ -2561,7 +2561,7 @@
     updateOffsetLabel();
     // Cai dat chung (popup) thang cai dat rieng tung bai da luu.
     applyViewerPrefs(saved[VIEWER_PREFS_KEY]);
-    setStatus(data.syncId ? 'Previous narration ready to reconnect' : 'Waiting for video');
+    setStatus(data.syncId ? 'Có bản lồng tiếng lần trước, sẵn sàng kết nối lại' : 'Đang chờ video');
     if (data.syncId) {
       scheduleAutoReconnect('storage-load', 1000);
     }
@@ -2573,7 +2573,7 @@
     if (!panel.isConnected) document.documentElement.appendChild(panel);
     if (!quizOverlay.isConnected) document.documentElement.appendChild(quizOverlay);
     if (!state.connected && findVideo()) {
-      setStatus(syncInput.value.trim() ? 'Ready to connect' : 'Paste sync ID from local app');
+      setStatus(syncInput.value.trim() ? 'Sẵn sàng kết nối' : 'Dán mã đồng bộ từ chương trình trên máy');
       resolveCurrentLecture('idle-watch');
       scheduleAutoReconnect('idle-watch', 1000);
     }

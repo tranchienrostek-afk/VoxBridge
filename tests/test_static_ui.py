@@ -5,6 +5,14 @@ from pathlib import Path
 STATIC_DIR = Path("app/static")
 
 
+def read_css() -> str:
+    """Every stylesheet index.html links from /static/, joined in load order."""
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    hrefs = re.findall(r'<link rel="stylesheet" href="/static/([^"?]+)', html)
+    assert hrefs, "index.html links no stylesheet from /static/"
+    return "\n".join((STATIC_DIR / href).read_text(encoding="utf-8") for href in hrefs)
+
+
 def test_dashboard_has_cookie_export_and_eta_elements():
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
 
@@ -69,7 +77,7 @@ def test_frontend_auto_selects_live_sync_for_youtube_links_too():
 
 
 def test_styles_include_cookie_panel_and_progress_stats():
-    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    css = read_css()
 
     assert ".cookie-panel" in css
     assert ".cookie-status" in css
@@ -129,8 +137,8 @@ def test_resume_button_gives_immediate_feedback_before_and_after_response():
     )
     assert match, "resumeSelectedCourse function body not found"
     body = match.group(1)
-    assert "setCourseResumeStatus('Da gui yeu cau" in body
-    assert "setCourseResumeStatus('Da nhan" in body
+    assert "setCourseResumeStatus('Đã gửi yêu cầu" in body
+    assert "setCourseResumeStatus('Đã nhận" in body
 
 
 def test_single_job_survives_tab_close_via_localstorage():
@@ -160,7 +168,7 @@ def test_recent_jobs_dashboard_lists_and_can_redo_interrupted_jobs():
     assert "async function redoJob" in script
     assert "fetch('/api/jobs/history')" in script
     assert "data-job-action" in script
-    assert "'Bi gian doan (server da khoi dong lai)'" in script or "Bi gian doan (server da khoi dong lai)" in script
+    assert "Bị gián đoạn (máy chủ đã khởi động lại)" in script
     assert "formData.append('use_cache', 'on')" in script
     assert "formData.append('url', snapshot.source_url || snapshot.url)" in script
 
@@ -200,7 +208,7 @@ def test_escape_html_also_escapes_quotes_for_attribute_safety():
 def test_presentation_video_ui_is_wired():
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     script = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
-    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    css = read_css()
 
     assert 'id="createPresentationCheck"' in html
     assert 'name="create_presentation"' in html
@@ -245,7 +253,7 @@ def test_presentation_checkbox_stays_enabled_in_live_sync_mode():
 def test_learning_scores_dashboard_is_wired():
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     script = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
-    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    css = read_css()
 
     assert 'id="learningScoresTableBody"' in html
     assert 'id="refreshLearningScoresBtn"' in html
@@ -260,7 +268,7 @@ def test_job_form_puts_submit_button_above_the_collapsible_groups():
     # (phai cuon 2227px). Gio: phan co ban + nut Bat dau len tren, phan con lai
     # gom vao cac <details> dong san.
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    css = read_css()
 
     form_start = html.index('id="dubForm"')
     form_end = html.index("</form>", form_start)
@@ -292,7 +300,7 @@ def test_course_batch_mode_visibly_disables_options_the_api_ignores():
     # khac. Truoc day nguoi dung chinh phu de/emphasis/clone/presentation roi
     # tuong la co tac dung. Tuy chon bi vo hieu theo che do phai bao ro rang.
     script = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
-    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    css = read_css()
 
     assert "function applyCourseBatchLimitations" in script
     assert "COURSE_BATCH_IGNORED_GROUPS" in script
@@ -438,7 +446,7 @@ def test_linkedin_translate_batch_course_dashboard_is_wired():
 
     # Card layout (khong dung .courses-table): bang 7 cot bi bop nat trong
     # container hep cua trang -> ten khoa hoc xuong dong tung chu + cuon ngang.
-    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    css = read_css()
     assert ".li-course-card" in css
     assert ".li-progress-fill" in css
     assert ".li-lecture-num" in css
@@ -502,7 +510,7 @@ def test_history_tab_is_searchable_filterable_and_paginated():
     # kiem dang go. Phai co tim kiem + loc + gioi han so dong.
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     script = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
-    css = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+    css = read_css()
 
     for elem_id in ("historySearchInput", "historySummary", "historyMoreBtn"):
         assert f'id="{elem_id}"' in html, f"thieu #{elem_id}"

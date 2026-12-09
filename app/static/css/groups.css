@@ -1,0 +1,242 @@
+/* Collapsible groups, badges, callouts and loading placeholders. */
+
+/* ── Collapsible groups ──────────────────────────────────── */
+
+.form-group-collapsible,
+.subtitle-section {
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.form-group-collapsible + .form-group-collapsible,
+.form-group-collapsible + .subtitle-section,
+.subtitle-section + .form-group-collapsible {
+  margin-top: var(--s-3);
+}
+
+.form-group-collapsible > summary,
+.subtitle-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-md);
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.form-group-collapsible > summary::-webkit-details-marker,
+.subtitle-summary::-webkit-details-marker,
+.broken-sync-details > summary::-webkit-details-marker,
+.tl-module > summary::-webkit-details-marker {
+  display: none;
+}
+
+.form-group-collapsible > summary::after,
+.subtitle-summary::after {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  border-right: 2px solid var(--ink-3);
+  border-bottom: 2px solid var(--ink-3);
+  transform: rotate(-45deg);
+  transition: transform var(--t-fast) var(--ease-out);
+}
+
+.form-group-collapsible[open] > summary::after,
+.subtitle-section[open] > .subtitle-summary::after {
+  transform: rotate(45deg);
+}
+
+.form-group-collapsible > summary:hover,
+.subtitle-summary:hover {
+  background: var(--surface-3);
+}
+
+.summary-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+
+.summary-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.form-group-title {
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.form-group-note {
+  overflow: hidden;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.form-group-collapsible > *:not(summary),
+.subtitle-body {
+  padding: 0 var(--s-4);
+}
+
+.form-group-collapsible > *:not(summary):last-child,
+.subtitle-body {
+  padding-bottom: var(--s-4);
+}
+
+.form-group-collapsible[open] > summary,
+.subtitle-section[open] > .subtitle-summary {
+  margin-bottom: var(--s-3);
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--r-md) var(--r-md) 0 0;
+}
+
+/* Whole-course mode ignores these groups server-side: show that, do not hide it. */
+.form-group-collapsible.group-ignored,
+.subtitle-section.group-ignored {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.course-batch-limit-note {
+  margin-top: var(--s-3);
+  padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  font-size: var(--text-sm);
+}
+
+/* ── Badges ──────────────────────────────────────────────── */
+
+.course-status-badge,
+.subtitle-badge,
+.tl-count,
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.course-status-badge::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.course-status-badge.status-pending {
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+
+.course-status-badge.status-running {
+  background: var(--mark);
+  color: var(--mark-ink);
+}
+
+.course-status-badge.status-running::before {
+  animation: blink 1.2s ease-in-out infinite;
+}
+
+.course-status-badge.status-done {
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+}
+
+.course-status-badge.status-error {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+
+.course-status-badge.status-interrupted {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+@keyframes blink {
+  50% { opacity: 0.25; }
+}
+
+.subtitle-badge[data-mode="file_only"] {
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+}
+
+.subtitle-badge[data-mode="burn_in"] {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+/* ── Callouts ────────────────────────────────────────────── */
+
+.prompt-hint,
+.ai-active-info,
+.callout {
+  padding: var(--s-3) var(--s-4);
+  border-left: 3px solid var(--primary);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  background: var(--primary-soft);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.ai-active-info {
+  border-left-color: var(--ok);
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+/* Loading placeholder rows */
+.skeleton-row td {
+  padding: var(--s-3) var(--s-2);
+}
+
+.skeleton-bar {
+  display: block;
+  height: 14px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(90deg, var(--surface-2) 25%, var(--line) 50%, var(--surface-2) 75%);
+  background-size: 200% 100%;
+  animation: skeletonWave 1.4s linear infinite;
+}
+
+@keyframes skeletonWave {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+/* ── Narrower layouts ────────────────────────────────────── */
+
+@media (max-width: 640px) {
+  .form-group-note {
+    white-space: normal;
+  }
+}

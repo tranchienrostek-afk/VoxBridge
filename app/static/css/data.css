@@ -1,0 +1,453 @@
+/* Tables and list views: history, Udemy courses, learning scores, settings. */
+
+/* ── Tables ──────────────────────────────────────────────── */
+
+.courses-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.courses-table thead th {
+  padding: var(--s-2) var(--s-3);
+  border-bottom: 1px solid var(--line-strong);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  letter-spacing: 0.09em;
+  text-align: left;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.courses-table tbody td {
+  padding: var(--s-3);
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.courses-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.courses-table tbody tr:hover {
+  background: var(--surface-3);
+}
+
+.courses-table small {
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}
+
+.courses-empty {
+  padding: var(--s-8) var(--s-4) !important;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.selected-course-row {
+  background: var(--primary-soft);
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+.course-row-running td:first-child {
+  position: relative;
+  font-weight: 600;
+}
+
+.course-row-running td:first-child::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: var(--mark);
+}
+
+.course-actions {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.course-actions .job-action-btn,
+.course-actions .course-action-btn {
+  margin-left: var(--s-1);
+}
+
+/* ── History ─────────────────────────────────────────────── */
+
+.history-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+  margin-bottom: var(--s-2);
+}
+
+.history-search-wrap {
+  flex: 1 1 280px;
+  max-width: 460px;
+}
+
+.history-search {
+  min-height: 40px;
+}
+
+.history-search:focus {
+  border-color: var(--primary);
+}
+
+.history-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.history-chip,
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px var(--s-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+
+.history-chip:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.history-chip.is-active {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.chip-count {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  opacity: 0.75;
+}
+
+.history-summary {
+  margin-bottom: var(--s-3);
+}
+
+.history-more {
+  width: 100%;
+  margin-top: var(--s-3);
+  border: 1px dashed var(--line-strong);
+}
+
+/* Columns: the video takes the room, actions never wrap off-screen. */
+.history-table {
+  table-layout: fixed;
+}
+
+.history-table th:nth-child(1) {
+  width: auto;
+}
+
+.history-table th:nth-child(2) {
+  width: 26%;
+}
+
+.history-table th:nth-child(3) {
+  width: 92px;
+}
+
+.history-table th:nth-child(4) {
+  width: 120px;
+}
+
+.history-table th:nth-child(5) {
+  width: 268px;
+}
+
+.job-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.job-title {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  font-weight: 600;
+}
+
+.job-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-source {
+  flex: none;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 1.8;
+  white-space: nowrap;
+}
+
+.job-link {
+  display: block;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-message {
+  display: -webkit-box;
+  margin-top: 4px;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.job-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.job-progress-track {
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--r-pill);
+  background: var(--line);
+}
+
+.job-progress-track > span {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+}
+
+.job-time {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.history-table .course-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--s-1);
+  white-space: normal;
+}
+
+.history-table .course-actions .job-action-btn {
+  margin-left: 0;
+}
+
+/* Unfinished dubs */
+.card-icon-warn {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+.broken-sync-details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 6px var(--s-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+
+.broken-sync-details > summary::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid var(--ink-3);
+  border-bottom: 2px solid var(--ink-3);
+  transform: rotate(-45deg);
+  transition: transform var(--t-fast) var(--ease-out);
+}
+
+.broken-sync-details[open] > summary {
+  margin-bottom: var(--s-4);
+}
+
+.broken-sync-details[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+#brokenSyncList {
+  max-height: 560px;
+  overflow-y: auto;
+}
+
+/* ── Learning ────────────────────────────────────────────── */
+
+.learning-score {
+  font-family: var(--font-mono);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--primary-ink);
+}
+
+.learning-score-bloom {
+  display: inline-block;
+  margin: 0 4px 4px 0;
+  padding: 1px 8px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* ── Settings ────────────────────────────────────────────── */
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-5);
+  align-items: start;
+}
+
+.settings-grid > .card {
+  margin-top: 0;
+}
+
+.settings-wide {
+  grid-column: 1 / -1;
+}
+
+.acronym-glossary-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.acronym-input-short {
+  flex: 1 1 160px;
+}
+
+.acronym-input-long {
+  flex: 2 1 240px;
+}
+
+@media (max-width: 760px) {
+  .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Narrow table area: each row becomes a stacked card, so no row button ends up off to the side.
+   The width tested is the table area's own, not the window's, so this also holds when the
+   sidebar takes its share. 860px: the history table needs 841px to keep its buttons inside. */
+.table-scroll {
+  container-type: inline-size;
+}
+
+@container (max-width: 860px) {
+  .courses-table thead {
+    display: none;
+  }
+
+  .courses-table,
+  .courses-table tbody {
+    display: block;
+    width: 100%;
+  }
+
+  /* One card per row: the name on its own line, the figures side by side, the buttons last. */
+  .courses-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--s-1) var(--s-5);
+    padding: var(--s-3) 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .courses-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .courses-table tbody td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border-bottom: 0;
+  }
+
+  .courses-table tbody td:first-child,
+  .courses-table tbody td.courses-empty,
+  .skeleton-row td {
+    flex: 1 1 100%;
+  }
+
+  .courses-table td[data-label]::before {
+    content: attr(data-label) ': ';
+    color: var(--ink-3);
+    font-size: var(--text-xs);
+  }
+
+  /* Lectures of one course: the number and the title share the first line. */
+  .lecture-table tbody td:first-child:not(.courses-empty) {
+    flex: 0 0 auto;
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+  }
+
+  .lecture-table tbody td:nth-child(2) {
+    flex: 1 1 70%;
+  }
+
+  /* History: the status and its note take the room, progress stays a short bar. */
+  .history-table tbody td:nth-child(2) {
+    flex: 1 1 240px;
+  }
+
+  .history-table tbody td:nth-child(3) {
+    flex: 0 0 132px;
+  }
+
+  .courses-table tbody td.course-actions {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+    padding-top: var(--s-2);
+    text-align: left;
+    white-space: normal;
+  }
+
+  .course-actions .job-action-btn,
+  .course-actions .course-action-btn {
+    margin: 0 var(--s-1) var(--s-1) 0;
+  }
+}

@@ -1,0 +1,436 @@
+/* Form fields: inputs, checkbox rows, option cards, segmented switch, file drop zone. */
+
+/* ── Fields ──────────────────────────────────────────────── */
+
+.input-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin-bottom: var(--s-4);
+  min-width: 0;
+}
+
+.input-group > label,
+.field-label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.label-hint {
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.label-inline {
+  margin: 0;
+}
+
+input[type="url"],
+input[type="text"],
+input[type="search"],
+textarea,
+select {
+  width: 100%;
+  min-height: 42px;
+  padding: 9px var(--s-3);
+  border: 1px solid var(--field-line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-md);
+  transition: border-color var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--ink-4);
+}
+
+input[type="url"]:hover,
+input[type="text"]:hover,
+input[type="search"]:hover,
+textarea:hover,
+select:hover {
+  border-color: var(--ink-3);
+}
+
+input[type="url"]:focus,
+input[type="text"]:focus,
+input[type="search"]:focus,
+textarea:focus,
+select:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+textarea {
+  display: block;
+  resize: vertical;
+  line-height: 1.55;
+}
+
+.input-wrapper {
+  position: relative;
+}
+
+.input-wrapper .input-icon {
+  position: absolute;
+  top: 50%;
+  left: var(--s-3);
+  display: inline-flex;
+  color: var(--ink-3);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.input-wrapper input {
+  padding-left: 40px;
+}
+
+.select-wrapper {
+  position: relative;
+}
+
+.select-wrapper select {
+  appearance: none;
+  padding-right: 38px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.select-wrapper::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 15px;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--ink-3);
+  border-bottom: 2px solid var(--ink-3);
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+
+select option {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.range-input {
+  width: 100%;
+  height: 22px;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.range-input::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--line-strong);
+}
+
+.range-input::-moz-range-track {
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--line-strong);
+}
+
+.range-input::-webkit-slider-thumb {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -7px;
+  border: 3px solid var(--surface);
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+
+.range-input::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 3px solid var(--surface);
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+
+.color-input {
+  width: 100%;
+  height: 40px;
+  padding: 3px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.form-row,
+.subtitle-row {
+  display: flex;
+  gap: var(--s-3);
+}
+
+.form-col {
+  flex: 1 1 0;
+}
+
+.form-col-2 {
+  flex: 2 1 0;
+}
+
+/* Checkbox and radio rows */
+.checkbox-group {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-3);
+  font-size: var(--text-md);
+}
+
+.checkbox-group label,
+.checkbox-group span {
+  cursor: pointer;
+}
+
+.checkbox-group input[type="checkbox"],
+.checkbox-group input[type="radio"] {
+  appearance: none;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 2px 0 0;
+  border: 1.5px solid var(--field-line);
+  border-radius: var(--r-xs);
+  background: var(--surface);
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out);
+}
+
+.checkbox-group input[type="radio"] {
+  border-radius: 50%;
+}
+
+.checkbox-group input[type="checkbox"]:checked {
+  border-color: var(--primary);
+  background: var(--primary)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23fff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 10.5l3.2 3.2L15 7'/%3E%3C/svg%3E")
+    center / 100% no-repeat;
+}
+
+:root[data-theme="dark"] .checkbox-group input[type="checkbox"]:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%230d1634' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 10.5l3.2 3.2L15 7'/%3E%3C/svg%3E");
+}
+
+.checkbox-group input[type="checkbox"]:disabled,
+.checkbox-group input[type="radio"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.checkbox-group input:disabled + label {
+  color: var(--ink-4);
+  cursor: not-allowed;
+}
+
+.checkbox-spaced {
+  margin-bottom: var(--s-3);
+}
+
+.checkbox-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+/* Generic hint and live status line. Scripts write status text into these. */
+.checkbox-hint {
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--ink-3);
+}
+
+.checkbox-hint:empty {
+  display: none;
+}
+
+.checkbox-group + .checkbox-hint {
+  margin: var(--s-1) 0 var(--s-4) 32px;
+}
+
+.hint-warning {
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+.course-resume-ok {
+  color: var(--ok-ink);
+}
+
+.course-resume-error,
+.course-error-text {
+  color: var(--danger-ink);
+}
+
+/* Option cards: a radio with a title and one line of explanation. */
+.output-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-3);
+}
+
+.output-mode-option {
+  position: relative;
+  display: flex;
+  gap: var(--s-3);
+  padding: var(--s-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color var(--t-fast) var(--ease-out), background var(--t-fast) var(--ease-out);
+}
+
+.output-mode-option:hover {
+  border-color: var(--field-line);
+  background: var(--surface-3);
+}
+
+.output-mode-option input {
+  appearance: none;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 1px 0 0;
+  border: 1.5px solid var(--field-line);
+  border-radius: 50%;
+  background: var(--surface);
+  transition: border-color var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out);
+}
+
+.output-mode-option input:checked {
+  border-color: var(--primary);
+  box-shadow: inset 0 0 0 4px var(--surface), inset 0 0 0 10px var(--primary);
+}
+
+.output-mode-option:has(input:checked) {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+
+.output-mode-option:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.output-mode-option:has(input:disabled) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.output-mode-option strong {
+  display: block;
+  font-size: var(--text-md);
+  line-height: 1.3;
+}
+
+.output-mode-option small {
+  display: block;
+  margin-top: 3px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+/* Segmented control: the same radios, drawn as one switch. */
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+}
+
+.segmented label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 6px var(--s-4);
+  border-radius: var(--r-pill);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+
+.segmented input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.segmented label:has(input:checked) {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-1);
+}
+
+.segmented label:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* File drop zone */
+.file-upload {
+  padding: var(--s-5);
+  border: 1.5px dashed var(--field-line);
+  border-radius: var(--r-md);
+  background: var(--surface-3);
+  color: var(--ink-2);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--t-fast) var(--ease-out), background var(--t-fast) var(--ease-out);
+}
+
+.file-upload:hover,
+.file-upload.dragover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+}
+
+.file-upload.has-file {
+  border-style: solid;
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+}
+
+.file-upload-content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-2);
+  font-size: var(--text-sm);
+}
+
+/* ── Narrower layouts ────────────────────────────────────── */
+
+@media (max-width: 640px) {
+  .output-mode-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .form-row,
+  .subtitle-row {
+    flex-direction: column;
+  }
+}

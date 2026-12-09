@@ -35,7 +35,7 @@
             latestKey: 'instagram',
             label: 'Instagram',
             cookieStatus: {
-                text: 'Cần tạo cookies.txt cho Instagram hoặc upload file cookies.txt.',
+                text: 'Cần tạo cookies.txt cho Instagram hoặc tải lên file cookies.txt.',
                 tone: 'warning',
             },
             supportsLiveSync: false,
@@ -50,7 +50,7 @@
             latestKey: 'linkedin',
             label: 'LinkedIn',
             cookieStatus: {
-                text: 'Cần tạo cookies.txt cho LinkedIn Learning hoặc upload file cookies.txt.',
+                text: 'Cần tạo cookies.txt cho LinkedIn Learning hoặc tải lên file cookies.txt.',
                 tone: 'warning',
             },
             supportsLiveSync: false,
@@ -82,7 +82,7 @@
             latestKey: null,
             label: 'YouTube',
             cookieStatus: {
-                text: 'Link YouTube — không cần cookies. Bấm "Bắt đầu Dịch Video" là chạy.',
+                text: 'Link YouTube — không cần cookies. Bấm "Bắt đầu lồng tiếng" là chạy.',
                 tone: 'success',
             },
             supportsLiveSync: true,
@@ -100,7 +100,7 @@
             latestKey: null,
             label: 'Facebook',
             cookieStatus: {
-                text: 'Link Facebook — video công khai không cần cookies. Video riêng tư cần upload cookies.txt của Facebook.',
+                text: 'Link Facebook — video công khai không cần cookies. Video riêng tư cần tải lên cookies.txt của Facebook.',
                 tone: 'success',
             },
             supportsLiveSync: false,
@@ -115,7 +115,7 @@
             latestKey: null,
             label: 'DeepLearning.AI',
             cookieStatus: {
-                text: 'Link DeepLearning.AI — không cần cookies, có phụ đề tiếng Anh chính thức (bỏ qua Whisper).',
+                text: 'Link DeepLearning.AI — không cần cookies, có sẵn phụ đề tiếng Anh chính thức nên chạy nhanh.',
                 tone: 'success',
             },
             // app/deeplearning_ai.py giai HLS + phu de VTT tu HTML an danh; extension
@@ -134,7 +134,7 @@
             latestKey: null,
             label: 'Coursera',
             cookieStatus: {
-                text: 'Link Coursera — không cần cookies. Bấm "Bắt đầu Dịch Video" là chạy.',
+                text: 'Link Coursera — không cần cookies. Bấm "Bắt đầu lồng tiếng" là chạy.',
                 tone: 'success',
             },
             // Extension Live Sync da khai bao coursera.org (manifest v0.6.0:
@@ -167,7 +167,7 @@
         latestKey: null,
         label: null,
         cookieStatus: {
-            text: 'Chưa nhận diện nền tảng — sẽ thử tải như link web thông thường.',
+            text: 'Chưa nhận ra nền tảng này — sẽ thử tải như một link web thông thường.',
             tone: 'idle',
         },
         supportsLiveSync: false,
@@ -181,7 +181,7 @@
     const EMPTY = Object.assign({}, GENERIC, {
         name: 'empty',
         cookieStatus: {
-            text: 'Dán link bài học để bắt đầu.',
+            text: 'Dán link bài giảng để bắt đầu.',
             tone: 'idle',
         },
     });

@@ -1,0 +1,150 @@
+/* Design tokens — "Giấy & mực".
+   Light theme: ink on warm paper. Dark theme: chalk on a blackboard.
+   Colours checked for contrast by validation/ui/contrast.py; keep every
+   colour token an opaque hex value so that check stays possible. */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --paper: #f4f0e8;
+  --surface: #fffdf9;
+  --surface-2: #f1ece3;
+  --surface-3: #f8f4ec;
+  --line: #e3dbcd;
+  --line-strong: #cfc5b4;
+  --field-line: #8f8676;
+
+  /* Text */
+  --ink: #1c1a16;
+  --ink-2: #47433b;
+  --ink-3: #686256;
+  --ink-4: #9a9385;
+
+  /* Primary: blue ink */
+  --primary: #2443ad;
+  --primary-hover: #1c3693;
+  --primary-press: #162b78;
+  --on-primary: #ffffff;
+  --primary-soft: #e7ecfb;
+  --primary-soft-line: #bfcaf0;
+  --primary-ink: #1f3a99;
+
+  /* Highlighter */
+  --mark: #ffe46b;
+  --mark-ink: #1c1a16;
+
+  /* Status */
+  --ok: #1e8a5a;
+  --ok-soft: #e2f3e9;
+  --ok-ink: #14633f;
+  --warn: #c98200;
+  --warn-soft: #fbefd4;
+  --warn-ink: #7d4d00;
+  --danger: #c5362c;
+  --danger-soft: #fbe6e3;
+  --danger-ink: #9b241c;
+
+  /* Log panel keeps a blackboard look in both themes */
+  --log-bg: #171c19;
+  --log-line: #2b332e;
+  --log-ink: #dfe6dc;
+  --log-dim: #8e9a90;
+
+  --focus: #2443ad;
+  --backdrop: rgba(28, 26, 22, 0.46);
+  --shadow-1: 0 1px 0 rgba(70, 52, 20, 0.05), 0 1px 3px rgba(70, 52, 20, 0.06);
+  --shadow-2: 0 1px 0 rgba(70, 52, 20, 0.05), 0 12px 28px -14px rgba(70, 52, 20, 0.22);
+  --shadow-pop: 0 2px 0 rgba(70, 52, 20, 0.05), 0 24px 60px -20px rgba(40, 30, 10, 0.4);
+
+  /* Type */
+  --font-ui: 'Be Vietnam Pro', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+  --text-2xs: 0.6875rem;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --text-3xl: 2.5rem;
+  --leading-tight: 1.25;
+  --leading-body: 1.6;
+
+  /* Space (4 px grid) */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-10: 40px;
+  --s-14: 56px;
+
+  /* Shape */
+  --r-xs: 6px;
+  --r-sm: 9px;
+  --r-md: 12px;
+  --r-lg: 18px;
+  --r-pill: 999px;
+
+  /* Motion */
+  --t-fast: 130ms;
+  --t-base: 220ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Layout */
+  --sidebar-w: 256px;
+  --page-max: 1240px;
+  --bottom-nav-h: 64px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --paper: #111512;
+  --surface: #191e1b;
+  --surface-2: #0d110f;
+  --surface-3: #212723;
+  --line: #2a322d;
+  --line-strong: #3a443e;
+  --field-line: #6d786f;
+
+  --ink: #ece8dd;
+  --ink-2: #c3beb1;
+  --ink-3: #9a968a;
+  --ink-4: #6f6c63;
+
+  --primary: #a3b8ff;
+  --primary-hover: #bccbff;
+  --primary-press: #8ea6f7;
+  --on-primary: #0d1634;
+  --primary-soft: #1a2444;
+  --primary-soft-line: #32427a;
+  --primary-ink: #b9c8ff;
+
+  --mark: #f1d24c;
+  --mark-ink: #1c1a16;
+
+  --ok: #5fcf98;
+  --ok-soft: #13271d;
+  --ok-ink: #84dcb0;
+  --warn: #f0b651;
+  --warn-soft: #2c2210;
+  --warn-ink: #f4c878;
+  --danger: #ff8272;
+  --danger-soft: #32171a;
+  --danger-ink: #ffa598;
+
+  --log-bg: #0b0f0d;
+  --log-line: #232a26;
+  --log-ink: #dfe6dc;
+  --log-dim: #8e9a90;
+
+  --focus: #a3b8ff;
+  --backdrop: rgba(0, 0, 0, 0.62);
+  --shadow-1: 0 1px 0 rgba(0, 0, 0, 0.3);
+  --shadow-2: 0 1px 0 rgba(0, 0, 0, 0.3), 0 14px 30px -16px rgba(0, 0, 0, 0.7);
+  --shadow-pop: 0 2px 0 rgba(0, 0, 0, 0.4), 0 28px 70px -20px rgba(0, 0, 0, 0.85);
+}

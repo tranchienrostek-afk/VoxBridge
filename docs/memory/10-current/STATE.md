@@ -5,6 +5,21 @@ last_verified_commit: bf41bec2540aed9884b5dc001d456ebb1c7ab6f8
 ---
 # Current State
 
+> **2026-12-03 — Owner report: "extension không thể đẩy bản lồng tiếng" for YouTube `ViFC4lhO55c`. Diagnosis only; no code changed in this session.**
+> - Server side is healthy. Job `0574dd5e` (01/12) is done. Its manifest `yt_ViFC4lhO55c_a4d922fd352357aa` has 546/546 translated and 545 in audio (`audio_000026.mp3`, 13 MB, 3295.7 s). `/api/live-sync/resolve` returns 200 on both :8899 and :8898, also for `&t=`, `&list=`, `youtu.be` and `m.youtube.com`. Audio range GET returns 206.
+> - Ruled out: quick-dub mixing it up with the other running job `ca66cb0b` (a Light Cone podcast, `awaiting_translation`, created 15:44). `find_running_job` compares the full raw URL.
+> - Extension v0.12.0 from disk, in a Playwright Chrome (`.claude/tmp/yt_ext_probe.py`, run with Python311): the panel reads "Đã kết nối · 546/546", and the VI audio and subtitle follow the video for about 30 s. Then YouTube shows "Something went wrong" (it blocks the bot). Side bug seen at that point: the dub audio kept playing and looped from 0 while the video sat at readyState 0 and paused. Not fixed.
+> - YouTube publish for `0574dd5e` has status `idle`, i.e. it was never attempted since the 15:28 server restart.
+> - 161 node tests in `tests/extension/` pass. The owner's real Chrome could not be inspected because the claude-in-chrome extension was not connected.
+
+> **2026-11-29 — UI/UX of every page redone ("Giấy & mực"); installed in the working tree, uncommitted; passed the read-only checks on the running server.**
+> - Dashboard `app/static/`: new `index.html`, 13 stylesheets under `css/`, self-hosted fonts, new `job-form-ui.js` and `batch-view-ui.js`. Every old element id and job-form field is kept; existing scripts changed only by exact-count text edits. The old dashboard stays at `/static/classic/index.html`.
+> - Extension v0.12.0: popup restyled with the same tokens, in-page panel / quiz / slides / highlight picker / ChatGPT helper panels restyled, panel wording in Vietnamese. The owner must reload the extension to see it.
+> - Verified: 60 pytest (5 follow every linked file through the app, 7 test the install/rollback script), 237 node tests, 68 browser checks with fixtures and the same 68 against the running server (read-only; the owner started it at 21:57), 102 dashboard and 28 extension screenshots read, contrast of 58 + 35 colour pairs.
+> - An independent review (other model) found two behaviour bugs and three gaps in the rollback script; all fixed and each bug now has a browser check that failed before the fix.
+> - NOT verified: the extension inside a real Chrome, other browsers.
+> - Structure, invariants, check commands, rollback: `../20-knowledge/modules/dashboard-ui.md`. Decision trail: `.audit/ui-redesign.tsv`.
+
 > **2026-11-21 — Diagnosis of "extension slow / missing on new tabs"; no code changed yet.**
 > - Measured: the dashboard polls `GET /api/live-sync/artifacts` every 5 s and each call parses all 759 manifests (115 MB) on the main event loop (22–30 s per call). Main requests then take 2–10+ s. The sidecar on :8898 stays fast (resolve 0.08–0.32 s).
 > - Read in code: the extension's `connect()` awaits a no-timeout cookie POST to the main port before it loads manifest and audio, so playback waits on the stalled main server.

@@ -163,7 +163,7 @@
     const doneUrl = (task && task.status === 'done' && task.url) || job.youtube_url;
     if (doneUrl) {
       return {
-        visible: true, mode: 'open', url: doneUrl, disabled: false, label: '▶ Xem trên YouTube', note: '',
+        visible: true, mode: 'open', url: doneUrl, disabled: false, label: 'Xem trên YouTube', note: '',
         // Đã lên YouTube mà bản dựng còn trên máy → nút "🗑 Xoá file trên máy".
         cleanup: Boolean(task && task.local_files),
       };
@@ -177,7 +177,7 @@
     }
     const failed = Boolean(task && task.status === 'error');
     return {
-      visible: true, mode: 'upload', disabled: false, label: '📺 Đăng lên YouTube', cleanup: false,
+      visible: true, mode: 'upload', disabled: false, label: 'Đăng lên YouTube', cleanup: false,
       note: failed ? `Lỗi lần trước: ${task.error || 'không rõ'}` : '',
       // Token YouTube chết → hiện nút "🔑 Đăng nhập lại YouTube".
       login: failed && task.reason === 'token_dead',

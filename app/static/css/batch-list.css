@@ -1,0 +1,344 @@
+/* "Khóa học" view: batch list with its detail pane. */
+
+/* ── Batch list with a detail pane beside it ─────────────── */
+
+.batch-filters {
+  margin-bottom: var(--s-4);
+}
+
+.batch-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-5);
+  align-items: start;
+}
+
+.batch-layout:has(> .course-detail-panel:not(.hidden)) {
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 0.9fr);
+}
+
+.li-course-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: var(--s-3);
+  align-content: start;
+}
+
+.batch-layout:has(> .course-detail-panel:not(.hidden)) .li-course-list {
+  grid-template-columns: minmax(0, 1fr);
+  max-height: calc(100vh - 220px);
+  padding-right: var(--s-1);
+  overflow-y: auto;
+}
+
+/* Status filter: the chips set data-filter on the list (ui.js). */
+.li-course-list[data-filter="running"] .li-course-card:not(:has(.status-running)),
+.li-course-list[data-filter="pending"] .li-course-card:not(:has(.status-pending)),
+.li-course-list[data-filter="done"] .li-course-card:not(:has(.status-done)),
+.li-course-list[data-filter="error"] .li-course-card:not(:has(.status-error, .li-stat-error:not([data-zero]))) {
+  display: none;
+}
+
+.li-course-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  padding: var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  transition: border-color var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out);
+}
+
+.li-course-card:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-1);
+}
+
+.li-course-card.is-running {
+  border-left: 4px solid var(--mark);
+}
+
+.li-course-card.is-selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+
+.li-course-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
+
+.li-course-ident {
+  min-width: 0;
+}
+
+.li-course-name {
+  font-size: var(--text-md);
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.li-course-slug {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.li-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.li-progress-track {
+  flex: 1 1 auto;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.li-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--ok);
+  transition: width var(--t-base) var(--ease-out);
+}
+
+.li-progress-count {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+.li-course-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1) var(--s-3);
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+.li-stat {
+  white-space: nowrap;
+}
+
+.li-stat-done {
+  color: var(--ok-ink);
+}
+
+.li-stat-error {
+  color: var(--danger-ink);
+  font-weight: 600;
+}
+
+.li-stat-error[data-zero] {
+  color: var(--ink-4);
+  font-weight: 400;
+}
+
+.li-stat-pending {
+  color: var(--ink-2);
+}
+
+.li-course-current,
+.course-current-line {
+  font-size: var(--text-sm);
+  color: var(--primary-ink);
+}
+
+.batch-list-column {
+  min-width: 0;
+}
+
+.li-course-current {
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-sm);
+  background: var(--primary-soft);
+  overflow-wrap: anywhere;
+}
+
+.li-course-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin-top: auto;
+}
+
+/* Detail pane (shared by Udemy courses and translate batches) */
+.course-detail-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  padding: var(--s-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-3);
+}
+
+.batch-layout > .course-detail-panel {
+  position: sticky;
+  top: var(--s-4);
+  max-height: calc(100vh - 2 * var(--s-4));
+  overflow-y: auto;
+}
+
+#coursesCard .course-detail-panel {
+  margin-top: var(--s-5);
+}
+
+.course-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
+
+.course-detail-head .btn-icon-only {
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+
+.course-detail-title {
+  font-size: var(--text-lg);
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.course-resume-btn {
+  align-self: flex-start;
+}
+
+.li-lecture-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.li-lecture {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--s-3);
+  padding: var(--s-3);
+  border-bottom: 1px solid var(--line);
+}
+
+.li-lecture:last-child {
+  border-bottom: 0;
+}
+
+.li-lecture.is-running {
+  background: var(--primary-soft);
+}
+
+.li-lecture.is-error {
+  background: var(--danger-soft);
+}
+
+.li-lecture-num {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.li-lecture.is-done .li-lecture-num {
+  background: var(--ok);
+  color: var(--surface);
+}
+
+.li-lecture.is-error .li-lecture-num {
+  background: var(--danger);
+  color: var(--surface);
+}
+
+.li-lecture.is-running .li-lecture-num {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.li-lecture-body {
+  min-width: 0;
+}
+
+.li-lecture-name {
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.li-lecture-meta {
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+.li-lecture .course-current-line,
+.li-lecture .course-error-text {
+  margin-top: 2px;
+  font-size: var(--text-xs);
+}
+
+.course-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1) var(--s-3);
+  font-size: var(--text-xs);
+}
+
+.li-lecture .course-links {
+  margin-top: var(--s-1);
+}
+
+/* ── Narrower layouts ────────────────────────────────────── */
+
+@media (max-width: 1100px) {
+  .batch-layout:has(> .course-detail-panel:not(.hidden)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .batch-layout:has(> .course-detail-panel:not(.hidden)) .li-course-list {
+    max-height: 420px;
+  }
+
+  /* Stacked: the chosen batch comes first, but it must not push the list off the screen. */
+  .batch-layout > .course-detail-panel {
+    position: static;
+    max-height: 70vh;
+    order: -1;
+  }
+}
+
+@media (max-width: 640px) {
+  .li-course-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The status badge drops under the lecture name so the name keeps the full width. */
+  .li-lecture {
+    grid-template-columns: 30px minmax(0, 1fr);
+  }
+
+  .li-lecture > .course-status-badge {
+    grid-column: 2;
+    justify-self: start;
+  }
+}

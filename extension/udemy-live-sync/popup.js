@@ -130,7 +130,7 @@
     els.youtube.disabled = view.disabled || loggingIn;
     els.youtubeNote.textContent = note;
     els.youtubeLogin.disabled = loggingIn;
-    els.youtubeLoginLabel.textContent = loggingIn ? 'Đang chờ bạn bấm Allow…' : '🔑 Đăng nhập lại YouTube';
+    els.youtubeLoginLabel.textContent = loggingIn ? 'Đang chờ bạn bấm Allow…' : 'Đăng nhập lại YouTube';
   }
 
   async function onYoutubeLoginClick() {
@@ -169,7 +169,7 @@
       youtubeNotice = 'Không gọi được chương trình lồng tiếng trên máy.';
     } finally {
       els.youtubeCleanup.disabled = false;
-      els.youtubeCleanupLabel.textContent = '🗑 Xoá file trên máy';
+      els.youtubeCleanupLabel.textContent = 'Xoá file trên máy';
     }
     await refreshYoutube();
   }

@@ -453,6 +453,9 @@ app.include_router(_highlight_router)
 from app.routes_reading import router as _reading_router  # noqa: E402
 app.include_router(_reading_router)
 
+from app import routes_audiobook  # noqa: E402
+app.include_router(routes_audiobook.router)
+
 from app.routes_text_translate import router as _text_translate_router  # noqa: E402
 app.include_router(_text_translate_router)
 
@@ -3561,7 +3564,8 @@ async def list_active_jobs():
         for j in jobs.values() if j.status not in _TERMINAL_JOB_STATUSES
     ]
     readings = [rid for rid, task in routes_reading._tasks.items() if not task.done()]
-    return {"jobs": active, "readings": readings, "idle": not active and not readings}
+    return {"jobs": active, "readings": readings,
+            "idle": not active and not readings and not routes_audiobook.service.active()}
 
 
 @app.get("/api/jobs/{job_id}")

@@ -1,25 +1,60 @@
+/* In-page UI of the browser extension: the Live Sync panel, the subtitle line, the quiz card,
+   the slides panel and the highlight picker. Every piece floats over the host page
+   (position: fixed) and never changes the page's own layout or its video.
+
+   Look: the blackboard half of the dashboard's "Giấy & mực" tokens
+   (app/static/css/tokens.css), because all of this sits on top of video. The variables
+   are scoped to our own elements, so nothing of the host page is restyled. */
+
+.udemy-live-sync-panel,
+.udemy-live-sync-quiz-overlay,
+.udemy-live-sync-slides-panel,
+.lsh-bar,
+.lsh-overlay {
+  --ls-surface: #191e1b;
+  --ls-raised: #212723;
+  --ls-well: #0d110f;
+  --ls-line: #2a322d;
+  --ls-line-strong: #3a443e;
+  --ls-ink: #ece8dd;
+  --ls-ink-2: #c3beb1;
+  --ls-ink-3: #9a968a;
+  --ls-primary: #a3b8ff;
+  --ls-primary-hover: #bccbff;
+  --ls-on-primary: #0d1634;
+  --ls-primary-soft: #1a2444;
+  --ls-primary-ink: #b9c8ff;
+  --ls-mark: #f1d24c;
+  --ls-ok: #5fcf98;
+  --ls-ok-ink: #84dcb0;
+  --ls-font: 'Be Vietnam Pro', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --ls-mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
+}
+
+/* ── Live Sync panel ─────────────────────────────────────── */
+
 .udemy-live-sync-panel {
   position: fixed;
   right: 16px;
   bottom: 16px;
   z-index: 2147483647;
   width: 320px;
-  padding: 14px;
-  border: 1px solid rgba(82, 82, 120, 0.25);
-  border-radius: 10px;
-  background: rgba(13, 16, 28, 0.94);
-  color: #f4f7fb;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--ls-line-strong);
+  border-radius: 14px;
+  background: var(--ls-surface);
+  color: var(--ls-ink);
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.4), 0 24px 60px -18px rgba(0, 0, 0, 0.8);
+  font-family: var(--ls-font);
   font-size: 13px;
-  line-height: 1.4;
+  line-height: 1.45;
   box-sizing: border-box;
   max-height: calc(100vh - 32px);
   display: flex;
   flex-direction: column;
 }
 
-/* Cua so thap: than panel cuon, header (tieu de + nut dong/thu nho) luon thay. */
+/* Low window: the body scrolls, the header (title, minimise, close) stays in view. */
 .udemy-live-sync-panel > [data-panel-body] {
   min-height: 0;
   overflow-y: auto;
@@ -41,8 +76,20 @@
 }
 
 .udemy-live-sync-title {
-  font-weight: 750;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
   letter-spacing: 0;
+}
+
+.udemy-live-sync-title::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--ls-mark);
 }
 
 .udemy-live-sync-window-controls {
@@ -58,7 +105,7 @@
 
 .udemy-live-sync-panel.is-collapsed {
   width: 260px;
-  padding-bottom: 10px;
+  padding-bottom: 12px;
 }
 
 .udemy-live-sync-panel.is-collapsed .udemy-live-sync-header {
@@ -66,20 +113,30 @@
 }
 
 .udemy-live-sync-status {
-  padding: 7px 9px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.06);
-  color: #b7c2d8;
-  font-size: 12px;
   margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--ls-line);
+  border-radius: 9px;
+  background: var(--ls-well);
+  color: var(--ls-ink-2);
+  font-size: 12px;
+}
+
+/* Side notes (quiz, subtitles): one quiet line each, the main status keeps the plate. */
+.udemy-live-sync-status.learning,
+.udemy-live-sync-status.subtitle {
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--ls-ink-3);
 }
 
 .udemy-live-sync-readiness {
   margin: 0 0 10px;
-  padding: 8px;
-  border: 1px solid rgba(132, 148, 180, 0.18);
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.045);
+  padding: 9px 10px;
+  border: 1px solid var(--ls-line);
+  border-radius: 9px;
+  background: var(--ls-raised);
 }
 
 .udemy-live-sync-readiness[hidden] {
@@ -95,17 +152,24 @@
 }
 
 .udemy-live-sync-readiness-head {
-  margin-bottom: 6px;
+  margin-bottom: 7px;
+}
+
+.udemy-live-sync-readiness-head .udemy-live-sync-label {
+  flex: none;
+}
+
+.udemy-live-sync-readiness-head .udemy-live-sync-small {
+  text-align: right;
 }
 
 .udemy-live-sync-readiness-bar {
   display: flex;
   width: 100%;
-  height: 11px;
+  height: 10px;
   overflow: hidden;
-  border: 1px solid rgba(15, 23, 42, 0.65);
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.78);
+  background: var(--ls-well);
 }
 
 .udemy-live-sync-readiness-segment {
@@ -115,56 +179,57 @@
 }
 
 .udemy-live-sync-readiness-segment.state-ready {
-  background: #22c55e;
+  background: var(--ls-ok);
 }
 
 .udemy-live-sync-readiness-segment.state-processing {
-  background: #facc15;
-  box-shadow: 0 0 9px rgba(250, 204, 21, 0.65);
+  background: var(--ls-mark);
+  box-shadow: 0 0 9px rgba(241, 210, 76, 0.6);
 }
 
+/* Not voiced yet is not a fault: neutral, not red. */
 .udemy-live-sync-readiness-segment.state-pending {
-  background: #ef4444;
+  background: var(--ls-line-strong);
 }
 
 .udemy-live-sync-readiness-legend {
-  margin-top: 6px;
-  color: #a8b3c7;
-  font-size: 10px;
+  margin-top: 7px;
+  color: var(--ls-ink-3);
+  font-size: 11px;
 }
 
 .udemy-live-sync-readiness-legend span {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
   white-space: nowrap;
 }
 
 .udemy-live-sync-readiness-legend i {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
   flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
 }
 
 .udemy-live-sync-readiness-legend i.state-ready {
-  background: #22c55e;
+  background: var(--ls-ok);
 }
 
 .udemy-live-sync-readiness-legend i.state-processing {
-  background: #facc15;
+  background: var(--ls-mark);
 }
 
 .udemy-live-sync-readiness-legend i.state-pending {
-  background: #ef4444;
+  background: var(--ls-line-strong);
 }
 
 .udemy-live-sync-row {
   display: grid;
   grid-template-columns: 1fr;
   gap: 6px;
-  margin-bottom: 9px;
+  margin-bottom: 10px;
 }
 
 .udemy-live-sync-row.two {
@@ -172,26 +237,25 @@
 }
 
 .udemy-live-sync-label {
-  color: #a8b3c7;
-  font-size: 11px;
-  font-weight: 650;
-  text-transform: uppercase;
+  color: var(--ls-ink-2);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .udemy-live-sync-input {
   width: 100%;
   min-height: 34px;
   padding: 7px 9px;
-  border: 1px solid rgba(132, 148, 180, 0.28);
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.06);
-  color: #f4f7fb;
+  border: 1px solid var(--ls-line-strong);
+  border-radius: 9px;
+  background: var(--ls-well);
+  color: var(--ls-ink);
   font: inherit;
   outline: none;
 }
 
 .udemy-live-sync-input:focus {
-  border-color: rgba(96, 165, 250, 0.8);
+  border-color: var(--ls-primary);
 }
 
 .udemy-live-sync-actions {
@@ -203,44 +267,72 @@
 .udemy-live-sync-button {
   flex: 1;
   min-height: 34px;
-  border: 1px solid rgba(132, 148, 180, 0.22);
-  border-radius: 7px;
-  background: rgba(96, 165, 250, 0.16);
-  color: #eff6ff;
+  border: 1px solid var(--ls-primary);
+  border-radius: 9px;
+  background: var(--ls-primary);
+  color: var(--ls-on-primary);
   cursor: pointer;
   font: inherit;
-  font-weight: 700;
+  font-weight: 600;
+}
+
+.udemy-live-sync-button:hover:not(:disabled) {
+  border-color: var(--ls-primary-hover);
+  background: var(--ls-primary-hover);
 }
 
 .udemy-live-sync-button.secondary {
-  background: rgba(255, 255, 255, 0.06);
-  color: #cbd5e1;
+  border-color: var(--ls-line-strong);
+  background: transparent;
+  color: var(--ls-ink-2);
+}
+
+.udemy-live-sync-button.secondary:hover:not(:disabled) {
+  border-color: var(--ls-ink-3);
+  background: var(--ls-raised);
+  color: var(--ls-ink);
 }
 
 .udemy-live-sync-button.icon {
-  flex: 0 0 30px;
-  width: 30px;
-  min-height: 30px;
+  flex: 0 0 28px;
+  width: 28px;
+  min-height: 28px;
   padding: 0;
+  line-height: 1;
 }
 
 .udemy-live-sync-button:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: default;
+}
+
+.udemy-live-sync-button:focus-visible,
+.udemy-live-sync-quiz-submit:focus-visible,
+.lsh-btn:focus-visible,
+.lsh-link:focus-visible,
+.lsh-time:focus-visible,
+.lsh-icon:focus-visible {
+  outline: 2px solid var(--ls-primary);
+  outline-offset: 2px;
 }
 
 .udemy-live-sync-range {
   width: 100%;
-  accent-color: #60a5fa;
+  accent-color: var(--ls-primary);
 }
 
 .udemy-live-sync-inline {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #cbd5e1;
-  font-size: 12px;
   margin-bottom: 8px;
+  color: var(--ls-ink-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.udemy-live-sync-inline input {
+  accent-color: var(--ls-primary);
 }
 
 .udemy-live-sync-offset {
@@ -250,9 +342,14 @@
   gap: 8px;
 }
 
+.udemy-live-sync-offset .udemy-live-sync-small {
+  text-align: center;
+}
+
 .udemy-live-sync-small {
-  color: #94a3b8;
+  color: var(--ls-ink-3);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .udemy-live-sync-debug {
@@ -264,16 +361,18 @@
   margin: 6px 0 0;
   padding: 8px;
   overflow: auto;
-  border: 1px solid rgba(132, 148, 180, 0.18);
-  border-radius: 7px;
-  background: rgba(0, 0, 0, 0.28);
-  color: #dbeafe;
-  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-  font-size: 10px;
-  line-height: 1.35;
+  border: 1px solid var(--ls-line);
+  border-radius: 9px;
+  background: var(--ls-well);
+  color: var(--ls-ink-2);
+  font-family: var(--ls-mono);
+  font-size: 10.5px;
+  line-height: 1.4;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* ── Subtitle line: the viewer styles it from the popup, so it is left as it was ── */
 
 .udemy-live-sync-subtitle {
   display: block !important;
@@ -308,6 +407,8 @@
   margin-bottom: 2px !important;
 }
 
+/* ── Quiz card: covers the page while a question is open ── */
+
 .udemy-live-sync-quiz-overlay {
   position: fixed;
   inset: 0;
@@ -315,9 +416,9 @@
   display: grid;
   place-items: center;
   padding: 24px;
-  background: #000000;
-  color: #f8fafc;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: var(--ls-well);
+  color: var(--ls-ink);
+  font-family: var(--ls-font);
 }
 
 .udemy-live-sync-quiz-overlay[hidden] {
@@ -326,71 +427,82 @@
 
 .udemy-live-sync-quiz-card {
   width: min(620px, calc(100vw - 32px));
-  padding: 22px;
-  border: 1px solid rgba(125, 211, 252, 0.28);
+  padding: 24px;
+  border: 1px solid var(--ls-line-strong);
   border-radius: 18px;
-  background:
-    radial-gradient(circle at top left, rgba(34, 197, 94, 0.22), transparent 34%),
-    linear-gradient(145deg, rgba(15, 23, 42, 0.98), rgba(12, 18, 32, 0.96));
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
+  background: var(--ls-surface);
+  box-shadow: inset 0 3px 0 var(--ls-mark), 0 28px 80px rgba(0, 0, 0, 0.55);
 }
 
 .udemy-live-sync-quiz-kicker {
   margin-bottom: 8px;
-  color: #7dd3fc;
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
+  color: var(--ls-mark);
+  font-family: var(--ls-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
 }
 
 .udemy-live-sync-quiz-card h2 {
   margin: 0 0 16px;
-  color: #f8fafc;
-  font-size: 22px;
-  line-height: 1.25;
+  color: var(--ls-ink);
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
 .udemy-live-sync-quiz-choice {
   display: flex;
   gap: 10px;
   align-items: flex-start;
-  margin: 9px 0;
+  margin: 8px 0;
   padding: 11px 12px;
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  border: 1px solid var(--ls-line-strong);
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.055);
+  background: var(--ls-raised);
+  color: var(--ls-ink);
+  font-size: 15px;
+  line-height: 1.45;
   cursor: pointer;
 }
 
-.udemy-live-sync-quiz-choice:hover {
-  border-color: rgba(125, 211, 252, 0.52);
-  background: rgba(14, 165, 233, 0.12);
+.udemy-live-sync-quiz-choice input {
+  flex: none;
+  margin: 3px 0 0;
+  accent-color: var(--ls-primary);
+}
+
+.udemy-live-sync-quiz-choice:hover,
+.udemy-live-sync-quiz-choice:has(input:checked) {
+  border-color: var(--ls-primary);
+  background: var(--ls-primary-soft);
 }
 
 .udemy-live-sync-quiz-textarea {
   width: 100%;
   min-height: 130px;
   padding: 12px;
-  border: 1px solid rgba(148, 163, 184, 0.28);
+  border: 1px solid var(--ls-line-strong);
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #f8fafc;
+  background: var(--ls-well);
+  color: var(--ls-ink);
   font: inherit;
   resize: vertical;
   outline: none;
 }
 
 .udemy-live-sync-quiz-textarea:focus {
-  border-color: rgba(125, 211, 252, 0.78);
+  border-color: var(--ls-primary);
 }
 
 .udemy-live-sync-quiz-feedback {
   margin-top: 12px;
   padding: 10px 12px;
-  border-radius: 12px;
-  background: rgba(250, 204, 21, 0.12);
-  color: #fde68a;
+  border-left: 3px solid var(--ls-mark);
+  border-radius: 0 10px 10px 0;
+  background: var(--ls-raised);
+  color: var(--ls-ink);
 }
 
 .udemy-live-sync-quiz-actions {
@@ -401,24 +513,28 @@
 
 .udemy-live-sync-quiz-submit {
   min-height: 40px;
-  padding: 0 18px;
+  padding: 0 20px;
   border: 0;
   border-radius: 999px;
-  background: linear-gradient(135deg, #22c55e, #0ea5e9);
-  color: #fff;
+  background: var(--ls-primary);
+  color: var(--ls-on-primary);
   cursor: pointer;
   font: inherit;
-  font-weight: 800;
+  font-weight: 600;
+}
+
+.udemy-live-sync-quiz-submit:hover:not(:disabled) {
+  background: var(--ls-primary-hover);
 }
 
 .udemy-live-sync-quiz-submit:disabled {
   cursor: default;
-  opacity: 0.65;
+  opacity: 0.6;
 }
 
-/* ── Panel bài trình bày (slide plan từ manifest.presentation_plan) ─────
-   z-index 2147483644: dưới phụ đề (2147483646) và quiz (2147483645),
-   đúng quy ước xếp lớp overlay của extension. Không đụng layout video. */
+/* ── Slides panel (slide plan from manifest.presentation_plan) ──────────
+   z-index 2147483644: under the subtitle line (2147483646) and the quiz (2147483645),
+   the layering order of the extension's overlays. Never touches the video's layout. */
 .udemy-live-sync-slides-panel {
   position: fixed;
   z-index: 2147483644;
@@ -426,105 +542,290 @@
   max-height: 70vh;
   overflow-y: auto;
   padding: 14px 16px;
+  border: 1px solid var(--ls-line-strong);
   border-radius: 14px;
-  background: rgba(9, 13, 23, 0.92);
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-  color: #e2e8f0;
-  font-family: 'Segoe UI', system-ui, sans-serif;
+  background: var(--ls-surface);
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.4), 0 18px 44px -16px rgba(0, 0, 0, 0.8);
+  color: var(--ls-ink);
+  font-family: var(--ls-font);
   pointer-events: none;
 }
 
 .udemy-live-sync-slides-kicker {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 2px;
-  text-transform: uppercase;
-  color: #7fa6ff;
   margin-bottom: 6px;
+  color: var(--ls-ink-3);
+  font-family: var(--ls-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
 }
 
 .udemy-live-sync-slides-title {
-  font-size: 17px;
-  font-weight: 800;
-  line-height: 1.3;
   margin-bottom: 10px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
 .udemy-live-sync-slides-bullet {
+  margin-bottom: 6px;
+  padding: 7px 10px;
+  border-left: 3px solid transparent;
+  border-radius: 0 8px 8px 0;
+  color: var(--ls-ink-2);
   font-size: 14px;
   line-height: 1.45;
-  padding: 7px 10px;
-  margin-bottom: 6px;
-  border-left: 3px solid transparent;
-  border-radius: 8px;
-  opacity: 0.75;
 }
 
+/* The point being spoken right now: marked like a line run over with a highlighter. */
 .udemy-live-sync-slides-bullet.active {
-  border-left-color: #7fa6ff;
-  background: rgba(127, 166, 255, 0.14);
-  font-weight: 700;
-  opacity: 1;
+  border-left-color: var(--ls-mark);
+  background: var(--ls-raised);
+  color: var(--ls-ink);
+  font-weight: 600;
 }
 
 .udemy-live-sync-slides-bullet.upcoming {
-  opacity: 0.35;
+  opacity: 0.45;
 }
 
-/* ── ⭐ đánh dấu + 🎬 video trình bày (highlight-panel.js) — lớp phủ fixed ── */
+/* ── Highlight marks and the section picker (highlight-panel.js) ── */
+
 .lsh-bar {
-  position: fixed; left: 16px; bottom: 16px; z-index: 2147483646;
-  display: flex; gap: 8px; align-items: center;
-  font-family: Inter, ui-sans-serif, system-ui, "Segoe UI", sans-serif; font-size: 13px;
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 2147483646;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-family: var(--ls-font);
+  font-size: 13px;
 }
-.lsh-bar[hidden], .lsh-overlay[hidden], .lsh-toast[hidden] { display: none !important; }
+
+.lsh-bar[hidden],
+.lsh-overlay[hidden],
+.lsh-toast[hidden] {
+  display: none !important;
+}
+
 .lsh-btn {
-  border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 999px; padding: 7px 14px;
-  background: rgba(13, 16, 28, 0.9); color: #f8fafc; cursor: pointer; font: inherit;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); text-decoration: none; display: inline-block;
+  display: inline-block;
+  padding: 7px 14px;
+  border: 1px solid var(--ls-line-strong);
+  border-radius: 999px;
+  background: var(--ls-surface);
+  color: var(--ls-ink);
+  box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.7);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
 }
-.lsh-btn:hover { border-color: #facc15; }
-.lsh-btn.primary { background: #16a34a; border-color: #16a34a; }
-.lsh-btn:disabled { opacity: 0.5; cursor: default; }
+
+.lsh-btn:hover {
+  border-color: var(--ls-mark);
+}
+
+.lsh-btn.primary {
+  border-color: var(--ls-primary);
+  background: var(--ls-primary);
+  color: var(--ls-on-primary);
+}
+
+.lsh-btn.primary:hover {
+  border-color: var(--ls-primary-hover);
+  background: var(--ls-primary-hover);
+}
+
+.lsh-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .lsh-toast {
-  background: rgba(13, 16, 28, 0.92); color: #fde68a; border-radius: 8px; padding: 6px 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--ls-line-strong);
+  border-radius: 8px;
+  background: var(--ls-surface);
+  color: var(--ls-mark);
 }
+
 .lsh-overlay {
-  position: fixed; inset: 0; z-index: 2147483647; background: rgba(2, 6, 23, 0.6);
-  display: flex; align-items: center; justify-content: center; padding: 16px;
-  font-family: Inter, ui-sans-serif, system-ui, "Segoe UI", sans-serif; font-size: 14px;
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.62);
+  font-family: var(--ls-font);
+  font-size: 14px;
 }
+
 .lsh-card {
-  width: min(760px, 100%); max-height: calc(100vh - 32px); overflow: auto;
-  background: #0f172a; color: #e2e8f0; border-radius: 14px; padding: 18px 20px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5); display: grid; gap: 12px;
+  display: grid;
+  gap: 12px;
+  width: min(760px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 20px 22px;
+  border: 1px solid var(--ls-line-strong);
+  border-radius: 16px;
+  background: var(--ls-surface);
+  color: var(--ls-ink);
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.4), 0 28px 70px -20px rgba(0, 0, 0, 0.85);
 }
-.lsh-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.lsh-head h2 { margin: 0; font-size: 18px; color: #f8fafc; }
-.lsh-icon { background: none; border: 0; color: #94a3b8; font-size: 22px; cursor: pointer; }
-.lsh-hint { margin: 0; color: #94a3b8; font-size: 13px; line-height: 1.5; }
-.lsh-tools { display: flex; gap: 14px; }
-.lsh-link { background: none; border: 0; color: #93c5fd; cursor: pointer; padding: 0; font: inherit; }
-.lsh-list { display: grid; gap: 6px; max-height: 46vh; overflow: auto; padding-right: 4px; }
+
+.lsh-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.lsh-head h2 {
+  margin: 0;
+  color: var(--ls-ink);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.lsh-icon {
+  border: 0;
+  background: none;
+  color: var(--ls-ink-3);
+  cursor: pointer;
+  font-size: 22px;
+  line-height: 1;
+}
+
+.lsh-icon:hover {
+  color: var(--ls-ink);
+}
+
+.lsh-hint {
+  margin: 0;
+  color: var(--ls-ink-3);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.lsh-tools {
+  display: flex;
+  gap: 14px;
+}
+
+.lsh-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ls-primary-ink);
+  cursor: pointer;
+  font: inherit;
+}
+
+.lsh-link:hover {
+  text-decoration: underline;
+}
+
+.lsh-list {
+  display: grid;
+  gap: 6px;
+  max-height: 46vh;
+  overflow: auto;
+  padding-right: 4px;
+}
+
 .lsh-row {
-  display: grid; grid-template-columns: auto auto 1fr; gap: 10px; align-items: start;
-  padding: 8px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); cursor: pointer;
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 10px;
+  align-items: start;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: var(--ls-raised);
+  cursor: pointer;
 }
-.lsh-row:hover { background: rgba(255, 255, 255, 0.08); }
+
+.lsh-row:hover,
+.lsh-row:has(input:checked) {
+  border-color: var(--ls-line-strong);
+}
+
+.lsh-row input,
+.lsh-radio input {
+  accent-color: var(--ls-primary);
+}
+
 .lsh-time {
-  background: none; border: 0; color: #86efac; font-variant-numeric: tabular-nums;
-  cursor: pointer; padding: 0; font: inherit; white-space: nowrap;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ls-ok-ink);
+  cursor: pointer;
+  font: inherit;
+  font-family: var(--ls-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.7;
+  white-space: nowrap;
 }
-.lsh-preview { line-height: 1.45; color: #e2e8f0; }
-.lsh-style { display: grid; gap: 6px; }
-.lsh-radio { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
-.lsh-radio small { color: #94a3b8; }
-.lsh-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.lsh-summary { color: #fde68a; }
-.lsh-status { color: #cbd5e1; min-height: 1.2em; }
-.lsh-result { display: grid; gap: 8px; justify-items: start; }
+
+.lsh-preview {
+  color: var(--ls-ink);
+  line-height: 1.45;
+}
+
+.lsh-style {
+  display: grid;
+  gap: 6px;
+}
+
+.lsh-radio {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  cursor: pointer;
+}
+
+.lsh-radio small {
+  color: var(--ls-ink-3);
+}
+
+.lsh-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.lsh-summary {
+  color: var(--ls-mark);
+}
+
+.lsh-status {
+  min-height: 1.2em;
+  color: var(--ls-ink-2);
+}
+
+.lsh-result {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
 .lsh-prompt {
-  width: 100%; min-height: 110px; background: #020617; color: #e2e8f0; border: 1px solid #334155;
-  border-radius: 8px; padding: 8px; font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+  width: 100%;
+  min-height: 110px;
+  padding: 8px;
+  border: 1px solid var(--ls-line-strong);
+  border-radius: 9px;
+  background: var(--ls-well);
+  color: var(--ls-ink);
+  font-family: var(--ls-mono);
+  font-size: 12px;
 }

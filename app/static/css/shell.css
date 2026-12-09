@@ -1,0 +1,469 @@
+/* App shell: sidebar navigation, page frame, toasts, modals. */
+
+.app-shell {
+  display: grid;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+/* ── Sidebar ─────────────────────────────────────────────── */
+
+.app-sidebar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-6);
+  height: 100vh;
+  padding: var(--s-6) var(--s-4) var(--s-5);
+  border-right: 1px solid var(--line);
+  background: var(--paper);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: 0 var(--s-2);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.brand-mark {
+  width: 38px;
+  height: 38px;
+  flex: none;
+}
+
+.brand-mark-bg {
+  fill: var(--primary);
+}
+
+.brand-mark-bar {
+  fill: var(--on-primary);
+}
+
+.brand-mark-dot {
+  fill: var(--mark);
+}
+
+.brand-text {
+  min-width: 0;
+}
+
+.brand-name {
+  display: block;
+  font-size: 0.875rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.brand-tagline {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  line-height: 1.35;
+}
+
+.tab-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tab-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  width: 100%;
+  padding: 10px var(--s-3);
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  font-weight: 500;
+  text-align: left;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+
+.tab-btn .icon {
+  width: 20px;
+  height: 20px;
+  color: var(--ink-3);
+}
+
+.tab-btn:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.tab-btn.is-active {
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: var(--shadow-1);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.tab-btn.is-active .icon {
+  color: var(--primary);
+}
+
+.tab-btn.is-active .tab-label {
+  background: linear-gradient(transparent 60%, var(--mark) 60%, var(--mark) 94%, transparent 94%);
+  padding: 0 3px;
+  margin: 0 -3px;
+}
+
+:root[data-theme="dark"] .tab-btn.is-active .tab-label {
+  background: none;
+  box-shadow: inset 0 -2px 0 var(--mark);
+}
+
+.tab-running-dot {
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 0 var(--ok);
+  animation: pulseRing 1.8s var(--ease-out) infinite;
+}
+
+@keyframes pulseRing {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 55%, transparent); }
+  100% { box-shadow: 0 0 0 9px color-mix(in srgb, var(--ok) 0%, transparent); }
+}
+
+.sidebar-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  margin-top: auto;
+  padding: var(--s-3) var(--s-2) 0;
+  border-top: 1px solid var(--line);
+}
+
+.health-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+.health-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink-4);
+}
+
+.health-dot.ok {
+  background: var(--ok);
+}
+
+.health-dot.down {
+  background: var(--warn);
+}
+
+.health-dot.unknown {
+  background: var(--ink-4);
+}
+
+.btn-icon-only {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+
+.btn-icon-only:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.theme-icon-dark,
+.theme-icon-light {
+  display: none;
+  line-height: 0;
+}
+
+:root[data-theme="dark"] .theme-icon-dark,
+:root:not([data-theme="dark"]) .theme-icon-light {
+  display: block;
+}
+
+/* ── Main column ─────────────────────────────────────────── */
+
+.container {
+  width: 100%;
+  max-width: calc(var(--page-max) + 2 * var(--s-10));
+  padding: var(--s-8) var(--s-10) var(--s-14);
+}
+
+/* Scripts add this while a job runs; the frame is already wide. */
+.container.wide-container {
+  max-width: calc(var(--page-max) + 2 * var(--s-10));
+}
+
+.tab-panel {
+  display: none;
+}
+
+.tab-panel.is-active {
+  display: block;
+  animation: panelIn var(--t-base) var(--ease-out);
+}
+
+@keyframes panelIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--s-4);
+  margin-bottom: var(--s-6);
+}
+
+.page-title {
+  font-size: var(--text-2xl);
+  letter-spacing: -0.03em;
+}
+
+.page-lead {
+  max-width: 64ch;
+  margin-top: var(--s-2);
+  color: var(--ink-2);
+}
+
+.page-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.footer {
+  margin-top: var(--s-10);
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--line);
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+/* ── Toasts ──────────────────────────────────────────────── */
+
+.toast-region {
+  position: fixed;
+  top: var(--s-5);
+  right: var(--s-5);
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  width: min(380px, calc(100vw - 2 * var(--s-5)));
+  pointer-events: none;
+}
+
+.toast {
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line-strong);
+  border-left: 4px solid var(--primary);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--text-sm);
+  pointer-events: auto;
+  animation: toastIn var(--t-base) var(--ease-out);
+}
+
+.toast.toast-success {
+  border-left-color: var(--ok);
+}
+
+.toast.toast-error {
+  border-left-color: var(--danger);
+}
+
+.toast.toast-warning {
+  border-left-color: var(--warn);
+}
+
+.toast.toast-leaving {
+  opacity: 0;
+  transform: translateX(12px);
+  transition: opacity var(--t-base) var(--ease-out), transform var(--t-base) var(--ease-out);
+}
+
+@keyframes toastIn {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ── Modals ──────────────────────────────────────────────── */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: var(--s-5);
+  overflow-y: auto;
+  background: var(--backdrop);
+}
+
+.modal-card {
+  width: min(600px, 100%);
+  box-shadow: var(--shadow-pop);
+  animation: modalIn var(--t-base) var(--ease-out);
+}
+
+.modal-card-sm {
+  width: min(440px, 100%);
+}
+
+.modal-subtitle {
+  margin: calc(-1 * var(--s-2)) 0 var(--s-5);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+
+.modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--s-2);
+  margin-top: var(--s-5);
+}
+
+@keyframes modalIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ── Narrow screens: top bar plus bottom navigation ──────── */
+
+@media (max-width: 960px) {
+  .app-shell {
+    display: block;
+  }
+
+  .app-sidebar {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--s-3);
+    height: auto;
+    padding: var(--s-3) var(--s-4);
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .brand-mark {
+    width: 32px;
+    height: 32px;
+  }
+
+  .brand-tagline {
+    display: none;
+  }
+
+  .sidebar-foot {
+    margin: 0 0 0 auto;
+    padding: 0;
+    border-top: 0;
+  }
+
+  .health-label {
+    display: none;
+  }
+
+  .tab-nav {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 40;
+    flex-direction: row;
+    gap: 0;
+    height: var(--bottom-nav-h);
+    padding: 0 var(--s-1);
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .tab-btn {
+    flex: 1 1 0;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    min-width: 0;
+    padding: 6px 2px;
+    border: 0;
+    border-radius: 0;
+    font-size: var(--text-2xs);
+    text-align: center;
+  }
+
+  .tab-btn.is-active {
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .tab-label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tab-running-dot {
+    position: absolute;
+    top: 8px;
+    right: calc(50% - 18px);
+    margin: 0;
+  }
+
+  .container {
+    padding: var(--s-5) var(--s-4) calc(var(--bottom-nav-h) + var(--s-8));
+  }
+
+  .page-title {
+    font-size: var(--text-xl);
+  }
+
+  .toast-region {
+    top: auto;
+    right: var(--s-4);
+    bottom: calc(var(--bottom-nav-h) + var(--s-3));
+    left: var(--s-4);
+    width: auto;
+  }
+
+  .modal-backdrop {
+    align-items: end;
+    padding: 0;
+  }
+
+  .modal-card,
+  .modal-card-sm {
+    width: 100%;
+    border-radius: var(--r-lg) var(--r-lg) 0 0;
+  }
+}
